@@ -325,6 +325,7 @@ class ProjectionOnroad:
     trend = self._lead_trend.update(lead)
     ui = self.native.ui_state
     long_label, max_text = self._long_chips(ui, state)
+    self.long_label = long_label
     lane = self._lane_style = lane_style(bool(state.lateral_active), bool(state.cruise_active), bool(state.driver_override_active))
     self._theme.overlay(self.fonts, content, state, driving_mode_label(state), lead_present, self._vasm_warning(),
                         lead=lead, trend=trend, personality=getattr(self.native.ui_state, 'personality', None),
@@ -695,6 +696,8 @@ class ProjectionOnroad:
       if self.favorites is not None:
         self.favorites.draw_cancel(self.native.rl, self._state)
       self.fonts.draw('StarPilot', self.native.font_role.BRAND, 30, self.width - 210, self.height - 90)
+      self._theme.draw_long_label(self.fonts, self.native.font_role.BRAND, self._state, getattr(self, 'long_label', None),
+                            self.width - 210, self.height - 90)
     else:
       self._state = None
       if self.favorites is not None:

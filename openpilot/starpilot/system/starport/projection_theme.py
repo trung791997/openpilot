@@ -617,17 +617,23 @@ def _vector_car(cx, top, w, h, braking, pulse):
 
 
 def draw_long_chips(fonts, content, state, long_label, max_text):
-  """Longitudinal-state chip (persistent while engaged) and the ICBM MAX chip (only while the speed card, which already
-  shows MAX SET, is hidden), top-left of the view. Nothing is drawn over a real alert."""
+  """ICBM MAX chip (only while the speed card, which already shows MAX SET, is hidden), top-left of the view. The
+  longitudinal-state label is drawn by draw_long_label above the watermark. Nothing is drawn over a real alert."""
   if not (long_label or max_text) or state.alert.size != AlertSize.NONE:
     return
   x, y = content.x + 24, content.y + 16
-  if long_label:
-    size = 30
-    fonts.draw(long_label, FontRole.MEDIUM, size, x, y, rl.Color(255, 255, 255, 235))
-    y += size + 10
   if max_text and card_rect(state) is None:
     fonts.draw('MAX ' + max_text, FontRole.MEDIUM, round(60 * ICBM_SET_SPEED_SCALE), x, y, rl.Color(255, 255, 255, 235))
+
+
+def draw_long_label(fonts, brand_role, state, long_label, watermark_x, watermark_y, size=30):
+  """Longitudinal-state label (Alpha Long / Stock ACC ...) in the watermark's brand font, right-aligned to the
+  'StarPilot' watermark and stacked just above it. Nothing is drawn over a real alert."""
+  if not long_label or state is None or state.alert.size != AlertSize.NONE:
+    return
+  right = watermark_x + fonts.measure('StarPilot', brand_role, size).width
+  width = fonts.measure(long_label, brand_role, size).width
+  fonts.draw(long_label, brand_role, size, right - width, watermark_y - size - 8, rl.Color(255, 255, 255, 235))
 
 
 LANE_OVERRIDE = rl.Color(0x89, 0x92, 0x8D, 255)  # openpilot's override grey (selfdrive/ui/onroad/augmented_road_view.py:28)

@@ -269,19 +269,35 @@ def test_lane_line_looks_differ_by_state(rl):
   assert theme.BAR_FILL in acc[1]                           # hollow outline is white
 
 
-def test_long_chips_draw_only_without_an_alert_and_max_only_without_the_card(monkeypatch):
+def test_long_chips_draw_max_only_without_an_alert_or_the_card(monkeypatch):
   fonts = Fonts()
   quiet = SimpleNamespace(alert=SimpleNamespace(size=theme.AlertSize.NONE))
   monkeypatch.setattr(theme, 'card_rect', lambda state: None)
   theme.draw_long_chips(fonts, CONTENT, quiet, 'Stock Long + ICBM', '65')
-  assert [a[0] for _, a in fonts.text] == ['Stock Long + ICBM', 'MAX 65']
-  assert fonts.text[1][1][2] == round(60 * 0.55)  # the MAX chip is 55% size while ICBM holds
+  assert [a[0] for _, a in fonts.text] == ['MAX 65']  # the long label now sits above the watermark
+  assert fonts.text[0][1][2] == round(60 * 0.55)  # the MAX chip is 55% size while ICBM holds
   fonts.text.clear()
   monkeypatch.setattr(theme, 'card_rect', lambda state: (0, 0, 10, 10))  # the card already shows MAX SET
   theme.draw_long_chips(fonts, CONTENT, quiet, 'Stock Long', '65')
-  assert [a[0] for _, a in fonts.text] == ['Stock Long']
+  assert fonts.text == []
+  theme.draw_long_chips(fonts, CONTENT, SimpleNamespace(alert=SimpleNamespace(size=theme.AlertSize.SMALL)), None, '65')
+  assert fonts.text == []
+
+
+def test_long_label_sits_right_aligned_above_the_watermark():
+  class MeasuredFonts(Fonts):
+    def measure(self, text, role, size):
+      return SimpleNamespace(width=len(text) * 10)
+  fonts = MeasuredFonts()
+  quiet = SimpleNamespace(alert=SimpleNamespace(size=theme.AlertSize.NONE))
+  theme.draw_long_label(fonts, 'BRAND', quiet, 'Alpha Long', 1710, 990)
+  (name, (text, role, size, x, y, _)), = fonts.text
+  assert (name, text, role, size) == ('draw', 'Alpha Long', 'BRAND', 30)
+  assert x + len('Alpha Long') * 10 == 1710 + len('StarPilot') * 10  # right edges line up
+  assert y < 990
   fonts.text.clear()
-  theme.draw_long_chips(fonts, CONTENT, SimpleNamespace(alert=SimpleNamespace(size=theme.AlertSize.SMALL)), 'Alpha Long', '65')
+  theme.draw_long_label(fonts, 'BRAND', SimpleNamespace(alert=SimpleNamespace(size=theme.AlertSize.SMALL)), 'Alpha Long', 1710, 990)
+  theme.draw_long_label(fonts, 'BRAND', quiet, None, 1710, 990)
   assert fonts.text == []
 
 
