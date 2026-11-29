@@ -260,7 +260,7 @@ class TestProjectionOnroad(unittest.TestCase):
     native.fonts.font = lambda _self, role: ('font', role)
     native.font_role.SEMI_BOLD = 'semi_bold'
     camera = native.camera
-    native.camera = lambda: setattr(made := camera(), 'model_renderer', SimpleNamespace(lead_font=None)) or made
+    native.camera = lambda: setattr(made := camera(), 'model_renderer', SimpleNamespace(lead_font=None, _draw_lane_lines=lambda: None, _lane_lines=[])) or made
     view = projection.ProjectionOnroad(dependencies=native)
     self.addCleanup(view.close)
     self.assertEqual(view.camera.model_renderer.lead_font, ('font', 'semi_bold'))

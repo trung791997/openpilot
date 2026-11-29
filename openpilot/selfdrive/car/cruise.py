@@ -14,6 +14,9 @@ from openpilot.starpilot.longitudinal.cruise_intervals import CruiseIntervals
 V_CRUISE_MIN = 8
 V_CRUISE_MAX = 145
 V_CRUISE_UNSET = 255
+ICBM_SETTLE_FRAMES = 100  # 1.0 s at DT_CTRL
+# ICBM (old pr10 branch): on stock ACC, a gas release above the set speed adopts vEgo as the ceiling.
+GAS_RELEASE_SET_MARGIN_KPH = 1.0 * CV.MPH_TO_KPH
 V_CRUISE_INITIAL = 40
 IMPERIAL_INCREMENT = round(CV.MPH_TO_KPH, 1)  # round here to avoid rounding errors incrementing set speed
 
@@ -77,19 +80,31 @@ def engage_keeps_speed(experimental_mode: bool, stock_planner: bool) -> bool:
   return stock_planner and not experimental_mode
 
 
-def slc_target_kph(target_mps: float, is_metric: bool) -> float:
+def min_set_speed_kph(icbm: bool, is_metric: bool) -> float:
+  """Lowest ceiling: V_CRUISE_MIN, or under ICBM the Honda dash floor (25 mph on the 1.6 kph grid, 40 kph) that icbm.py targets."""
+  if not icbm:
+    return V_CRUISE_MIN
+  from openpilot.selfdrive.car.icbm import HONDA_MINIMUM_SET_SPEED_KPH, HONDA_MINIMUM_SET_SPEED_MPH  # icbm.py imports this module
+  return float(HONDA_MINIMUM_SET_SPEED_KPH if is_metric else HONDA_MINIMUM_SET_SPEED_MPH * IMPERIAL_INCREMENT)
+
+
+def slc_target_kph(target_mps: float, is_metric: bool, floor_kph: float = V_CRUISE_MIN) -> float:
   target = round(target_mps * CV.MS_TO_KPH) if is_metric else round(target_mps * CV.MS_TO_MPH) * CV.MPH_TO_KPH
-  return float(np.clip(round(target, 1), V_CRUISE_MIN, V_CRUISE_MAX))
+  return float(np.clip(round(target, 1), floor_kph, V_CRUISE_MAX))
 
 
 class VCruiseHelper:
-  def __init__(self, CP):
+  def __init__(self, CP, icbm: bool = False):
     self.CP = CP
+    self.icbm = bool(icbm)
+    self.is_metric = False  # last unit seen, for floor_kph
+    self.gas_pressed_prev = False
     self.intervals = CruiseIntervals()
     self.v_cruise_kph = V_CRUISE_UNSET
     self.v_cruise_cluster_kph = V_CRUISE_UNSET
     self.v_cruise_kph_last = 0
     self.pending_resume_ns = 0
+    self.icbm_settle_frames, self.icbm_settle_pre_kph, self.icbm_settle_adopt = 0, None, False
     self.button_timers = {ButtonType.decelCruise: 0, ButtonType.accelCruise: 0}
     self.button_change_states = {btn: {"standstill": False, "enabled": False} for btn in self.button_timers}
     self.pcm_slc_sample: tuple[float, int] | None = None
@@ -106,15 +121,25 @@ class VCruiseHelper:
     self.toyota = ToyotaCruise() if eligible(CP) else None
 
   @property
+  def floor_kph(self) -> float:
+    return min_set_speed_kph(self.icbm, self.is_metric)
+
+  @property
+  def icbm_settling(self) -> bool:
+    """True for the first frames after an ICBM-car engage: the dash may still show the pre-SET speed, so ICBM must not press."""
+    return self.icbm_settle_frames > 0
+
+  @property
   def v_cruise_initialized(self):
     return self.v_cruise_kph != V_CRUISE_UNSET
 
   def update_v_cruise(self, CS, enabled, is_metric, slc_pending: SlcPendingConfirmation | None = None, *, slc_enabled: bool = False,
                       slc_approved=None):
-    self.slc_pcm = bool(slc_enabled and self.CP.pcmCruise and self.CP.openpilotLongitudinalControl)
+    self.slc_pcm = bool(slc_enabled and self.CP.pcmCruise and (self.CP.openpilotLongitudinalControl or self.icbm))
+    self.is_metric = is_metric
     from opendbc.car.subaru.software_cruise import selected as subaru_software_selected
     subaru_software = subaru_software_selected(self.CP)
-    software_cruise = not self.CP.pcmCruise or self.slc_pcm or subaru_software
+    software_cruise = not self.CP.pcmCruise or self.slc_pcm or subaru_software or self.icbm
     self.slc_cruise_change = None
     self.slc_consumed_button = None
     self.slc_released_suppressed = False
@@ -126,7 +151,7 @@ class VCruiseHelper:
     now_ns = monotonic_ns()
     if not CS.cruiseState.available or now_ns - self.pending_resume_ns > 500_000_000:
       self.pending_resume_ns = 0
-    if not self.CP.pcmCruise:
+    if not self.CP.pcmCruise or self.icbm:
       for button in CS.buttonEvents:
         self.pending_resume_ns = 0
         resume_edge = not button.pressed or self.CP.brand == 'gm' and CS.buttonEnable
@@ -139,12 +164,15 @@ class VCruiseHelper:
 
     if CS.cruiseState.available:
       if software_cruise:
-        if self.toyota is None and (self.slc_pcm or subaru_software) and (not enabled or not self.v_cruise_initialized):
+        if self.toyota is None and (self.slc_pcm or subaru_software or self.icbm) and (not enabled or not self.v_cruise_initialized) and not (self.icbm and not enabled and self.v_cruise_initialized):
           # PCM still owns engagement; SLC owns the software set speed while system long is selected.
           stock_kph = CS.cruiseState.speed * CV.MS_TO_KPH
           self.v_cruise_kph = stock_kph if 0 < stock_kph < V_CRUISE_UNSET else V_CRUISE_UNSET
         # if stock cruise is completely disabled, then we can use our own set speed logic
         self._update_v_cruise_non_pcm(CS, enabled, is_metric)
+        if self.icbm:
+          self._icbm_settle(CS, enabled)
+          self._update_v_cruise_gas_release(CS, enabled, is_metric)
         if self.toyota is None:
           self.v_cruise_cluster_kph = self.v_cruise_kph
         if self.toyota is not None:
@@ -167,6 +195,7 @@ class VCruiseHelper:
       self.pcm_slc_button = ButtonType.unknown
       if software_cruise:
         self.update_button_timers(CS, enabled)
+    self.gas_pressed_prev = bool(CS.gasPressed)
 
   def _update_toyota_pcm_slc_change(self, CS, enabled: bool, now_ns: int) -> None:
     """Observe a physical PCM speed change without writing stock selected speed."""
@@ -220,6 +249,18 @@ class VCruiseHelper:
         self.slc_suppression_owner[button] = slc_pending
         self.slc_consumed_button = SlcConsumedButton(slc_pending, 'accel' if button == ButtonType.accelCruise else 'decel')
 
+  def _update_v_cruise_gas_release(self, CS, enabled, is_metric):
+    if not (self.gas_pressed_prev and not CS.gasPressed and enabled and self.v_cruise_initialized):
+      return
+    v_ego_kph = CS.vEgo * CV.MS_TO_KPH
+    if v_ego_kph <= self.v_cruise_kph + GAS_RELEASE_SET_MARGIN_KPH:
+      return
+    if is_metric:
+      v_cruise_kph = float(round(v_ego_kph))
+    else:
+      v_cruise_kph = round(round(v_ego_kph * CV.KPH_TO_MPH) * CV.MPH_TO_KPH, 1)  # exact mph, as SLC stores it
+    self.v_cruise_kph = float(np.clip(v_cruise_kph, self.floor_kph, V_CRUISE_MAX))
+
   def _update_v_cruise_non_pcm(self, CS, enabled, is_metric):
     # handle button presses. TODO: this should be in state_control, but a decelCruise press
     # would have the effect of both enabling and changing speed is checked after the state transition
@@ -263,9 +304,10 @@ class VCruiseHelper:
 
   def adjust_v_cruise(self, button_type, CS, is_metric: bool, *, long_press: bool = False) -> bool:
     """Apply the normal software cruise step without synthesizing button events."""
+    self.is_metric = is_metric
     from opendbc.car.subaru.software_cruise import selected as subaru_software_selected
     subaru_software = subaru_software_selected(self.CP)
-    if ((self.CP.pcmCruise and not self.slc_pcm and not subaru_software) or button_type not in (ButtonType.accelCruise, ButtonType.decelCruise) or
+    if ((self.CP.pcmCruise and not self.slc_pcm and not subaru_software and not self.icbm) or button_type not in (ButtonType.accelCruise, ButtonType.decelCruise) or
         not 0 < self.v_cruise_kph < V_CRUISE_UNSET or
         (button_type == ButtonType.accelCruise and CS.cruiseState.standstill)):
       return False
@@ -279,6 +321,11 @@ class VCruiseHelper:
       if button_type == ButtonType.decelCruise:
         previous_kph = toyota.requested[0]
       self.v_cruise_kph = toyota.requested[1]
+    if self.icbm and not is_metric:
+      # Old pr10 cruise.py:197-201: an exact mph value (gas-release adoption, SLC) first snaps onto the 1.6 kph grid so a step is a full unit.
+      speed_mph = round(self.v_cruise_kph * CV.KPH_TO_MPH)
+      if abs(self.v_cruise_kph - speed_mph * CV.MPH_TO_KPH) <= 0.06:
+        self.v_cruise_kph = round(speed_mph * v_cruise_delta, 1)
     interval = self.intervals.held if long_press else self.intervals.short
     v_cruise_delta = v_cruise_delta * interval
     display_speed = round(self.v_cruise_kph if is_metric else self.v_cruise_kph * CV.KPH_TO_MPH)
@@ -292,7 +339,7 @@ class VCruiseHelper:
     if CS.gasPressed and button_type in (ButtonType.decelCruise, ButtonType.setCruise):
       self.v_cruise_kph = max(self.v_cruise_kph, CS.vEgo * CV.MS_TO_KPH)
 
-    self.v_cruise_kph = np.clip(round(self.v_cruise_kph, 1), V_CRUISE_MIN, V_CRUISE_MAX)
+    self.v_cruise_kph = np.clip(round(self.v_cruise_kph, 1), self.floor_kph, V_CRUISE_MAX)
     self.v_cruise_cluster_kph = self.v_cruise_kph
     if toyota is not None:
       toyota.requested = (float(self.v_cruise_kph), float(self.v_cruise_cluster_kph))
@@ -318,10 +365,49 @@ class VCruiseHelper:
         self.button_timers[b.type.raw] = 1 if b.pressed else 0
         self.button_change_states[b.type.raw] = {"standstill": CS.cruiseState.standstill, "enabled": enabled}
 
+  def _icbm_engage(self, CS, resume) -> None:
+    """Old pr10 cruise.py:245-256: RES restores the remembered driver ceiling, SET/- adopts the dash set speed.
+    The ceiling is held while disengaged, so ICBM's walk-down of the dash never lowers it."""
+    age = monotonic_ns() - self.pending_resume_ns
+    resume = bool(resume) or (0 < self.pending_resume_ns and 0 <= age <= 500_000_000) or any(
+      b.type in (ButtonType.accelCruise, ButtonType.resumeCruise) for b in CS.buttonEvents)
+    self.pending_resume_ns = 0
+    restored = bool(resume and self.v_cruise_initialized and self.v_cruise_kph_last > 0)
+    if restored:
+      self.v_cruise_kph = max(self.v_cruise_kph_last, self.floor_kph)
+    elif (stock_kph := self._icbm_dash_kph(CS)) is not None:
+      self.v_cruise_kph = max(stock_kph, self.floor_kph)
+    self.v_cruise_cluster_kph = self.v_cruise_kph
+    # Honda reports cruiseState.enabled before speedCluster shows the new SET value: keep re-reading the dash for a short window.
+    self.icbm_settle_frames = ICBM_SETTLE_FRAMES
+    self.icbm_settle_adopt = not restored
+    self.icbm_settle_pre_kph = self._icbm_dash_kph(CS)
+
+  @staticmethod
+  def _icbm_dash_kph(CS):
+    kph = (CS.cruiseState.speedCluster or CS.cruiseState.speed) * CV.MS_TO_KPH
+    return kph if 0 < kph < V_CRUISE_UNSET else None
+
+  def _icbm_settle(self, CS, enabled) -> None:
+    """Until the dash differs from its pre-engage value (or ICBM_SETTLE_FRAMES pass), a SET engage keeps adopting the dash."""
+    if not self.icbm_settle_frames:
+      return
+    self.icbm_settle_frames -= 1
+    if not enabled:
+      self.icbm_settle_frames = 0
+      return
+    dash = self._icbm_dash_kph(CS)
+    if dash is None:
+      return
+    if self.icbm_settle_adopt:
+      self.v_cruise_kph = self.v_cruise_cluster_kph = max(dash, self.floor_kph)
+    if self.icbm_settle_pre_kph is None or abs(dash - self.icbm_settle_pre_kph) > 0.5:
+      self.icbm_settle_frames = 0
+
   def apply_slc_target(self, target_mps: float, is_metric: bool) -> None:
     """Apply a qualified planner command to the card-owned software set speed."""
     # Match ordinary button precision so stepping away and back restores this target.
-    self.v_cruise_kph = slc_target_kph(target_mps, is_metric)
+    self.v_cruise_kph = slc_target_kph(target_mps, is_metric, self.floor_kph)
     self.v_cruise_cluster_kph = self.v_cruise_kph
     if self.toyota is not None:
       self.toyota.manual_step = None
@@ -332,11 +418,13 @@ class VCruiseHelper:
                           initial_speed: object = V_CRUISE_INITIAL, keep_speed: bool = False,
                           slc_target_mps: float | None = None, is_metric: bool = False) -> bool:
     """Return whether engagement adopts the qualified current SLC limit."""
-    if (not self.CP.openpilotLongitudinalControl or slc_target_mps is None or type(slc_target_mps) not in (int, float) or
+    if (not (self.CP.openpilotLongitudinalControl or self.icbm) or slc_target_mps is None or type(slc_target_mps) not in (int, float) or
         not math.isfinite(slc_target_mps) or not V_CRUISE_MIN / 3.6 - 1e-5 <= slc_target_mps <= V_CRUISE_MAX / 3.6 + 1e-5):
       slc_target_mps = None
     # PCM initializes when SLC does not own SET.
     if self.CP.pcmCruise and (not self.slc_pcm or slc_target_mps is None):
+      if self.icbm:
+        self._icbm_engage(CS, resume)
       return False
     # A car-owned acknowledgment can outlive the physical button event.
     if resume is None:

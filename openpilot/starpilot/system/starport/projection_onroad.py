@@ -10,6 +10,7 @@ from openpilot.starpilot.system.starport.identity import EXPIRY_WARNING_DAYS
 from openpilot.starpilot.system.starport.projection_exit import ProjectionExit
 from openpilot.starpilot.system.starport.projection_geometry import FALLBACK_VIEWPORT
 from openpilot.starpilot.system.starport.projection_map_lease import MapLeaseWriter
+from openpilot.starpilot.ui.long_state import LONG_LABELS, icbm_on, lane_style, long_state
 from openpilot.starpilot.ui.radar_points import radar_points_enabled
 
 CERTIFICATE_NOTICE_NS = 10_000_000_000  # how long the expiry heads-up stays at the start of a drive
@@ -206,6 +207,8 @@ class ProjectionOnroad:
         # The lead distance label otherwise asks gui_app for a font this process never loads (crashed 2026-10-24).
         model_renderer.lead_font = self.fonts.font(native.font_role.SEMI_BOLD)
         model_renderer.lead_chevron_color = native.rl.Color(255, 140, 30, 255)
+        self._lane_style = 'off'
+        self._style_lane_lines(model_renderer)
       self._resources.callback(self._close_camera)
       self.onroad = self.create_view(native.onroad, self.fonts, camera_layer=self._camera_layer, viewport=viewport)
       self._resources.callback(self._close_onroad)
@@ -288,7 +291,7 @@ class ProjectionOnroad:
     """The car screen's own look over the shared view, also used by The Galaxy's layout preview."""
     from openpilot.starpilot.system.starport import projection_theme
     # The shared (shorter) UnifiedSpeedWidget card draws, with its own Accept / Decline controls.
-    view.steering_wheel = projection_theme.AtomBadge()
+    view.steering_wheel = projection_theme.ModeBadge(view.steering_wheel, Path(__file__).parents[3] / 'selfdrive/assets')
     view.extra_overlays = overlay
 
   def _close_camera(self):
@@ -320,8 +323,43 @@ class ProjectionOnroad:
       if lead_present:
         lead = self._theme.LeadView(float(one.dRel), float(one.vRel), float(one.aLeadK), float(sm['carState'].vEgo))
     trend = self._lead_trend.update(lead)
+    ui = self.native.ui_state
+    long_label, max_text = self._long_chips(ui, state)
+    lane = self._lane_style = lane_style(bool(state.lateral_active), bool(state.cruise_active), bool(state.driver_override_active))
     self._theme.overlay(self.fonts, content, state, driving_mode_label(state), lead_present, self._vasm_warning(),
-                        lead=lead, trend=trend, personality=getattr(self.native.ui_state, 'personality', None))
+                        lead=lead, trend=trend, personality=getattr(self.native.ui_state, 'personality', None),
+                        lane_state=lane, long_label=long_label, max_text=max_text)
+
+  def _style_lane_lines(self, model_renderer):
+    """Camera-view lane lines take the lane_style state; 'off' runs the shared renderer untouched."""
+    import openpilot.selfdrive.ui.onroad.model_renderer as module
+    from openpilot.starpilot.ui.road_colors import draw_state_lane
+    original = model_renderer._draw_lane_lines
+
+    def draw():
+      style = self._lane_style
+      if style == 'off':
+        return original()
+      lanes = {id(line.projected_points): style for line in model_renderer._lane_lines}
+      plain = module.draw_polygon
+      module.draw_polygon = lambda rect, points, color=None, **kw: (
+        draw_state_lane(rect, points, color, lanes[id(points)]) if id(points) in lanes and not kw else plain(rect, points, color, **kw))
+      try:
+        original()
+      finally:
+        module.draw_polygon = plain
+    model_renderer._draw_lane_lines = draw
+
+  def _long_chips(self, ui, state):
+    """('Alpha Long' | 'Stock Long + ICBM' | 'Stock Long' | None, ICBM MAX text or None) for the overlay."""
+    engaged = bool(state.engaged or state.stock_cruise_active)
+    on = icbm_on(ui.CP, ui.params) if ui.CP is not None else False
+    kind = long_state(ui.CP, engaged, on) if ui.CP is not None else None
+    cruise = state.cruise_kph
+    max_text = None
+    if kind == 'icbm' and cruise is not None and 0 < cruise < 255:
+      max_text = str(round(cruise)) if state.metric else str(round(cruise * 0.621371))
+    return LONG_LABELS.get(kind), max_text
 
   def _vasm_warning(self):
     native = self.native

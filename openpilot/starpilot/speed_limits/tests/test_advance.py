@@ -26,14 +26,14 @@ STEP = 50_000_000
 
 
 class Drive:
-  def __init__(self, *, confirm=False, seconds=5):
+  def __init__(self, *, confirm=False, seconds=5, icbm=False):
     self.sm, self.cp = replay_inputs()
     self.now = START
     self.sm['carState'].canValid = True
     self.sm['carState'].vCruise = self.sm['carState'].vCruiseCluster = 79.2
     settings = replace(parse({'SpeedLimitController': True, 'SLCPriority1': 'Maps',
       'SLCPriority2': 'Dashboard', 'SLCAdvanceSeconds': seconds}), offsets=OffsetSchedule((OffsetBand(0., None, 2.),)))
-    self.runtime = Runtime(settings, session_id='drive', is_metric=True)
+    self.runtime = Runtime(settings, session_id='drive', is_metric=True, icbm=icbm)
     self.tick(target=0.)
     assert self.runtime.state.acceptance.accepted.candidate.speed_mps == 20.
     self.runtime.settings = replace(settings, acceptance=acc.Policy(confirm_lower=confirm, confirm_higher=confirm))
@@ -422,3 +422,37 @@ def test_existing_settings_owner_saves_guards_and_repairs_one_timing_option(tmp_
   request = row_default(row())
   assert request is not None and owner.apply(request)
   assert read_params(params).advance_seconds == 0 and read_params(params).enabled
+
+
+@pytest.mark.parametrize('icbm', [True, False])
+def test_limit_below_icbm_floor_is_commanded_once(icbm):
+  floor_kph = 40.
+  drive = Drive(seconds=0, icbm=icbm)
+  output = drive.tick(current=6.94, target=0., way=2)  # 6.94 + 2 m/s offset = 8.94 m/s, below the 40 kph dash floor
+  command, state = output.command.slcCruiseCommand, output.message.slcState
+  assert state.acceptedAdjustedLimit == pytest.approx(8.94) and command.targetMps == pytest.approx(8.94)
+  previous = drive.sm['carState'].vCruise / 3.6
+  # Card only applies limit+offset (replay r15: a floor-valued command was rejected every frame).
+  assert pa.command_applicable(command, state, None, 'card-producer', drive.now, previous, long_active=True, button_event=False)
+  helper = VCruiseHelper(drive.cp, icbm=icbm)
+  helper.is_metric = True
+  helper.apply_slc_target(command.targetMps, True)
+  assert helper.v_cruise_kph == (floor_kph if icbm else 32.)
+  drive.sm['carState'].vCruise = drive.sm['carState'].vCruiseCluster = helper.v_cruise_kph
+  event = CruiseEvent(1, drive.now+STEP, previous, helper.v_cruise_kph / 3.6, 'unknown', 'card-producer', drive.now+STEP,
+                      'commandApplied', drive.runtime.session_id, command_id=command.commandId)
+  applied = drive.tick(current=6.94, target=0., way=2, event=event)
+  assert applied.command is None and drive.runtime.command_status == 'applied'
+  issued = drive.runtime.last_command_id
+  for _ in range(60):  # past the command expiry: still no re-issue
+    assert drive.tick(current=6.94, target=0., way=2).command is None
+  assert drive.runtime.last_command_id == issued
+
+
+def test_icbm_set_speed_already_at_floor_issues_no_command():
+  drive = Drive(seconds=0, icbm=True)
+  drive.sm['carState'].vCruise = drive.sm['carState'].vCruiseCluster = 40.  # engaged at the dash floor (route 114 t=207.7)
+  for _ in range(60):
+    output = drive.tick(current=6.94, target=0., way=2)
+    assert output.command is None
+  assert output.message.slcState.acceptedAdjustedLimit == pytest.approx(8.94) and drive.runtime.command_status == 'applied'

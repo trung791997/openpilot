@@ -13,6 +13,7 @@ from openpilot.starpilot.ui.onroad_customization import placement, rgba
 from openpilot.starpilot.ui.onroad_state import AlertSize, slc_controls
 from openpilot.starpilot.ui.onroad_large_widgets import wheel_box
 from openpilot.starpilot.ui.presentation import FontRole, Profile
+from openpilot.starpilot.ui.long_state import ICBM_SET_SPEED_SCALE
 from openpilot.starpilot.ui.unified_speed_presentation import resolve_unified_speed
 
 ORANGE = rl.Color(255, 140, 30, 255)
@@ -141,38 +142,62 @@ class SpeedLimitCard:
       self.fonts.draw(feedback, FontRole.NORMAL, 26, x + pad, y + height - FEEDBACK_HEIGHT - 8, LABEL)
 
 
-class AtomBadge:
-  """The comma's wheel badge position, drawn as an orange atom."""
+def experimental_in_effect(state) -> bool:
+  """The mode the car is in, as the comma screen's own mode label and edge colour read it (ui/onroad.py driving_mode_description)."""
+  from openpilot.starpilot.conditional_mode.policy import ModeChoice
+  mode = getattr(state, 'conditional_effective', None)
+  if mode is not None:
+    return bool(mode.effective_experimental)
+  return bool(getattr(state, 'experimental_enabled', False) and getattr(state, 'conditional_configured', None) in (None, ModeChoice.STOCK))
 
-  _texture = None
 
-  def prepare(self):
-    pass
+class ModeBadge:
+  """The comma's wheel badge position: upstream's chill wheel, or upstream's experimental icon while experimental is in effect."""
 
-  def close(self):
-    pass
+  def __init__(self, wheel, asset_directory):
+    self.wheel, self.asset_directory, self._experimental = wheel, Path(asset_directory), None
 
-  @staticmethod
-  def _ellipse(cx, cy, a, b, angle, color, thickness):
-    cos, sin = math.cos(angle), math.sin(angle)
-    points = []
-    for step in range(49):
-      t = step / 48 * 2 * math.pi
-      px, py = a * math.cos(t), b * math.sin(t)
-      points.append(rl.Vector2(cx + px * cos - py * sin, cy + px * sin + py * cos))
-    for first, second in zip(points, points[1:], strict=False):
-      rl.draw_line_ex(first, second, thickness, color)
+  @property
+  def _texture(self):
+    return self.wheel._texture
+
+  @_texture.setter
+  def _texture(self, value):
+    self.wheel._texture = value
+
+  def _experimental_texture(self):
+    if self._experimental is None:
+      import hashlib
+      import json
+      record = next(item for item in json.loads((Path(__file__).parents[2] / 'ui/onroad-assets.json').read_text())['files']
+                    if item['file'] == 'icons/experimental.png')
+      data = (self.asset_directory / record['file']).read_bytes()
+      if len(data) != record['bytes'] or hashlib.sha256(data).hexdigest() != record['sha256']:
+        raise ValueError('Unreviewed experimental mode art')
+      image = rl.load_image(str(self.asset_directory / record['file']))
+      try:
+        rl.image_resize(image, 144, 144)
+        self._experimental = rl.load_texture_from_image(image)
+      finally:
+        rl.unload_image(image)
+    return self._experimental
 
   def render(self, content, state):
+    if not experimental_in_effect(state):
+      self.wheel.render(content, state)
+      return
     box = wheel_box(content, state)
-    cx, cy, radius = box.x + box.width / 2, box.y + box.height / 2, box.width / 2
-    rl.draw_circle(int(cx), int(cy), radius, rl.Color(20, 20, 28, 170))
-    for fraction, alpha in ((.97, 90), (.85, 55)):
-      rl.draw_ring(rl.Vector2(cx, cy), radius * fraction - 1.5, radius * fraction, 0, 360, 64, rl.Color(232, 90, 40, alpha))
-    color = rl.Color(232, 90, 40, 255)
-    for degrees in (0, 60, 120):
-      self._ellipse(cx, cy, radius * .62, radius * .24, math.radians(degrees - 30), color, max(4., radius * .1))
-    rl.draw_circle(int(cx), int(cy), radius * .12, color)
+    size = box.width
+    rl.draw_circle(int(box.x + size / 2), int(box.y + size / 2), size / 2, rl.Color(*rgba(state.customization, 'cardFill', 'large', 'steering_wheel')))
+    alpha = 255 if getattr(state, 'experimental_available', True) else 180  # ExpButton's dim: a tap does nothing without openpilot long
+    rl.draw_texture_pro(self._experimental_texture(), rl.Rectangle(0, 0, 144, 144), rl.Rectangle(box.x + size / 8, box.y + size / 8, size * .75, size * .75),
+                        rl.Vector2(0, 0), 0, rl.Color(255, 255, 255, alpha))
+
+  def close(self):
+    if self._experimental is not None and rl.is_window_ready():
+      rl.unload_texture(self._experimental)
+    self._experimental = None
+    self.wheel.close()
 
 
 GRAY = rl.Color(145, 155, 149, 255)
@@ -233,13 +258,15 @@ def side_glow(color, x, y, width, height, left, now=None):
 
 
 def overlay(fonts, content, state, mode_label, lead_present, vasm=(False, False), lead=None, trend=None,
-            personality=None):
+            personality=None, lane_state='off', long_label=None, max_text=None):
   """Everything the car screen draws over the onroad view: mode glow, LEAD badge and side warnings."""
   edge_glow(state_glow(state, mode_label), content.x, content.y, content.width, content.height)
   appearance = getattr(state, 'appearance', None)
   if appearance is not None and appearance.show_lead_indicator:
     avoid, anchor = badge_placement(state, content)
-    lead_badge(fonts, content, lead_present, lead, trend, personality=personality, avoid=avoid, anchor=anchor)
+    lead_badge(fonts, content, lead_present, lead, trend, personality=personality, avoid=avoid, anchor=anchor,
+               lane_state=lane_state)
+  draw_long_chips(fonts, content, state, long_label, max_text)
   left, right = side_colors(state, *vasm)
   side_glow(left, content.x, content.y, content.width, content.height, True)
   side_glow(right, content.x, content.y, content.width, content.height, False)
@@ -589,13 +616,57 @@ def _vector_car(cx, top, w, h, braking, pulse):
   _fill(_rounded(box(-.40, .83, .40, .875), w * .02), lambda y: rl.Color(46, 50, 62, 255))
 
 
-def lead_badge(fonts, content, present, lead=None, trend=None, now=None, personality=None, avoid=None, anchor=None):
+def draw_long_chips(fonts, content, state, long_label, max_text):
+  """Longitudinal-state chip (persistent while engaged) and the ICBM MAX chip (only while the speed card, which already
+  shows MAX SET, is hidden), top-left of the view. Nothing is drawn over a real alert."""
+  if not (long_label or max_text) or state.alert.size != AlertSize.NONE:
+    return
+  x, y = content.x + 24, content.y + 16
+  if long_label:
+    size = 30
+    fonts.draw(long_label, FontRole.MEDIUM, size, x, y, rl.Color(255, 255, 255, 235))
+    y += size + 10
+  if max_text and card_rect(state) is None:
+    fonts.draw('MAX ' + max_text, FontRole.MEDIUM, round(60 * ICBM_SET_SPEED_SCALE), x, y, rl.Color(255, 255, 255, 235))
+
+
+LANE_OVERRIDE = rl.Color(0x89, 0x92, 0x8D, 255)  # openpilot's override grey (selfdrive/ui/onroad/augmented_road_view.py:28)
+LANE_EDGE = rl.Color(8, 10, 16, 235)
+
+
+def _lane_line(cx, side, lane, y, stroke, style, steps=8):
+  """One lane line as perspective strips: solid fill (lkas), hollow outline (acc), dashed grey (override), old fade (off)."""
+  ink = LANE_OVERRIDE if style == 'override' else BAR_FILL
+  for i in range(steps):
+    z0 = 1 + (ROAD_FAR - 1) * i / steps
+    z1 = 1 + (ROAD_FAR - 1) * (i + 1) / steps
+    if style == 'off':
+      rl.draw_line_ex(rl.Vector2(cx + side * lane / z0, y(z0)), rl.Vector2(cx + side * lane / z1, y(z1)),
+                      max(1., stroke / z0), _fade(BAR_FILL, 200 - 150 * i / steps))
+      continue
+    if style == 'override' and i % 2:
+      continue  # dashed
+    h0, h1 = max(1.5, stroke * 1.6 / z0) / 2, max(1.5, stroke * 1.6 / z1) / 2
+    a, b = cx + side * lane / z0, cx + side * lane / z1
+    quad = [(a - h0, y(z0)), (a + h0, y(z0)), (b + h1, y(z1)), (b - h1, y(z1))]
+    if style != 'acc':
+      _fill(quad, lambda _: ink)
+    edge = max(1.5, h0 * .5)
+    for (p, q) in ((quad[0], quad[3]), (quad[1], quad[2])):
+      rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge * 2.2, LANE_EDGE)
+      rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge, ink)
+    if i in (0, steps - 1):
+      end = (quad[0], quad[1]) if i == 0 else (quad[3], quad[2])
+      rl.draw_line_ex(rl.Vector2(*end[0]), rl.Vector2(*end[1]), edge * 2.2, LANE_EDGE)
+      rl.draw_line_ex(rl.Vector2(*end[0]), rl.Vector2(*end[1]), edge, ink)
+
+
+def lead_badge(fonts, content, present, lead=None, trend=None, now=None, personality=None, avoid=None, anchor=None,
+               lane_state='off'):
   """Lead car on the following-distance bars, like the Honda cluster: the Civic sits closer at 1 bar and further away
   at 3. A soft halo carries the state: yellow while the lead holds speed, red with its brake lamps lit while it brakes
   (pulsing when it brakes hard), teal while it pulls away."""
-  if not present:
-    return
-  state = trend or STEADY
+  state = trend or STEADY if present else STEADY
   braking = state == BRAKING
   accent = LEAD_RED if braking else LEAD_TEAL if state == PULLING_AWAY else LEAD_YELLOW
   now = time.monotonic() if now is None else now
@@ -607,17 +678,13 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
   car_w, ground = g['car_width'], g['car_ground']
   car_h = car_w * .875  # roof to tyres
 
-  _glow(cx, ground - car_h * .45, car_w * .95, _fade(accent, 85 * pulse), _fade(accent, 0))
+  if present:
+    _glow(cx, ground - car_h * .45, car_w * .95, _fade(accent, 85 * pulse), _fade(accent, 0))
 
-  # lane lines from the near edge into the distance, fading as they go
+  # lane lines from the near edge into the distance; their look carries the lateral / ACC-only / override state
   stroke = max(1.5, g['unit'] * .085)
-  steps = 8
   for side in (-1, 1):
-    for i in range(steps):
-      z0 = 1 + (ROAD_FAR - 1) * i / steps
-      z1 = 1 + (ROAD_FAR - 1) * (i + 1) / steps
-      rl.draw_line_ex(rl.Vector2(cx + side * lane / z0, y(z0)), rl.Vector2(cx + side * lane / z1, y(z1)),
-                      max(1., stroke / z0), _fade(BAR_FILL, 200 - 150 * i / steps))
+    _lane_line(cx, side, lane, y, stroke, lane_state)
 
   # one bar per distance step, drawn on the road in perspective
   for near, far in g['bars']:
@@ -625,6 +692,12 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
     _fill([(cx - half_far, y(far)), (cx + half_far, y(far)), (cx + half_near, y(near)), (cx - half_near, y(near))],
           lambda _: BAR_FILL)
 
+  if not present:  # no lead: the car is an outline
+    top, w, h = ground - car_w * .74, car_w * .9, car_w * .74
+    pts = _rounded([(cx - w / 2, top), (cx + w / 2, top), (cx + w / 2, top + h), (cx - w / 2, top + h)], w * .14)
+    for p, q in zip(pts, pts[1:] + pts[:1], strict=True):
+      rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), max(2., car_w * .035), _fade(BAR_FILL, 220))
+    return
   sprite_w = round(car_w / SPRITE_CAR_WIDTH)
   sprite = lead_sprite(fonts, LEAD_SPRITE, sprite_w)
   if sprite is None:

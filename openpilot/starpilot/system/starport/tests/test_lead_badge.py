@@ -235,9 +235,54 @@ def test_no_lead_word(rl, monkeypatch):
   assert fonts.text == [] and not [n for n, _ in rl.calls if 'text' in n.split('_')]
 
 
-def test_nothing_drawn_without_a_lead(rl):
+def _lines(rl):
+  return rl.named('draw_line_ex')
+
+
+def test_badge_is_always_drawn_and_a_missing_lead_is_an_outline_car(rl):
+  # Peter 2026-11-28: always shown onroad; car filled with a lead, outline without
   theme.lead_badge(Fonts(), CONTENT, False, personality='standard')
-  assert rl.calls == []
+  assert rl.calls and not rl.named('draw_texture_pro') and not rl.named('draw_circle_gradient')
+  rgba = lambda c: (c.r, c.g, c.b, c.a)  # real raylib Colors compare by identity, so compare the channels
+  outline = [a for a in _lines(rl) if rgba(a[3]) == rgba(theme._fade(theme.BAR_FILL, 220))]
+  assert len(outline) > 8
+
+
+@pytest.mark.parametrize('lead', [False, True])
+@pytest.mark.parametrize('lane', ['lkas', 'acc', 'override', 'off'])
+def test_four_lane_states_by_two_lead_states_draw(rl, monkeypatch, lane, lead):
+  monkeypatch.setattr(theme, '_load_sprite', lambda path, width: texture(width))
+  theme.lead_badge(Fonts(), CONTENT, lead, None, theme.STEADY, now=0., personality='standard', lane_state=lane)
+  assert rl.calls
+
+
+def test_lane_line_looks_differ_by_state(rl):
+  def draw(style):
+    rl.calls.clear()
+    theme._lane_line(600., -1, 200., lambda z: 500. - 20. * z, 4., style)
+    return len(rl.named('rl_begin')), [a[3] for a in _lines(rl)]
+  lkas, acc, override, off = (draw(s) for s in ('lkas', 'acc', 'override', 'off'))
+  assert lkas[0] == 8 and acc[0] == 0                      # solid strips are filled, hollow ones are not
+  assert override[0] == 4                                  # dashed: every other segment
+  assert theme.LANE_OVERRIDE in override[1] and theme.LANE_OVERRIDE not in lkas[1]
+  assert theme.LANE_EDGE in lkas[1] and theme.LANE_EDGE in acc[1] and theme.LANE_EDGE not in off[1]  # crisp dark edge
+  assert theme.BAR_FILL in acc[1]                           # hollow outline is white
+
+
+def test_long_chips_draw_only_without_an_alert_and_max_only_without_the_card(monkeypatch):
+  fonts = Fonts()
+  quiet = SimpleNamespace(alert=SimpleNamespace(size=theme.AlertSize.NONE))
+  monkeypatch.setattr(theme, 'card_rect', lambda state: None)
+  theme.draw_long_chips(fonts, CONTENT, quiet, 'Stock Long + ICBM', '65')
+  assert [a[0] for _, a in fonts.text] == ['Stock Long + ICBM', 'MAX 65']
+  assert fonts.text[1][1][2] == round(60 * 0.55)  # the MAX chip is 55% size while ICBM holds
+  fonts.text.clear()
+  monkeypatch.setattr(theme, 'card_rect', lambda state: (0, 0, 10, 10))  # the card already shows MAX SET
+  theme.draw_long_chips(fonts, CONTENT, quiet, 'Stock Long', '65')
+  assert [a[0] for _, a in fonts.text] == ['Stock Long']
+  fonts.text.clear()
+  theme.draw_long_chips(fonts, CONTENT, SimpleNamespace(alert=SimpleNamespace(size=theme.AlertSize.SMALL)), 'Alpha Long', '65')
+  assert fonts.text == []
 
 
 def test_sprite_stands_on_the_road_inside_the_screen(rl, monkeypatch):
@@ -328,3 +373,68 @@ def test_sprites_ship_as_matching_rgba_pngs(name):
   head = (theme.LEAD_SPRITE_DIR / name).read_bytes()[:26]
   assert head[:8] == b'\x89PNG\r\n\x1a\n'
   assert struct.unpack('>II', head[16:24]) == (256, 247) and head[25] == 6  # 8-bit RGBA, one crop for both
+
+
+# --- mode button: upstream chill wheel / experimental icon from one state source ---
+
+def _mode_state(experimental=False, available=True, configured=None, effective=None):
+  return SimpleNamespace(experimental_enabled=experimental, experimental_available=available,
+                         conditional_configured=configured, conditional_effective=effective,
+                         customization={})
+
+
+def test_mode_icon_state_source_matches_the_comma_screen():
+  from openpilot.starpilot.conditional_mode.policy import ModeChoice
+  assert theme.experimental_in_effect(_mode_state(False)) is False                       # chill
+  assert theme.experimental_in_effect(_mode_state(True)) is True                         # experimental
+  assert theme.experimental_in_effect(_mode_state(True, configured=ModeChoice.STOCK)) is True
+  # Conditional: the mode actually in effect wins over the saved flag, as ui/onroad.py driving_mode_description reads it.
+  assert theme.experimental_in_effect(_mode_state(False, configured=ModeChoice.CEM, effective=SimpleNamespace(effective_experimental=True))) is True
+  assert theme.experimental_in_effect(_mode_state(True, configured=ModeChoice.CEM, effective=SimpleNamespace(effective_experimental=False))) is False
+  assert theme.experimental_in_effect(_mode_state(True, configured=ModeChoice.CEM)) is False  # conditional, nothing reported: chill
+
+
+def test_mode_badge_draws_wheel_for_chill_and_experimental_art_for_experimental(monkeypatch):
+  drawn = []
+  wheel = SimpleNamespace(_texture=None, render=lambda content, state: drawn.append('wheel'), close=lambda: drawn.append('wheel_closed'))
+  badge = theme.ModeBadge(wheel, '/unused')
+  monkeypatch.setattr(badge, '_experimental_texture', lambda: 'exp_texture')
+  monkeypatch.setattr(theme, 'wheel_box', lambda content, state: SimpleNamespace(x=0, y=0, width=192, height=192))
+  monkeypatch.setattr(theme, 'rgba', lambda *_a: (0, 0, 0, 166))
+  monkeypatch.setattr(theme.rl, 'draw_circle', lambda *_a: drawn.append('circle'))
+  monkeypatch.setattr(theme.rl, 'draw_texture_pro', lambda texture, *a: drawn.append((texture, a[-1].a)))
+  badge.render(None, _mode_state(False))
+  assert drawn == ['wheel']
+  drawn.clear()
+  badge.render(None, _mode_state(True))
+  assert drawn == ['circle', ('exp_texture', 255)]
+  drawn.clear()
+  badge.render(None, _mode_state(True, available=False))   # a tap is refused on stock ACC: dimmed like ExpButton
+  assert drawn[-1] == ('exp_texture', 180)
+
+
+def test_tap_emits_the_request_only_when_available():
+  from dataclasses import replace
+  from openpilot.starpilot.system.starport.projection_geometry import projection_geometry
+  from openpilot.starpilot.system.starport.projection_layout import default_layout_for_viewport, projection_customization
+  from openpilot.starpilot.ui.onroad_customization import default_document, offset, widget_size
+  from openpilot.starpilot.ui.onroad_state import OnroadInput, OnroadRequest, OnroadState, SpeedLimitObservation
+  import dataclasses
+  if not dataclasses.is_dataclass(OnroadState):
+    pytest.skip('onroad_state is stubbed (rlstub); runs under rlstub2 or the real build')
+  geometry = projection_geometry(1280, 720)
+  width = geometry.logical_width
+  customization = projection_customization(default_layout_for_viewport((width, geometry.logical_height)), default_document())
+  base = replace(OnroadState(True, True, 15, 80, SpeedLimitObservation()), customization=customization, viewport_width=width)
+  dx, dy = offset(customization, 'large', 'steering_wheel')
+  size, _ = widget_size(customization, 'large', 'steering_wheel')
+  x, y = width - 146 - 96 + dx + size / 2, 45 + dy + size / 2
+  for available, experimental, expected in ((True, False, [OnroadRequest('set_experimental', True, '')]),
+                                            (True, True, [OnroadRequest('set_experimental', False, '')]),
+                                            (False, False, [])):
+    emitted = []
+    gesture = OnroadInput(emitted.append)
+    state = replace(base, experimental_available=available, experimental_enabled=experimental)
+    gesture.press(x, y, state)
+    gesture.release(x, y, state)
+    assert emitted == expected
