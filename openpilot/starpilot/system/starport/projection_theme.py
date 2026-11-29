@@ -667,6 +667,12 @@ def _lane_line(cx, side, lane, y, stroke, style, steps=8):
       rl.draw_line_ex(rl.Vector2(*end[0]), rl.Vector2(*end[1]), edge, ink)
 
 
+# Silhouette of _vector_car seen from behind, as (fraction of width from centre, fraction of height from roof).
+_CAR_HALF = [(.27, 0.), (.40, .33), (.55, .32), (.55, .41), (.44, .43), (.50, .53), (.49, .76), (.465, .76),
+             (.465, 1.), (.255, 1.), (.255, .76)]
+CAR_OUTLINE = _CAR_HALF + [(-fx, fy) for fx, fy in reversed(_CAR_HALF)]
+
+
 def lead_badge(fonts, content, present, lead=None, trend=None, now=None, personality=None, avoid=None, anchor=None,
                lane_state='off'):
   """Lead car on the following-distance bars, like the Honda cluster: the Civic sits closer at 1 bar and further away
@@ -698,9 +704,10 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
     _fill([(cx - half_far, y(far)), (cx + half_far, y(far)), (cx + half_near, y(near)), (cx - half_near, y(near))],
           lambda _: BAR_FILL)
 
-  if not present:  # no lead: the car is an outline
-    top, w, h = ground - car_w * .74, car_w * .9, car_w * .74
-    pts = _rounded([(cx - w / 2, top), (cx + w / 2, top), (cx + w / 2, top + h), (cx - w / 2, top + h)], w * .14)
+  if not present:  # no lead: the car is an outline, traced from the drawn car's cabin, mirrors, body and tires
+    top, h = ground - car_w * .74, car_w * .74
+    pts = _rounded([(cx + fx * car_w, top + fy * h) for fx, fy in CAR_OUTLINE],
+                   [car_w * (.08 if fy == 0 else .015) for _, fy in CAR_OUTLINE])
     for p, q in zip(pts, pts[1:] + pts[:1], strict=True):
       rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), max(2., car_w * .035), _fade(BAR_FILL, 220))
     return

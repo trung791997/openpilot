@@ -454,3 +454,11 @@ def test_tap_emits_the_request_only_when_available():
     gesture.press(x, y, state)
     gesture.release(x, y, state)
     assert emitted == expected
+
+
+def test_missing_lead_outline_is_car_shaped_not_a_box():
+  xs = {fy: [abs(fx) for fx, y in theme.CAR_OUTLINE if y == fy] for _, fy in theme.CAR_OUTLINE}
+  assert max(xs[0.]) < max(xs[.53])        # roof narrower than the body
+  assert max(abs(fx) for fx, _ in theme.CAR_OUTLINE) > .5  # mirrors stick out past the body
+  assert min(xs[1.]) > 0                   # a gap between the tires, not a flat bottom
+  assert len(theme.CAR_OUTLINE) > 4
