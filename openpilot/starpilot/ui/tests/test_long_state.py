@@ -91,7 +91,8 @@ def test_camera_lane_style_from_messages_uses_the_same_four_states():
   assert lane_style_from_sm(_sm(False, False, cruise=True), stock) == 'acc'  # stock ACC engaged, lateral off
   assert lane_style_from_sm(_sm(False, False, cruise=True), alpha) == 'off'  # alpha long: cruiseState alone is not long
   assert lane_style_from_sm(_sm(True, False, steer=True), stock) == 'override'
-  assert lane_style_from_sm(_sm(False, False, cruise=True, gas=True), stock) == 'override'
+  assert lane_style_from_sm(_sm(False, False, cruise=True, gas=True), stock) == 'acc'  # gas never greys the lines
+  assert lane_style_from_sm(_sm(True, False, cruise=True, gas=True), stock) == 'lkas'
   assert lane_style_from_sm(_sm(False, False), stock) == 'off'
   assert lane_style_from_sm({}, None) == 'off'
 

@@ -54,6 +54,8 @@ def lane_style_from_sm(sm, CP) -> str:
     cc, cs = sm['carControl'], sm['carState']
     lateral = bool(cc.latActive)
     long_on = bool(cc.longActive or (cs.cruiseState.enabled and not CP.openpilotLongitudinalControl))
-    return lane_style(lateral, long_on, bool(lateral and cs.steeringPressed or long_on and cs.gasPressed))
+    # override = the driver turning the wheel while lateral is on, as on the car screen (projection_onroad, fc4b667e25);
+    # gas under cruise greyed the lines while LKAS was still steering.
+    return lane_style(lateral, long_on, bool(lateral and cs.steeringPressed))
   except (AttributeError, KeyError, TypeError):
     return "off"
