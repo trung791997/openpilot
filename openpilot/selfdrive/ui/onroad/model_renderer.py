@@ -486,12 +486,13 @@ class ModelRenderer(ModelGeometry, Widget):
     font = self.lead_font if self.lead_font is not None else gui_app.font(FontWeight.SEMI_BOLD)
     size = measure_text_cached(font, text, 48)
     tip_x, tip_y = lead.glow[1]
-    x = min(max(tip_x - size.x / 2, self._rect.x), self._rect.x + self._rect.width - size.x)
-    y = max(tip_y - size.y - 12, self._rect.y)
-    a = min(max(getattr(self, '_lead_info_alpha', 1.0), 0.0), 1.0)
     # Dark rounded pill behind the number (black alpha 120, scaled by the vision-only dim). A halo alone read as hollow outlined
     # digits on a near-white road (2026-11-30 renders of 48334ea7b8 and 9de059c782); the pill gives contrast on any background.
+    # The clamp includes the padding so the whole pill stays on screen at the edges (2026-11-30 edge renders of 1bd31bb2c7).
     pad_x, pad_y = 14, 4
+    x = min(max(tip_x - size.x / 2, self._rect.x + pad_x), self._rect.x + self._rect.width - size.x - pad_x)
+    y = max(tip_y - size.y - 12, self._rect.y + pad_y)
+    a = min(max(getattr(self, '_lead_info_alpha', 1.0), 0.0), 1.0)
     pill = rl.Rectangle(x - pad_x, y - pad_y, size.x + 2 * pad_x, size.y + 2 * pad_y)
     rl.draw_rectangle_rounded(pill, 0.5, 8, rl.Color(0, 0, 0, round(120 * a)))
     rl.draw_text_ex(font, text, rl.Vector2(x, y), 48, 0, rl.Color(255, 255, 255, round(255 * a)))
