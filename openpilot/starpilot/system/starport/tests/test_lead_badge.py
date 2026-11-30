@@ -292,7 +292,7 @@ def test_long_label_sits_right_aligned_above_the_watermark():
   quiet = SimpleNamespace(alert=SimpleNamespace(size=theme.AlertSize.NONE))
   theme.draw_long_label(fonts, 'BRAND', quiet, 'Alpha Long', 1710, 990)
   (name, (text, role, size, x, y, _)), = fonts.text
-  assert (name, text, role, size) == ('draw', 'Alpha Long', 'BRAND', 30)
+  assert (name, text, role, size) == ('draw', 'Alpha Long', theme.FontRole.MEDIUM, 30)
   assert x + len('Alpha Long') * 10 == 1710 + len('StarPilot') * 10  # right edges line up
   assert y < 990
   fonts.text.clear()

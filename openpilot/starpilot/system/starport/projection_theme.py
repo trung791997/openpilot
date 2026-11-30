@@ -627,13 +627,14 @@ def draw_long_chips(fonts, content, state, long_label, max_text):
 
 
 def draw_long_label(fonts, brand_role, state, long_label, watermark_x, watermark_y, size=30):
-  """Longitudinal-state label (Alpha Long / Stock ACC ...) in the watermark's brand font, right-aligned to the
-  'StarPilot' watermark and stacked just above it. Nothing is drawn over a real alert."""
+  """Longitudinal-state label (Alpha Long / Stock ACC ...) right-aligned to the 'StarPilot' watermark and stacked
+  just above it. Nothing is drawn over a real alert. The label uses MEDIUM, not the brand font: Sora-800.fnt only
+  carries the wordmark's glyphs (' ?PSailort'), so 'Alpha Long' rendered as '?l??a ?o??'."""
   if not long_label or state is None or state.alert.size != AlertSize.NONE:
     return
   right = watermark_x + fonts.measure('StarPilot', brand_role, size).width
-  width = fonts.measure(long_label, brand_role, size).width
-  fonts.draw(long_label, brand_role, size, right - width, watermark_y - size - 8, rl.Color(255, 255, 255, 235))
+  width = fonts.measure(long_label, FontRole.MEDIUM, size).width
+  fonts.draw(long_label, FontRole.MEDIUM, size, right - width, watermark_y - size - 8, rl.Color(255, 255, 255, 235))
 
 
 LANE_OVERRIDE = rl.Color(0x89, 0x92, 0x8D, 255)  # openpilot's override grey (selfdrive/ui/onroad/augmented_road_view.py:28)
