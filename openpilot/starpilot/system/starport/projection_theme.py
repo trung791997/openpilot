@@ -1,4 +1,4 @@
-"""Car-screen look for Android Auto: set-speed/limit card, atom badge, edge glow, orange road."""
+"""Car-screen look for Android Auto: set-speed/limit card, atom badge, edge glow, rainbow road."""
 
 import math
 import time
@@ -33,7 +33,7 @@ BUTTON_FILL = rl.Color(255, 255, 255, 30)
 BUTTON_PRESSED = rl.Color(255, 255, 255, 70)
 GLOW_SPAN = 64
 
-ROAD_STYLE = {'pathMode': 'color', 'path': '#FF8A1FD0', 'pathEdge': '#FF9A2EFF', 'laneLines': '#FF9A2EFF'}
+ROAD_STYLE = {'pathMode': 'rainbow'}
 
 
 def road_style(saved):

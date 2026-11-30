@@ -1,4 +1,5 @@
 import colorsys
+import math
 import numpy as np
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.cereal import messaging
@@ -23,6 +24,8 @@ from openpilot.system.ui.widgets import Widget
 CLIP_MARGIN = 500
 MIN_DRAW_DISTANCE = 10.0
 MAX_DRAW_DISTANCE = 100.0
+LEAD_BAR_LENGTH = 12.0  # same bar as the mici renderer's lead marker
+LEAD_BAR_WIDTH = 1.8
 
 THROTTLE_COLORS = [
   rl.Color(13, 248, 122, 102),   # HSLF(148/360, 0.94, 0.51, 0.4)
@@ -48,6 +51,7 @@ class LeadVehicle:
   glow: list[tuple[float, float]] = field(default_factory=list)
   chevron: list[tuple[float, float]] = field(default_factory=list)
   fill_alpha: int = 0
+  bar: np.ndarray = field(default_factory=lambda: np.empty((0, 2), dtype=np.float32))
 
 
 class ModelGeometry:
@@ -124,6 +128,7 @@ class ModelRenderer(ModelGeometry, Widget):
     # (show marker, LeadInfoMode, metric) from a screen with its own lead choices; None keeps the stock chevrons.
     self.lead_display: tuple[bool, int, bool | None] | None = None
     self.lead_chevron_color: rl.Color | None = None  # the car screen's open chevron; None keeps the stock filled one
+    self.lead_bar = False  # the car screen's straight white bar (mici's lead marker); False keeps the stock chevron
     self.lead_font: rl.Font | None = None  # the car screen never loads gui_app's fonts and passes its own
     self._path_offset_z = HEIGHT_INIT[0]
 
@@ -237,6 +242,27 @@ class ModelRenderer(ModelGeometry, Widget):
         point = self._map_to_screen(d_rel, -y_rel, z + self._path_offset_z)
         if point:
           self._lead_vehicles[i] = self._update_lead_vehicle(d_rel, v_rel, point, self._rect)
+          if self.lead_bar:
+            self._lead_vehicles[i].bar = self._get_lead_bar(self._path.raw_points, d_rel, y_rel)
+
+  def _get_lead_bar(self, lane, d_rel, y_rel):
+    # Same geometry as selfdrive/ui/mici/onroad/model_renderer.py: a bar on the road behind the lead, following the lane.
+    if len(lane) == 0 or not np.isfinite(lane).all():
+      return np.empty((0, 2), dtype=np.float32)
+    x = np.array([d_rel, d_rel - min(6.0, 0.25 * d_rel)])
+    y = np.interp(x, lane[:, 0], lane[:, 1]) - np.interp(d_rel, lane[:, 0], lane[:, 1]) - y_rel
+    z = np.interp(x, lane[:, 0], lane[:, 2]) + self._path_offset_z
+    corners = np.vstack((np.column_stack((x, y + LEAD_BAR_WIDTH / 2, z)), np.column_stack((x, y - LEAD_BAR_WIDTH / 2, z))[::-1]))
+    pts = self._car_space_transform @ corners.T
+    if not np.isfinite(pts).all() or np.any(np.abs(pts[2]) < 1e-6):
+      return np.empty((0, 2), dtype=np.float32)
+    bar = (pts[:2] / pts[2]).T
+    far, near = bar[[0, 3]], bar[[1, 2]]
+    length = np.linalg.norm(near.mean(axis=0) - far.mean(axis=0))
+    if not math.isfinite(length) or length < 1e-6:
+      return np.empty((0, 2), dtype=np.float32)
+    bar[[1, 2]] = far + (near - far) * np.clip(length, 3.0, LEAD_BAR_LENGTH) / length
+    return bar.astype(np.float32)
 
   def _update_model(self, lead, path_x_array, *, update_lane_geometry: bool = True):
     """Update model visualization data based on model message"""
@@ -423,6 +449,10 @@ class ModelRenderer(ModelGeometry, Widget):
   def _draw_lead_indicator(self):
     # Draw lead vehicles if available
     for lead in self._lead_vehicles:
+      if self.lead_bar:
+        if lead.bar.size:
+          draw_polygon(self._rect, lead.bar + np.array([self._rect.x, self._rect.y], dtype=np.float32), rl.Color(255, 255, 255, 255))
+        continue
       if not lead.glow or not lead.chevron:
         continue
 

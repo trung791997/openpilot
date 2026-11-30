@@ -206,7 +206,7 @@ class ProjectionOnroad:
       if model_renderer is not None:
         # The lead distance label otherwise asks gui_app for a font this process never loads (crashed 2026-10-24).
         model_renderer.lead_font = self.fonts.font(native.font_role.SEMI_BOLD)
-        model_renderer.lead_chevron_color = native.rl.Color(255, 140, 30, 255)
+        model_renderer.lead_bar = True  # upstream straight white bar; lead_chevron_color stays None
         self._lane_style = 'off'
         self._style_lane_lines(model_renderer)
       self._resources.callback(self._close_camera)
