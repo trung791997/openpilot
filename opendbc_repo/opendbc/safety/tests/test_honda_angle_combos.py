@@ -13,6 +13,7 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.nidec_interceptor import create_command
 from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags
 from opendbc.safety.tests.libsafety import libsafety_py
+from opendbc.safety.tests.test_honda import _assert_xcp_carveout
 
 SafetyModel = structs.CarParams.SafetyModel
 JUMP = ([0., 5., 8., 10., 12., 15., 20., 25., 30.], [40, 40, 31, 25, 19, 10, 10, 10, 10])
@@ -188,6 +189,15 @@ class TestBoschAngleWithLongitudinal(AngleComboBase):
           self.setup_long(car)
           self.check_angle_rule()
   
+
+  def _tx(self, pkt):
+    return self.safety.safety_tx_hook(pkt)
+
+  def test_xcp_diagnostics_with_longitudinal(self):
+    for car in BOSCH_CARS:
+      with self.subTest(car=car):
+          self.setup_long(car)
+          _assert_xcp_carveout(self, self.PT_BUS)
 
   def test_longitudinal_stays_bounded(self):
     for car in BOSCH_CARS:

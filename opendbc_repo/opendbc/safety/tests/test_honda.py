@@ -1078,6 +1078,10 @@ class TestHondaBoschRdxLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEnabl
   DBC = "acura_rdx_2020_can_generated"
   PROFILE = ANGLE_PROFILES[HONDA_CAR.ACURA_RDX_3G]
   SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+
+  def test_xcp_diagnostics(self):
+    # angle mode keeps the read-only XCP carve-out on the radar bus
+    _assert_xcp_carveout(self, self.PT_BUS)
   ANGLE_MAX_CAN = 5785
   JUMP = TestHondaNidecClarityAngleSafety.JUMP
 
@@ -1245,6 +1249,10 @@ class _HondaBoschSh2aLinearAngleBase(_HondaAngleStandardTests, HondaPcmEnableBas
              "test_protocol_v2_frames_are_blocked", "test_other_angle_messages_do_not_feed", "test_angle_bit_needs_the_linear_angle"):
     locals()[_n] = getattr(TestHondaBoschRdxLinearAngleSafety, _n)
   del _n
+
+  def test_xcp_diagnostics(self):
+    # angle mode keeps the read-only XCP carve-out on the radar bus
+    _assert_xcp_carveout(self, self.PT_BUS)
 
   def test_limit_numbers(self):
     for v, lim in self.LIMITS:
