@@ -39,26 +39,66 @@ class TestHondaEpsSettings(unittest.TestCase):
     renamed = migrate_honda_eps_param_names(self.params)
 
     self.assertEqual(self.params.get("HondaEpsAngleRateLimit"), 219)
-    self.assertTrue(self.params.get_bool("HondaEpsFirmwareVgr"))
-    self.assertAlmostEqual(self.params.get("HondaTorqueOutputLpfTauLowSpeed"), 0.07)
     self.assertEqual(self.params.get("HondaMinSteerSpeed"), 6)
     self.assertNotIn("NrdrMinSteerSpeed->HondaMinSteerSpeed", renamed)
     for old_key in HONDA_EPS_KEY_RENAMES:
       self.assertFalse(Path(self.params.get_param_path(old_key)).exists(), old_key)
+    # retired settings: their files go, under vfn's old names and their later names alike
+    for key in ("NrdrLatUseFirmwareVgr", "HondaLpfTauLowSpeed"):
+      self.assertFalse(Path(self.params.get_param_path(key)).exists(), key)
     self.assertEqual(migrate_honda_eps_param_names(self.params), [])   # idempotent
+
+  def test_clarity_angle_mode_setting_moves_to_the_generic_name_once(self):
+    # 2026-11-28: HondaClarityAngleMode became HondaMepsAngleMode; a saved Off survives, an unset new key takes the old value
+    self.write_raw("HondaClarityAngleMode", b"0")
+    renamed = migrate_honda_eps_param_names(self.params)
+    self.assertIn("HondaClarityAngleMode->HondaMepsAngleMode", renamed)
+    self.assertFalse(self.params.get_bool("HondaMepsAngleMode"))
+    self.assertFalse(Path(self.params.get_param_path("HondaClarityAngleMode")).exists())
+    self.assertEqual(migrate_honda_eps_param_names(self.params), [])   # once
+    # a value already saved under the new name wins over a stale old file
+    self.params.put_bool("HondaMepsAngleMode", True, block=True)
+    self.write_raw("HondaClarityAngleMode", b"0")
+    migrate_honda_eps_param_names(self.params)
+    self.assertTrue(self.params.get_bool("HondaMepsAngleMode"))
+
+  def test_removed_override_settings_are_deleted(self):
+    # 2026-11-28: the modified-EPS torque steering stage and its override / fade / torque-scale / assist settings are gone
+    # (angle mode only; the EPS owns the override law). Their saved files, the single threshold they came from and the
+    # one-time reset flag are deleted at start, not migrated.
+    from openpilot.starpilot.honda_eps_settings import RETIRED_HONDA_EPS_KEYS
+    gone = ("HondaOverrideStartTorque", "HondaOverrideEndTorque", "HondaOverrideFadeDownSecs", "HondaOverrideFadeUpSecs",
+            "HondaOverrideTorqueScale", "HondaDriverAssistDuringOverride", "HondaAngleDefaultsReset",
+            "HondaDriverOverrideThreshold", "NrdrDriverOverrideThreshold", "HondaClarityAngleHoldOverride")
+    known = {k.decode() for k in self.params.all_keys()}
+    for key in gone:
+      self.assertIn(key, RETIRED_HONDA_EPS_KEYS)
+      self.assertNotIn(key, known)          # no longer registered
+      self.assertNotIn(key, HONDA_EPS_PRESERVED_KEYS)
+      self.write_raw(key, b"1")
+    self.assertEqual(migrate_honda_eps_param_names(self.params), [])
+    for key in gone:
+      self.assertFalse(Path(self.params.get_param_path(key)).exists(), key)
+
+  def test_retired_settings_are_deleted(self):
+    from openpilot.starpilot.honda_eps_settings import RETIRED_HONDA_EPS_KEYS
+    for key in ("HondaSteerDeltaLimiter", "LatPScaleHighway", "HondaTorqueOutputLowPassFilter", "HondaEpsFirmwareVgr"):
+      self.assertIn(key, RETIRED_HONDA_EPS_KEYS)
+      self.write_raw(key, b"1")
+    migrate_honda_eps_param_names(self.params)
+    for key in RETIRED_HONDA_EPS_KEYS:
+      self.assertFalse(Path(self.params.get_param_path(key)).exists(), key)
 
   def test_honda_eps_tuning_survives_7_0s_first_start(self):
     self.write_raw("NrdrLatAngleRateLimit", b"219")
-    self.params.put("HondaTorqueOutputLpfTauLowSpeed", 0.07, block=True)
-    self.params.put("LatPScaleHighway", 125, block=True)
+    self.params.put("HondaMinSteerSpeed", 4, block=True)
     self.params.put_bool("AlwaysOnLateral", True, block=True)   # a StarPilot preference: 7.0 starts it fresh
 
     migrate_honda_eps_param_names(self.params)
     prepare_manager_start(self.params, self.storage, auto_migrate=True)
 
     self.assertEqual(self.params.get("HondaEpsAngleRateLimit"), 219)
-    self.assertAlmostEqual(self.params.get("HondaTorqueOutputLpfTauLowSpeed"), 0.07)
-    self.assertEqual(self.params.get("LatPScaleHighway"), 125)
+    self.assertEqual(self.params.get("HondaMinSteerSpeed"), 4)
     self.assertFalse(self.params.get_bool("AlwaysOnLateral"))
 
 

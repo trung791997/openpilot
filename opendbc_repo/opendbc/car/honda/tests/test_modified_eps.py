@@ -4,7 +4,7 @@ from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
-from opendbc.car.honda.values import CAR, CarControllerParams, HondaFlags, MODIFIED_EPS_FW
+from opendbc.car.honda.values import CAR, CarControllerParams, HondaFlags, MODIFIED_EPS_FW, is_angle_image
 
 Ecu = structs.CarParams.Ecu
 SOURCE_BASELINES = {
@@ -74,45 +74,58 @@ SOURCE_BASELINES = {
 }
 
 KNOWN_CASES = (
-  (CAR.HONDA_CLARITY, b'39990-TRW,A020\x00\x00'),
+  (CAR.HONDA_CLARITY, b'39990-TRW,A020\x00\x00'),   # the Clarity's ',' image: its 0x6A4 announcement tells whether it is an angle build
+  (CAR.HONDA_CLARITY, b'39990+TRW+A020\x00\x00'),   # PTM 2.0 / angle PTM marker
+)
+
+# angle images, '+' in both separator slots (build 0x15; angle_profiles.py rows)
+FLEET_CASES = (
+  (CAR.ACURA_RDX_3G, b'39990+TJB+A220\x00\x00'),
+  (CAR.ACURA_RDX_3G_MMR, b'39990+TJB+A220\x00\x00'),
+  (CAR.HONDA_ODYSSEY, b'39990+THR+A020\x00\x00'),      # angle mode only once the Odyssey has a panda row
+  (CAR.HONDA_FIT, b'39990+T5R+C030\x00\x00'),
+  (CAR.HONDA_RIDGELINE, b'39990+T6Z+A110\x00\x00'),
+  (CAR.HONDA_PILOT, b'39990+TG7+A070\x00\x00'),
+  (CAR.HONDA_PILOT, b'39990+TG7+A060\x00\x00'),      # the same V850 build on the A060 app
+  (CAR.HONDA_CIVIC, b'39990+TBA+A030\x00\x00'),
+  (CAR.HONDA_CIVIC, b'39990+TEG+A010\x00\x00'),
+  (CAR.HONDA_CIVIC_BOSCH, b'39990+TGG+A120\x00\x00'),
+  (CAR.HONDA_CIVIC_BOSCH, b'39990+TBA+C020\x00\x00'),
+  (CAR.HONDA_CIVIC_BOSCH, b'39990+TBA+C120\x00\x00'),
+  (CAR.HONDA_CRV_5G, b'39990+TLA+A040\x00\x00'),
+  (CAR.HONDA_CRV_5G, b'39990+TLA+A220\x00\x00'),
+  (CAR.HONDA_INSIGHT, b'39990+TXM+A040\x00\x00'),
+)
+
+# torque-PTM images (',' in the part number) are not supported on this branch (angle mode on build 0x15 only): dashcam
+UNSUPPORTED_TORQUE_PTM_CASES = (
   (CAR.HONDA_CIVIC, b'39990-TBA,A030\x00\x00'),
+  (CAR.HONDA_CIVIC, b'39990-TEG,A010\x00\x00'),
   (CAR.HONDA_ACCORD, b'39990-TVA,A150\x00\x00'),
   (CAR.HONDA_ACCORD, b'39990-TVA,A160\x00\x00'),
   (CAR.HONDA_ACCORD, b'39990-TVA,A340\x00\x00'),
   (CAR.HONDA_CIVIC_BOSCH, b'39990-TGG,A020\x00\x00'),
   (CAR.HONDA_CIVIC_BOSCH, b'39990-TGG,A120\x00\x00'),
-  (CAR.HONDA_CRV_5G, b'39990-TLA,A040\x00\x00'),
-)
-
-# modified-EPS images beyond 7.0's list, each with its own calibration in honda_eps_firmware_ff
-FLEET_CASES = (
-  (CAR.HONDA_CIVIC, b'39990-TEG,A010\x00\x00'),
   (CAR.HONDA_CIVIC_BOSCH, b'39990-TBA,C020\x00\x00'),
   (CAR.HONDA_CIVIC_BOSCH, b'39990-TBA,C120\x00\x00'),
+  (CAR.HONDA_CRV_5G, b'39990-TLA,A040\x00\x00'),
   (CAR.HONDA_CRV_5G, b'39990-TLA,A220\x00\x00'),
   (CAR.HONDA_INSIGHT, b'39990-TXM,A040\x00\x00'),
   (CAR.ACURA_RDX_3G, b'39990-TJB,A220\x00\x00'),
   (CAR.ACURA_RDX_3G_MMR, b'39990-TJB,A220\x00\x00'),
-  (CAR.HONDA_RIDGELINE, b'39990-T6Z,A110\x00\x00'),  # PTM rev b5 only
+  (CAR.HONDA_RIDGELINE, b'39990-T6Z,A110\x00\x00'),
   (CAR.HONDA_ODYSSEY, b'39990-THR,A020\x00\x00'),
 )
-MODIFIED_EPS_KP, MODIFIED_EPS_KI = [0.018, 0.024, 0.048, 0.060], [0.006, 0.008, 0.016, 0.020]
-MODIFIED_EPS_TUNE_CARS = {CAR.HONDA_CLARITY, CAR.HONDA_CIVIC, CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_INSIGHT,
-                  CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR, CAR.HONDA_RIDGELINE, CAR.HONDA_ODYSSEY}
-MODIFIED_EPS_CAP = {CAR.HONDA_CLARITY: 3840, CAR.HONDA_CIVIC: 3840, CAR.HONDA_INSIGHT: 3840, CAR.HONDA_CRV_5G: 4096,
-                   CAR.ACURA_RDX_3G: 4096, CAR.ACURA_RDX_3G_MMR: 4096, CAR.HONDA_RIDGELINE: 4096,
-                   CAR.HONDA_ODYSSEY: 4096}
 
 
-def assert_modified_eps_tune(candidate, version, cp):
-  # the shared four-point modified-EPS tune and the modified-EPS command maps
-  assert list(cp.lateralTuning.pid.kpV) == pytest.approx(MODIFIED_EPS_KP)
-  assert list(cp.lateralTuning.pid.kiV) == pytest.approx(MODIFIED_EPS_KI)
-  lookup = CarControllerParams(cp)
-  cap = MODIFIED_EPS_CAP.get(candidate)
-  if candidate == CAR.HONDA_CIVIC_BOSCH:
-    cap = 3840  # every Civic Bosch image (C020/C120/TGG) clamps its command input at E4 3840
-  assert lookup.STEER_LOOKUP == [-cap, 0, cap] == lookup.STEER_LOOKUP_V
+def assert_stock_tune(candidate, version, cp):
+  # no torque-PTM tune and no modified-EPS command maps on this branch: every supported image runs the stock tune and maps
+  # in its torque mode (an angle image's firmware is stock in MODE 0)
+  stock = params(candidate, [])
+  assert str(cp.lateralTuning) == str(stock.lateralTuning)
+  lookup, stock_lookup = CarControllerParams(cp), CarControllerParams(stock)
+  assert lookup.STEER_LOOKUP == stock_lookup.STEER_LOOKUP and lookup.STEER_LOOKUP_V == stock_lookup.STEER_LOOKUP_V
+  assert lookup.STEER_MAX == stock_lookup.STEER_MAX
 
 
 def params(candidate, firmware):
@@ -145,21 +158,22 @@ def test_exact_modified_eps_full_cohort_joint_matcher_and_final_cp(candidate, ve
   ]
   assert cp.openpilotLongitudinalControl == stock.openpilotLongitudinalControl
   assert cp.pcmCruise == stock.pcmCruise
-  if candidate in MODIFIED_EPS_TUNE_CARS:
-    assert_modified_eps_tune(candidate, version, cp)
-  else:
-    assert list(cp.lateralTuning.pid.kpV) == pytest.approx([0.3])  # Accord: 7.0's tune, not part of our modified-EPS fleet
-    assert list(cp.lateralTuning.pid.kiV) == pytest.approx([0.09])
-    lookup = CarControllerParams(cp)
-    assert lookup.STEER_LOOKUP_V == lookup.STEER_LOOKUP
+  assert_stock_tune(candidate, version, cp)
 
 
 @pytest.mark.parametrize("candidate,version", FLEET_CASES)
-def test_fleet_modified_eps_images_are_recognized_with_the_modified_eps_tune(candidate, version):
+def test_fleet_angle_images_are_recognized_with_the_stock_tune(candidate, version):
   cp = params(candidate, [eps(version)])
   assert cp.flags & HondaFlags.EPS_MODIFIED
   assert not cp.dashcamOnly
-  assert_modified_eps_tune(candidate, version, cp)
+  assert_stock_tune(candidate, version, cp)
+
+
+@pytest.mark.parametrize("candidate,version", UNSUPPORTED_TORQUE_PTM_CASES)
+def test_torque_ptm_images_are_dashcam_only(candidate, version):
+  cp = params(candidate, [eps(version)])
+  assert cp.dashcamOnly
+  assert not cp.flags & HondaFlags.EPS_MODIFIED
 
 
 @pytest.mark.parametrize("candidate,version", KNOWN_CASES + FLEET_CASES)
@@ -200,3 +214,73 @@ def test_stock_eps_command_range_stops_at_the_firmware_clamp(candidate, expected
   assert not CP.flags & HondaFlags.EPS_MODIFIED
   ccp = CarControllerParams(CP)
   assert ccp.STEER_MAX == expected and ccp.STEER_LOOKUP == [-expected, 0, expected]
+
+
+# a car without a panda angle-profile row (the Odyssey until a route measures its ratio) never gets angle mode: its angle image
+# stays in stock torque mode either way (test_odyssey_angle_mode.py)
+from opendbc.car.honda.angle_profiles import ANGLE_PROFILES  # noqa: E402
+ANGLE_IMAGE_CASES = [(car, version) for car, versions in MODIFIED_EPS_FW.items() for version in versions if is_angle_image(version)
+                     and (car == CAR.HONDA_CLARITY or car in ANGLE_PROFILES)]
+
+
+def fingerprinted(candidate, version):
+  # as get_car: CarParams with carFw set, the state card's startup hook sees
+  cp = params(candidate, [eps(version)])
+  cp.carFw = [eps(version)]
+  return cp
+
+
+@pytest.mark.parametrize("candidate,version", ANGLE_IMAGE_CASES)
+def test_angle_image_torque_mode_is_stock(candidate, version):
+  from opendbc.car.honda.honda_meps_angle_mode import angle_mode, apply_angle_mode
+  # angle mode off: no modified-EPS behaviour anywhere (the firmware runs stock in MODE 0)
+  cp = apply_angle_mode(fingerprinted(candidate, version), False)
+  assert not cp.flags & HondaFlags.EPS_MODIFIED and not angle_mode(cp)
+  assert CarControllerParams(cp).STEER_LOOKUP_V == CarControllerParams(params(candidate, [])).STEER_LOOKUP_V
+  # angle mode on: the angle build
+  cp = apply_angle_mode(fingerprinted(candidate, version), True)
+  assert cp.flags & HondaFlags.EPS_MODIFIED and angle_mode(cp)
+  assert cp.steerAtStandstill and cp.minSteerSpeed < 0   # angle mode steers to standstill whatever the stock tune says
+
+
+def test_the_clarity_comma_image_is_untouched_by_the_angle_setting():
+  # its 0x6A4 announcement decides angle mode (HondaAngleEpsAnnounced); with it off it stays an interlock car on the stock tune
+  from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
+  for candidate, version in KNOWN_CASES + FLEET_CASES:
+    if is_angle_image(version):
+      continue
+    cp = apply_angle_mode(fingerprinted(candidate, version), False)
+    assert cp.flags & HondaFlags.EPS_MODIFIED, (candidate, version)
+
+
+def test_min_steer_speed_zero_is_no_gate():
+  from opendbc.car.common.conversions import Conversions as CV
+  from opendbc.car.honda.modified_eps import below_min_steer_speed
+  assert not any(below_min_steer_speed(v, 0) for v in (0.0, -1e-5, -0.0, -0.3, 5.0))  # 0: never below, even on a negative vEgo
+  assert below_min_steer_speed(-1e-5, 1) and below_min_steer_speed(0.0, 1)
+  assert below_min_steer_speed(1 * CV.MPH_TO_MS - 1e-6, 1) and not below_min_steer_speed(1 * CV.MPH_TO_MS, 1)
+
+
+
+def test_angle_images_fingerprint_exactly():
+  # after a flash the EPS reports its '+' image (39990+TLA+A220); with only the '-'/',' forms listed the exact match failed
+  # and the car fell to fuzzy matching (or dashcam). Every angle image of a platform that lists its EPS must match exactly.
+  from opendbc.car.fw_versions import match_fw_to_car
+  from opendbc.car.honda.fingerprints import FW_VERSIONS
+  from opendbc.car.honda.values import MODIFIED_EPS_FW, is_angle_image
+  checked = 0
+  for car, images in MODIFIED_EPS_FW.items():
+    fw = FW_VERSIONS.get(car, {})
+    eps_keys = [k for k in fw if k[1] == 0x18da30f1]
+    if not eps_keys:
+      continue
+    for image in filter(is_angle_image, images):
+      if image.replace(b'+', b'-') not in fw[eps_keys[0]]:
+        continue                                      # stock image not listed for this platform
+      assert image in fw[eps_keys[0]], (car, image)
+      live = [structs.CarParams.CarFw(ecu=ecu, fwVersion=(image if k == eps_keys[0] else vers[0]), address=addr,
+                                      subAddress=sub or 0, brand="honda") for k, vers in fw.items() for ecu, addr, sub in [k]]
+      exact, matches = match_fw_to_car(live, "", allow_fuzzy=False, log=False)
+      assert exact and car in matches, (car, image, matches)
+      checked += 1
+  assert checked >= 14

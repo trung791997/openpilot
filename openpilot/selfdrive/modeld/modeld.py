@@ -64,6 +64,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.lateral_source import lateral_source
+from openpilot.selfdrive.modeld.clarity_lookahead import clarity_manual_lookahead, lateral_model_times, timed_action_head
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS, ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, modeld_pkl_path, load_oob, wait_for_chestnut
 
@@ -390,15 +391,13 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
-  # A car on LatControlHondaEps tells the model its calibration's measured delay schedule instead of lagd's, as controlsd
-  # does for the controller (Night Star port; the schedule and the command delay are sized together).
-  from openpilot.selfdrive.controls.lib.latcontrol_honda_eps import lateral_delay_schedule, lateral_smooth_seconds, \
-    scheduled_lateral_delay
-  lat_delay_schedule = lateral_delay_schedule(CP)
-  # ... and keeps vfn's 0.1 s curvature smoothing; every runner's action (bundled, catalog, Jetlink) reads this module's
-  # LAT_SMOOTH_SECONDS, and the manager runs modeld by its module name, so they all see it
+  # The Honda angle mode keeps vfn's 0.1 s curvature smoothing; every runner's action (bundled, catalog, Jetlink) reads this
+  # module's LAT_SMOOTH_SECONDS, and the manager runs modeld by its module name, so they all see it
+  from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_smooth_seconds
   global LAT_SMOOTH_SECONDS
   LAT_SMOOTH_SECONDS = lateral_smooth_seconds(CP, LAT_SMOOTH_SECONDS)  # ty: ignore[invalid-assignment]
+  # Steering Prediction Time (Clarity angle mode, default off): an absolute lateral horizon for a timed action head
+  manual_lookahead = clarity_manual_lookahead(params, CP)
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
   subaru_smoothing = read_frozen(CP, params)
 
@@ -621,7 +620,7 @@ def main(demo=False):
       custom_model = isinstance(model_id, str) and model_id not in (DEFAULT_SMALL, BUNDLED_CURRENT)
       blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
     params_ticks += 1
-    lateral_delay = scheduled_lateral_delay(lat_delay_schedule, v_ego) if lat_delay_schedule else sm["lateralDelay"].lateralDelay
+    lateral_delay = sm["lateralDelay"].lateralDelay
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
     lat_delay = lateral_delay + LAT_SMOOTH_SECONDS + subaru_tau
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
@@ -657,7 +656,7 @@ def main(demo=False):
     transforms = {name: model_transform_extra if 'big' in name else model_transform_main for name in model.vision_input_names}
     frame_delay = DT_MDL # compensate for time passed since the frame was captured: current_time - timestamp_eof is 50ms on average
     action_delay = DT_MDL / 2 # middle of the interval between model output (current state) and next frame (expected state)
-    lat_action_t = lat_delay + frame_delay + action_delay
+    lat_delay, lat_action_t = lateral_model_times(manual_lookahead, timed_action_head(model), lat_delay, frame_delay, action_delay)
     long_action_t = long_delay + frame_delay + action_delay
     inputs: dict[str, np.ndarray] = {
       'desire_pulse': vec_desire,
