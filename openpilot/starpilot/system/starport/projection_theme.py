@@ -382,9 +382,14 @@ def _shade(*stops):
 
 
 def _fill(points, color_at):
-  """Convex polygon (clockwise on screen) as a triangle fan with a per-vertex vertical gradient."""
+  """Convex polygon (either winding) as a triangle fan with a per-vertex vertical gradient."""
   # rl_color4ub and RL_TRIANGLES come from the native _raylib_extra helper (2026-11-05), so this draws into the
   # same raylib_nb context as everything else; the old pyray path was a second, uninitialised raylib.
+  # rlgl culls back faces, so the fan below must see clockwise-on-screen input (positive shoelace with y down).
+  # _lane_line's quads are wound the other way, so their fill was culled and lkas lanes looked hollow (2026-11-30).
+  points = list(points)
+  if sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(points, points[1:] + points[:1])) < 0:
+    points.reverse()
   mx, my = sum(x for x, _ in points) / len(points), sum(y for _, y in points) / len(points)
   rl.rl_begin(rl.RL_TRIANGLES)
   for i in range(len(points)):

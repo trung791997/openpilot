@@ -60,6 +60,39 @@ FONT_SIZES = FontSizes()
 COLORS = Colors()
 
 
+def draw_lead_pill(font_semi_bold, font_bold, readout, x: float, y: float, scale: float = 1.0,
+                   align: str = "center", y_mode: str = "top") -> rl.Rectangle:
+  """Lead '<distance>   <speed>' in a dark pill, led by a FUSION (purple, radar and vision agree), RADAR (blue) or VISION (red)
+  chip; blue and red are the road-dot colours. Vision values carry a '~' and dimmed text. readout = (dist, speed, kind, alpha).
+  x is the pill's centre ('center') or left edge ('left'); y its top edge ('top') or vertical middle ('middle').
+  Shared by the HUD and the Android Auto car screen. Returns the pill's rectangle."""
+  dist_text, speed_text, kind, alpha = readout
+  is_radar = kind != "vision"
+  a = min(max(alpha, 0.0), 1.0)
+  prefix = "" if is_radar else "~"
+  text = f"{prefix}{dist_text}   {prefix}{speed_text}"
+  label = kind.upper()
+  size, label_size, label_spacing = round(50 * scale), round(28 * scale), 3.5 * scale
+  text_size = measure_text_cached(font_semi_bold, text, size)
+  label_sz = measure_text_cached(font_bold, label, label_size, label_spacing)
+  chip_pad, chip_h, inset, gap, pad_r = 18.0 * scale, 54.0 * scale, 18.0 * scale, 22.0 * scale, 40.0 * scale
+  chip_w = label_sz.x + 2 * chip_pad
+  h = max(text_size.y, chip_h) + 22 * scale
+  w = inset + chip_w + gap + text_size.x + pad_r
+  left = x - w / 2 if align == "center" else x
+  top = y - h / 2 if y_mode == "middle" else y
+  cy = top + h / 2
+  rl.draw_rectangle_rounded(rl.Rectangle(left, top, w, h), 1.0, 12, rl.Color(0, 0, 0, 165))
+  chip_color = {"fusion": rl.Color(150, 70, 230, 255), "radar": rl.Color(40, 110, 255, 255)}.get(kind, rl.Color(255, 40, 40, 255))
+  chip = rl.Rectangle(left + inset, cy - chip_h / 2, chip_w, chip_h)
+  rl.draw_rectangle_rounded(chip, 1.0, 12, chip_color)
+  rl.draw_text_ex(font_bold, label, rl.Vector2(chip.x + chip_pad, cy - label_sz.y / 2), label_size, label_spacing, COLORS.WHITE)
+  text_a = 1.0 if is_radar else 0.87
+  rl.draw_text_ex(font_semi_bold, text, rl.Vector2(chip.x + chip_w + gap, cy - text_size.y / 2), size, 0,
+                  rl.Color(255, 255, 255, round(255 * a * text_a)))
+  return rl.Rectangle(left, top, w, h)
+
+
 class HudRenderer(Widget):
   def __init__(self):
     super().__init__()
@@ -227,35 +260,11 @@ class HudRenderer(Widget):
     )
 
   def _draw_lead_readout(self, rect: rl.Rectangle) -> None:
-    """Lead '<distance>   <speed>' in a dark pill under the speed unit, led by a FUSION (purple, radar and vision agree),
-    RADAR (blue) or VISION (red) chip; blue and red are the road-dot colours. Vision values carry a '~' and dimmed text."""
+    """Lead '<distance>   <speed>' in a dark pill under the speed unit (see draw_lead_pill)."""
     if self.lead_readout is None:
       return
-    dist_text, speed_text, kind, alpha = self.lead_readout
-    is_radar = kind != "vision"
-    a = min(max(alpha, 0.0), 1.0)
-    prefix = "" if is_radar else "~"
-    text = f"{prefix}{dist_text}   {prefix}{speed_text}"
-    label = kind.upper()
-    size, label_size, label_spacing = 50, 28, 3.5
-    text_size = measure_text_cached(self._font_semi_bold, text, size)
-    label_w = measure_text_cached(self._font_bold, label, label_size, label_spacing).x
-    chip_pad, chip_h, inset, gap, pad_r = 18.0, 54.0, 18.0, 22.0, 40.0
-    chip_w = label_w + 2 * chip_pad
-    h = max(text_size.y, chip_h) + 22
-    w = inset + chip_w + gap + text_size.x + pad_r
-    x = rect.x + rect.width / 2 - w / 2
-    y = 290 + 40  # top edge clear of the unit text (centered at 290) and its descenders
-    cy = y + h / 2
-    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 1.0, 12, rl.Color(0, 0, 0, 165))
-    chip_color = {"fusion": rl.Color(150, 70, 230, 255), "radar": rl.Color(40, 110, 255, 255)}.get(kind, rl.Color(255, 40, 40, 255))
-    chip = rl.Rectangle(x + inset, cy - chip_h / 2, chip_w, chip_h)
-    rl.draw_rectangle_rounded(chip, 1.0, 12, chip_color)
-    label_y = cy - measure_text_cached(self._font_bold, label, label_size, label_spacing).y / 2
-    rl.draw_text_ex(self._font_bold, label, rl.Vector2(chip.x + chip_pad, label_y), label_size, label_spacing, COLORS.WHITE)
-    text_a = 1.0 if is_radar else 0.87
-    rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(chip.x + chip_w + gap, cy - text_size.y / 2), size, 0,
-                    rl.Color(255, 255, 255, round(255 * a * text_a)))
+    # top edge clear of the unit text (centered at 290) and its descenders
+    draw_lead_pill(self._font_semi_bold, self._font_bold, self.lead_readout, rect.x + rect.width / 2, 290 + 40)
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     """Draw the current vehicle speed and unit."""

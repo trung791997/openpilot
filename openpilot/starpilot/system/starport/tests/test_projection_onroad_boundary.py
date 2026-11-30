@@ -714,48 +714,5 @@ class TestProjectionOnroad(unittest.TestCase):
       self.assertFalse(hasattr(params, method))
 
 
-class HollowLaneLogTest(unittest.TestCase):
-  def _ui(self):
-    cc = SimpleNamespace(latActive=False, longActive=True)
-    cs = SimpleNamespace(gasPressed=False, cruiseState=SimpleNamespace(enabled=True))
-    sm = {'carControl': cc, 'carState': cs}
-
-    class SM(dict):
-      valid = {'carControl': True, 'carState': True, 'selfdriveState': True}
-      alive = valid
-      recv_frame = {'carControl': 50, 'carState': 50, 'selfdriveState': 50}
-    return SimpleNamespace(sm=SM(sm), started_frame=10, aol_runtime=True, CP=SimpleNamespace(openpilotLongitudinalControl=True))
-
-  def _state(self):
-    return SimpleNamespace(lateral_active=False, aol_latched=None, longitudinal_active=True,
-                           longitudinal_overridden=False, stock_cruise_active=False)
-
-  def test_logs_only_hollow_and_rate_limited(self):
-    view = SimpleNamespace()
-    log = Mock()
-    orig = projection.cloudlog
-    projection.cloudlog = log
-    try:
-      fn = projection.ProjectionOnroad._log_hollow_lane
-      fn(view, self._ui(), self._state(), 'lkas')
-      self.assertEqual(log.warning.call_count, 0)
-      fn(view, self._ui(), self._state(), 'acc')
-      self.assertEqual(log.warning.call_count, 1)
-      self.assertIn("'cc_latActive': False", log.warning.call_args[0][0])
-      self.assertIn("'carControl_frame_since_start': 40", log.warning.call_args[0][0])
-      fn(view, self._ui(), self._state(), 'acc')
-      self.assertEqual(log.warning.call_count, 1)
-      fn(view, self._ui(), self._state(), 'lkas')
-      fn(view, self._ui(), self._state(), 'acc')
-      self.assertEqual(log.warning.call_count, 2)
-    finally:
-      projection.cloudlog = orig
-
-  def test_never_raises_on_broken_ui(self):
-    view = SimpleNamespace()
-    projection.ProjectionOnroad._log_hollow_lane(view, object(), object(), 'acc')
-    projection.ProjectionOnroad._log_hollow_lane(view, SimpleNamespace(sm=None), None, 'acc')
-
-
 if __name__ == '__main__':
   unittest.main()

@@ -269,6 +269,33 @@ def test_lane_line_looks_differ_by_state(rl):
   assert theme.BAR_FILL in acc[1]                           # hollow outline is white
 
 
+def _triangles(rl):
+  verts = [a for n, a in rl.calls if n == 'rl_vertex2f']
+  return [verts[i:i + 3] for i in range(0, len(verts), 3)]
+
+
+def _area2(tri):
+  return sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(tri, tri[1:] + tri[:1]))
+
+
+def test_fill_triangles_face_front_for_either_winding(rl):
+  # rlgl culls back faces (front = CCW after its y-flipped ortho), so every triangle must have a negative raw
+  # shoelace in y-down screen coordinates. Before 2026-11-30 a counter-clockwise quad came out back-facing and
+  # vanished, which is why the lkas lane strips on the badge looked hollow.
+  quad = [(0., 10.), (10., 10.), (8., 0.), (2., 0.)]  # bottom-left, bottom-right, top-right, top-left: _lane_line's order
+  for points in (quad, quad[::-1]):
+    rl.calls.clear()
+    theme._fill(points, lambda _: theme.BAR_FILL)
+    tris = _triangles(rl)
+    assert len(tris) == 4 and all(_area2(t) < 0 for t in tris)
+
+
+def test_lkas_lane_strip_fill_faces_front(rl):
+  theme._lane_line(600., -1, 200., lambda z: 500. - 20. * z, 4., 'lkas')
+  tris = _triangles(rl)
+  assert tris and all(_area2(t) < 0 for t in tris)
+
+
 def test_long_chips_draw_max_only_without_an_alert_or_the_card(monkeypatch):
   fonts = Fonts()
   quiet = SimpleNamespace(alert=SimpleNamespace(size=theme.AlertSize.NONE))
