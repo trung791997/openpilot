@@ -637,12 +637,12 @@ def draw_long_label(fonts, brand_role, state, long_label, watermark_x, watermark
   draw_halo_text(fonts, long_label, brand_role, size, right - width, watermark_y - size - 8)
 
 
-HALO = rl.Color(0, 0, 0, 150)
+HALO = rl.Color(0, 0, 0, 100)
 HALO_OFFSETS = ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1))
 
 
-def draw_halo_text(fonts, text, role, size, x, y, color=rl.Color(255, 255, 255, 235), halo=HALO, radius=2):
-  """White text with a dark halo (the text drawn at 8 offsets underneath) so it stays readable on a bright road or
+def draw_halo_text(fonts, text, role, size, x, y, color=rl.Color(255, 255, 255, 235), halo=HALO, radius=1):
+  """White text with a dark halo (the text drawn at the 8 neighbours 1 px away underneath) so it stays readable on a bright road or
   sky. The watermark and long label are plain white otherwise and vanish on a bright frame (2026-11-30 renders)."""
   for dx, dy in HALO_OFFSETS:
     fonts.draw(text, role, size, x + dx * radius, y + dy * radius, halo)

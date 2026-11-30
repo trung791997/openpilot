@@ -11,6 +11,7 @@ DT_MAX = 0.2          # s, a stalled frame must not let the raw value through
 RESET_GAP = 1.0       # s without a lead before the next one starts from its raw value
 SLEW_WINDOW = 0.5     # s after a source flip during which the distance rate is limited
 SLEW_RATE = 15.0      # m/s
+VISION_ALPHA = 0.55   # numbers draw at this opacity (same colour) while vision, not radar, supplies them
 
 
 class LeadDisplayFilter:
@@ -22,6 +23,11 @@ class LeadDisplayFilter:
     self._last_t = None      # time of the last present frame
     self._radar = None
     self._flip_t = None
+
+  @property
+  def display_alpha(self) -> float:
+    """Opacity 0..1 for the numbers: full on radar, VISION_ALPHA when the lead is vision-only."""
+    return 1.0 if self._radar in (None, True) else VISION_ALPHA
 
   def update(self, present: bool, radar: bool, d_rel: float, v_lead: float, t: float):
     """One frame. Returns (distance m, speed m/s) to display, or None when there is no lead to show."""

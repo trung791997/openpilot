@@ -87,3 +87,26 @@ def test_dt_is_clamped_to_two_tenths():
 
 def test_non_finite_input_shows_nothing():
   assert LeadDisplayFilter().update(True, True, float('nan'), 1., 0.) is None
+
+
+def test_alpha_full_on_radar_dim_on_vision():
+  f = LeadDisplayFilter()
+  assert f.display_alpha == 1.0
+  f.update(True, True, 30., 20., 0.)
+  assert f.display_alpha == 1.0
+  f.update(True, False, 30., 20., .05)
+  assert f.display_alpha == .55
+  f.update(True, True, 30., 20., .1)
+  assert f.display_alpha == 1.0
+  f.update(True, False, 30., 20., .15)
+  f.reset()
+  assert f.display_alpha == 1.0
+
+
+def test_vision_time_constant_is_slower_than_radar():
+  out = []
+  for radar in (True, False):
+    f = LeadDisplayFilter()
+    f.update(True, radar, 0., 0., 0.)
+    out.append(feed(f, 5, radar, 10., 10., t0=.05)[0][0])
+  assert out[0] > out[1]

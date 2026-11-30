@@ -233,9 +233,11 @@ class ModelRenderer(ModelGeometry, Widget):
   def _lead_info_source(self, lead_one):
     """leadOne itself, or its smoothed distance / speed when the car screen installed a lead_info_filter."""
     if self.lead_info_filter is None:
+      self._lead_info_alpha = 1.0
       return lead_one
     shown = self.lead_info_filter.update(bool(lead_one.present), bool(lead_one.radar), float(lead_one.dRel),
                                          float(lead_one.vLead), time.monotonic())
+    self._lead_info_alpha = self.lead_info_filter.display_alpha  # dimmed while vision-only
     return SimpleNamespace(present=False, dRel=0.0, vLead=0.0) if shown is None else \
       SimpleNamespace(present=True, dRel=shown[0], vLead=shown[1])
 
@@ -486,9 +488,11 @@ class ModelRenderer(ModelGeometry, Widget):
     tip_x, tip_y = lead.glow[1]
     x = min(max(tip_x - size.x / 2, self._rect.x), self._rect.x + self._rect.width - size.x)
     y = max(tip_y - size.y - 12, self._rect.y)
+    a = min(max(getattr(self, '_lead_info_alpha', 1.0), 0.0), 1.0)
+    shadow, fill = (rl.Color(0, 0, 0, round(255 * a)), rl.Color(255, 255, 255, round(255 * a))) if a < 1.0 else (rl.BLACK, rl.WHITE)
     for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
-      rl.draw_text_ex(font, text, rl.Vector2(x + dx, y + dy), 48, 0, rl.BLACK)
-    rl.draw_text_ex(font, text, rl.Vector2(x, y), 48, 0, rl.WHITE)
+      rl.draw_text_ex(font, text, rl.Vector2(x + dx, y + dy), 48, 0, shadow)
+    rl.draw_text_ex(font, text, rl.Vector2(x, y), 48, 0, fill)
 
   @staticmethod
   def _get_path_length_idx(pos_x_array: np.ndarray, path_distance: float) -> int:
