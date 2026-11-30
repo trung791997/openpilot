@@ -1,10 +1,12 @@
 import colorsys
 import math
+import time
 import numpy as np
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.cereal import messaging
 from opendbc.car.structs import car
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
 from openpilot.starpilot.ui.appearance_preferences import format_lead_info
@@ -128,6 +130,7 @@ class ModelRenderer(ModelGeometry, Widget):
     # (show marker, LeadInfoMode, metric) from a screen with its own lead choices; None keeps the stock chevrons.
     self.lead_display: tuple[bool, int, bool | None] | None = None
     self.lead_chevron_color: rl.Color | None = None  # the car screen's open chevron; None keeps the stock filled one
+    self.lead_info_filter = None  # LeadDisplayFilter on the car screen; None shows the raw radarState numbers
     self.lead_bar = False  # the car screen's straight white bar (mici's lead marker); False keeps the stock chevron
     self.lead_font: rl.Font | None = None  # the car screen never loads gui_app's fonts and passes its own
     self._path_offset_z = HEIGHT_INIT[0]
@@ -220,12 +223,21 @@ class ModelRenderer(ModelGeometry, Widget):
     if render_lead_indicator and radar_state:
       self._draw_lead_indicator()
       if lead_display is not None and self._lead_vehicles[0].chevron:
-        text = format_lead_info(lead_one, lead_display[1], lead_display[2])
+        text = format_lead_info(self._lead_info_source(lead_one), lead_display[1], lead_display[2])
         if text:
           self._draw_lead_info(self._lead_vehicles[0], text)
     if radar_points := getattr(self, 'radar_points', None):
       radar_points.draw(sm, self, rect)
 
+
+  def _lead_info_source(self, lead_one):
+    """leadOne itself, or its smoothed distance / speed when the car screen installed a lead_info_filter."""
+    if self.lead_info_filter is None:
+      return lead_one
+    shown = self.lead_info_filter.update(bool(lead_one.present), bool(lead_one.radar), float(lead_one.dRel),
+                                         float(lead_one.vLead), time.monotonic())
+    return SimpleNamespace(present=False, dRel=0.0, vLead=0.0) if shown is None else \
+      SimpleNamespace(present=True, dRel=shown[0], vLead=shown[1])
 
   def _update_leads(self, radar_state, path_x_array):
     """Update positions of lead vehicles"""

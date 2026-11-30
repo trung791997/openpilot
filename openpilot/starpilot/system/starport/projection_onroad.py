@@ -206,6 +206,8 @@ class ProjectionOnroad:
       if model_renderer is not None:
         # The lead distance label otherwise asks gui_app for a font this process never loads (crashed 2026-10-24).
         model_renderer.lead_font = self.fonts.font(native.font_role.SEMI_BOLD)
+        from openpilot.starpilot.ui.lead_display_filter import LeadDisplayFilter
+        model_renderer.lead_info_filter = LeadDisplayFilter()  # smooth the distance / speed numbers
         model_renderer.lead_bar = True  # upstream straight white bar; lead_chevron_color stays None
         self._lane_style = 'off'
         self._style_lane_lines(model_renderer)
