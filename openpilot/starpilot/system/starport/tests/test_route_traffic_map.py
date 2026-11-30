@@ -191,7 +191,8 @@ class FakeNavigationMaster:
   def put(self, stamp, points, congestion=None):
     from openpilot.starpilot.navigation.wire import VERSION
     nav = ns(version=VERSION, status='guiding', route=[ns(latitude=lat, longitude=lon) for lat, lon in points],
-             enabled=True, destinationName='Home', frameMonoTime=time.monotonic_ns())
+             enabled=True, destinationName='Home', frameMonoTime=time.monotonic_ns(),
+             instruction=ns(distanceMeters=float('nan')))  # no maneuver; MapFeed._maneuver reads it
     if congestion is not None:
       nav.routeCongestion = congestion
     self.messages['starpilotNavigation'] = ns(navigation=nav)
