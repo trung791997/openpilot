@@ -227,26 +227,34 @@ class HudRenderer(Widget):
     )
 
   def _draw_lead_readout(self, rect: rl.Rectangle) -> None:
-    """Lead indicator + '<distance> · <speed>' in a dark pill under the speed unit; vision-only leads are amber with dimmed text."""
+    """Lead '<distance>   <speed>' in a dark pill under the speed unit, led by a RADAR (blue) or VISION (red) chip
+    in the road-dot colours. Vision values carry a '~' and dimmed text."""
     if self.lead_readout is None:
       return
     dist_text, speed_text, is_radar, alpha = self.lead_readout
     a = min(max(alpha, 0.0), 1.0)
-    text = f"{dist_text} \u00b7 {speed_text}"
-    size = 52
+    prefix = "" if is_radar else "~"
+    text = f"{prefix}{dist_text}   {prefix}{speed_text}"
+    label = "RADAR" if is_radar else "VISION"
+    size, label_size, label_spacing = 50, 28, 3.5
     text_size = measure_text_cached(self._font_semi_bold, text, size)
-    tri_w, tri_h, gap, pad_x, pad_y = 30.0, 26.0, 14.0, 22.0, 8.0
-    w = pad_x + tri_w + gap + text_size.x + pad_x
-    h = max(text_size.y, tri_h) + 2 * pad_y
+    label_w = measure_text_cached(self._font_bold, label, label_size, label_spacing).x
+    chip_pad, chip_h, inset, gap, pad_r = 18.0, 54.0, 18.0, 22.0, 40.0
+    chip_w = label_w + 2 * chip_pad
+    h = max(text_size.y, chip_h) + 22
+    w = inset + chip_w + gap + text_size.x + pad_r
     x = rect.x + rect.width / 2 - w / 2
-    y = 290 + 26  # top edge just below the unit text (centered at 290)
-    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.5, 8, rl.Color(0, 0, 0, 150))
-    color = rl.Color(128, 216, 166, 255) if is_radar else rl.Color(255, 190, 70, 255)
-    tx, cy = x + pad_x, y + h / 2
-    rl.draw_triangle(rl.Vector2(tx + tri_w / 2, cy - tri_h / 2), rl.Vector2(tx, cy + tri_h / 2),
-                     rl.Vector2(tx + tri_w, cy + tri_h / 2), color)
-    rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(tx + tri_w + gap, cy - text_size.y / 2), size, 0,
-                    rl.Color(255, 255, 255, round(255 * a)))
+    y = 290 + 40  # top edge clear of the unit text (centered at 290) and its descenders
+    cy = y + h / 2
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 1.0, 12, rl.Color(0, 0, 0, 165))
+    chip_color = rl.Color(40, 110, 255, 255) if is_radar else rl.Color(255, 40, 40, 255)
+    chip = rl.Rectangle(x + inset, cy - chip_h / 2, chip_w, chip_h)
+    rl.draw_rectangle_rounded(chip, 1.0, 12, chip_color)
+    label_y = cy - measure_text_cached(self._font_bold, label, label_size, label_spacing).y / 2
+    rl.draw_text_ex(self._font_bold, label, rl.Vector2(chip.x + chip_pad, label_y), label_size, label_spacing, COLORS.WHITE)
+    text_a = 1.0 if is_radar else 0.87
+    rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(chip.x + chip_w + gap, cy - text_size.y / 2), size, 0,
+                    rl.Color(255, 255, 255, round(255 * a * text_a)))
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     """Draw the current vehicle speed and unit."""
