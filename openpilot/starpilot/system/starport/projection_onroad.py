@@ -328,7 +328,15 @@ class ProjectionOnroad:
     ui = self.native.ui_state
     long_label, max_text = self._long_chips(ui, state)
     self.long_label = long_label
-    lane = self._lane_style = lane_style(bool(state.lateral_active), bool(state.cruise_active), bool(state.driver_override_active))
+    # Lane lines show the steering state only: lateral is carControl.latActive (or the armed always-on-lateral latch), and
+    # 'override' means the driver is turning the wheel while lateral is on. state.driver_override_active also fires on gas
+    # pressed under cruise, which greyed the lines while LKAS was on.
+    lateral = bool(state.lateral_active) or state.aol_latched is True
+    try:
+      steering_pressed = bool(ui.sm['carState'].steeringPressed)
+    except (AttributeError, KeyError, TypeError):
+      steering_pressed = False
+    lane = self._lane_style = lane_style(lateral, bool(state.cruise_active), lateral and steering_pressed)
     self._theme.overlay(self.fonts, content, state, driving_mode_label(state), lead_present, self._vasm_warning(),
                         lead=lead, trend=trend, personality=getattr(self.native.ui_state, 'personality', None),
                         lane_state=lane, long_label=long_label, max_text=max_text)

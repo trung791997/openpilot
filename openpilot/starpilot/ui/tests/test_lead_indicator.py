@@ -83,5 +83,32 @@ class LeadIndicatorTests(unittest.TestCase):
     self.assertTrue(renderer._lead_vehicles[0].bar.size)
 
 
+class StockLeadBarDrawTests(unittest.TestCase):
+  """The car screen's lead bar (selfdrive/ui/onroad/model_renderer.py): absolute screen coordinates, dark edge underneath."""
+
+  def test_outline_grows_the_quad_on_every_side(self):
+    from openpilot.selfdrive.ui.onroad.model_renderer import lead_bar_outline
+    bar = np.array([[100., 50.], [98., 60.], [112., 60.], [110., 50.]], dtype=np.float32)
+    out = lead_bar_outline(bar, 2.5)
+    np.testing.assert_allclose(out, [[97.5, 47.5], [95.5, 62.5], [114.5, 62.5], [112.5, 47.5]])
+    self.assertFalse(lead_bar_outline(np.ones((3, 2), dtype=np.float32)).size)
+
+  def test_bar_is_drawn_unshifted_over_a_dark_edge(self):
+    from openpilot.selfdrive.ui.onroad import model_renderer as stock
+    renderer = stock.ModelRenderer.__new__(stock.ModelRenderer)
+    renderer.lead_bar = True
+    renderer._rect = rl.Rectangle(300, 40, 900, 500)  # a view that does not start at the screen origin
+    bar = np.array([[500., 300.], [490., 312.], [530., 312.], [520., 300.]], dtype=np.float32)
+    renderer._lead_vehicles = [NS(bar=bar)]
+    with patch.object(stock, "draw_polygon") as draw:
+      renderer._draw_lead_indicator()
+    self.assertEqual(draw.call_count, 2)
+    edge, fill = draw.call_args_list
+    np.testing.assert_array_equal(fill.args[1], bar)  # not bar + rect origin: that pushed it right and below the lead
+    self.assertEqual(edge.args[2].a, 170)
+    self.assertEqual((fill.args[2].r, fill.args[2].a), (255, 255))
+    self.assertLess(edge.args[1][0][0], bar[0][0])
+
+
 if __name__ == "__main__":
   unittest.main()

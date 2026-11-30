@@ -114,3 +114,9 @@ def test_draw_state_lane_off_is_todays_fill_and_others_differ(monkeypatch):
   assert fills[1].a == 230 and (fills[1].r, fills[1].g) == (255, 255)  # lkas: same hue, solid
   assert (fills[2].r, fills[2].g, fills[2].b) == (0x89, 0x92, 0x8D)  # override grey
   assert len(fills) == 3 and len(lines) == 3  # acc: outline only, no fill
+
+
+def test_gas_alone_never_greys_the_lkas_lines():
+  # the car screen passes only steeringPressed-while-lateral as the override flag (projection_onroad._theme_overlay)
+  assert lane_style(True, True, False) == "lkas"
+  assert lane_style(True, True, True) == "override"

@@ -28,6 +28,15 @@ MIN_DRAW_DISTANCE = 10.0
 MAX_DRAW_DISTANCE = 100.0
 LEAD_BAR_LENGTH = 12.0  # same bar as the mici renderer's lead marker
 LEAD_BAR_WIDTH = 1.8
+LEAD_BAR_EDGE_PX = 2.5  # dark outline around the white lead bar, per side
+
+
+def lead_bar_outline(bar: np.ndarray, pad: float = LEAD_BAR_EDGE_PX) -> np.ndarray:
+  """The bar's quad (far-left, near-left, near-right, far-right; screen y grows downward) grown by pad px on every side."""
+  if len(bar) != 4:
+    return np.empty((0, 2), dtype=np.float32)
+  grow = np.array([(-1, -1), (-1, 1), (1, 1), (1, -1)], dtype=np.float32) * pad
+  return (np.asarray(bar, dtype=np.float32) + grow).astype(np.float32)
 
 THROTTLE_COLORS = [
   rl.Color(13, 248, 122, 102),   # HSLF(148/360, 0.94, 0.51, 0.4)
@@ -478,7 +487,10 @@ class ModelRenderer(ModelGeometry, Widget):
     for lead in self._lead_vehicles:
       if self.lead_bar:
         if lead.bar.size:
-          draw_polygon(self._rect, lead.bar + np.array([self._rect.x, self._rect.y], dtype=np.float32), rl.Color(255, 255, 255, 255))
+          # bar points are already absolute screen coordinates (the projection's clip region starts at rect.x/y, and the chevron and
+          # lane polygons are drawn unshifted); adding rect.x/y here pushed the bar right and down by the view's origin.
+          draw_polygon(self._rect, lead_bar_outline(lead.bar), rl.Color(0, 0, 0, 170))  # dark edge so it reads on a pale road
+          draw_polygon(self._rect, lead.bar, rl.Color(255, 255, 255, 255))
         continue
       if not lead.glow or not lead.chevron:
         continue
