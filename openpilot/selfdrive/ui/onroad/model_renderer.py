@@ -130,7 +130,7 @@ class ModelRenderer(ModelGeometry, Widget):
     # (show marker, LeadInfoMode, metric) from a screen with its own lead choices; None keeps the stock chevrons.
     self.lead_display: tuple[bool, int, bool | None] | None = None
     self.lead_chevron_color: rl.Color | None = None  # the car screen's open chevron; None keeps the stock filled one
-    self.hud_lead: tuple[str, str, bool, float] | None = None  # (distance, speed, radar-confirmed, alpha) for the HUD readout
+    self.hud_lead: tuple[str, str, str, float] | None = None  # (distance, speed, 'fusion'|'radar'|'vision', alpha) for the HUD readout
     self.lead_info_filter = None  # LeadDisplayFilter on the car screen; None shows the raw radarState numbers
     self.lead_bar = False  # the car screen's straight white bar (mici's lead marker); False keeps the stock chevron
     self.lead_font: rl.Font | None = None  # the car screen never loads gui_app's fonts and passes its own
@@ -228,7 +228,13 @@ class ModelRenderer(ModelGeometry, Widget):
         source = self._lead_info_source(lead_one)  # filtered once per frame, shared by the chevron pill and the HUD
         readout = format_lead_readout(source, lead_display[2])
         if readout is not None:
-          self.hud_lead = (readout[0], readout[1], bool(lead_one.radar), self._lead_info_alpha)
+          # fusion: radard matched the vision lead to a radar track (it only matches above model prob 0.5);
+          # radar alone: the low-speed override picked a track with no vision match (modelProb stays 0)
+          if lead_one.radar:
+            kind = "fusion" if float(lead_one.modelProb) > 0.5 else "radar"
+          else:
+            kind = "vision"
+          self.hud_lead = (readout[0], readout[1], kind, self._lead_info_alpha)
         if self._lead_vehicles[0].chevron:
           text = format_lead_info(source, lead_display[1], lead_display[2])
           if text:

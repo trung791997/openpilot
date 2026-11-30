@@ -69,7 +69,7 @@ class HudRenderer(Widget):
     self.set_speed: float = SET_SPEED_NA
     self.speed: float = 0.0
     self.v_ego_cluster_seen: bool = False
-    self.lead_readout: tuple[str, str, bool, float] | None = None  # (distance, speed, radar-confirmed, alpha), set by the car screen
+    self.lead_readout: tuple[str, str, str, float] | None = None  # (distance, speed, 'fusion'|'radar'|'vision', alpha), set by the car screen
 
     self._font_semi_bold: rl.Font = gui_app.font(FontWeight.SEMI_BOLD)
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
@@ -227,15 +227,16 @@ class HudRenderer(Widget):
     )
 
   def _draw_lead_readout(self, rect: rl.Rectangle) -> None:
-    """Lead '<distance>   <speed>' in a dark pill under the speed unit, led by a RADAR (blue) or VISION (red) chip
-    in the road-dot colours. Vision values carry a '~' and dimmed text."""
+    """Lead '<distance>   <speed>' in a dark pill under the speed unit, led by a FUSION (purple, radar and vision agree),
+    RADAR (blue) or VISION (red) chip; blue and red are the road-dot colours. Vision values carry a '~' and dimmed text."""
     if self.lead_readout is None:
       return
-    dist_text, speed_text, is_radar, alpha = self.lead_readout
+    dist_text, speed_text, kind, alpha = self.lead_readout
+    is_radar = kind != "vision"
     a = min(max(alpha, 0.0), 1.0)
     prefix = "" if is_radar else "~"
     text = f"{prefix}{dist_text}   {prefix}{speed_text}"
-    label = "RADAR" if is_radar else "VISION"
+    label = kind.upper()
     size, label_size, label_spacing = 50, 28, 3.5
     text_size = measure_text_cached(self._font_semi_bold, text, size)
     label_w = measure_text_cached(self._font_bold, label, label_size, label_spacing).x
@@ -247,7 +248,7 @@ class HudRenderer(Widget):
     y = 290 + 40  # top edge clear of the unit text (centered at 290) and its descenders
     cy = y + h / 2
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 1.0, 12, rl.Color(0, 0, 0, 165))
-    chip_color = rl.Color(40, 110, 255, 255) if is_radar else rl.Color(255, 40, 40, 255)
+    chip_color = {"fusion": rl.Color(150, 70, 230, 255), "radar": rl.Color(40, 110, 255, 255)}.get(kind, rl.Color(255, 40, 40, 255))
     chip = rl.Rectangle(x + inset, cy - chip_h / 2, chip_w, chip_h)
     rl.draw_rectangle_rounded(chip, 1.0, 12, chip_color)
     label_y = cy - measure_text_cached(self._font_bold, label, label_size, label_spacing).y / 2
