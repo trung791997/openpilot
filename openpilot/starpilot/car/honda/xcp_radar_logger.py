@@ -274,6 +274,29 @@ def _empty_slot_record() -> dict:
   }
 
 
+_DTO_FIELDS = None  # (address, src, dat) capnp fields, cached on first frame
+
+
+def _dto_frames(can_strs) -> list[bytes]:
+  """Payloads of bus-XCP_BUS/XCP_DTO frames in raw `can` events; reads only src/address of other frames."""
+  global _DTO_FIELDS
+  from openpilot.cereal import log
+
+  out: list[bytes] = []
+  for s in can_strs:
+    with log.Event.from_bytes(s, traversal_limit_in_words=2**64 - 1) as event:
+      frames = event.can
+      if _DTO_FIELDS is None and len(frames) > 0:
+        fields = frames[0].schema.fields
+        _DTO_FIELDS = (fields["address"], fields["src"], fields["dat"])
+      if _DTO_FIELDS is not None:
+        addr_f, src_f, dat_f = _DTO_FIELDS
+        for f in frames:
+          if f._get_by_field(src_f) == XCP_BUS and f._get_by_field(addr_f) == XCP_DTO:
+            out.append(bytes(f._get_by_field(dat_f)))
+  return out
+
+
 class XcpRadarLogger:
   def __init__(
     self,
@@ -1565,19 +1588,15 @@ class XcpRadarLogger:
     """Single-threaded daemon IO step: reply DTO -> next CTO first, then logs/SHM."""
     if not self.enabled:
       return False
-    from openpilot.selfdrive.pandad import can_capnp_to_list
-
     pkts: list[bytes] = []
-    can_list = can_capnp_to_list(can_strs) if can_strs else []
+    dtos = _dto_frames(can_strs) if can_strs else []
     with self._lock:
       if not self._tx_armed:
         self._tx_armed = True
         self._tx_armed_ns = int(now_ns)
         self._tx_event.set()
-      for _, packet in can_list:
-        for addr, dat, src in packet:
-          if src == XCP_BUS and addr == XCP_DTO:
-            self._process_dto_locked(bytes(dat), now_ns)
+      for dat in dtos:
+        self._process_dto_locked(dat, now_ns)
       pkts = self._build_ctos_locked(now_ns)
     for pkt in pkts:
       self._send_cto(pkt)
@@ -1646,8 +1665,10 @@ class XcpRadarLogger:
           continue
         is_stationary = v_ego >= 3.0 and abs(v_ego + t["vRel_mps"]) < 0.7
         for oi, o in enumerate(op_tracks):
-          dd = abs(t["dRel_m"] - o["dRel"])
           dy = abs(t["yRel_m"] - o["yRel"])
+          if dy >= 2.2:
+            continue  # the candidate test below needs dy < 2.2; skip the rest of the pair work
+          dd = abs(t["dRel_m"] - o["dRel"])
           dv = abs(t["vRel_mps"] - o["vRel"])
           if is_stationary:
             dd_eff = dd
