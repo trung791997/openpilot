@@ -97,6 +97,18 @@ def test_camera_lane_style_from_messages_uses_the_same_four_states():
   assert lane_style_from_sm({}, None) == 'off'
 
 
+def test_camera_lane_style_counts_the_aol_latch_as_lateral():
+  """mici matches the car screen (projection_onroad._lane_style): the armed AOL latch is lateral, so LKAS stays solid."""
+  from types import SimpleNamespace as NS
+  from openpilot.starpilot.ui.long_state import lane_style_from_sm
+  stock = NS(openpilotLongitudinalControl=False)
+  assert lane_style_from_sm(_sm(False, False), stock, True) == 'lkas'
+  assert lane_style_from_sm(_sm(False, False, cruise=True), stock, True) == 'lkas'
+  assert lane_style_from_sm(_sm(False, False, steer=True), stock, True) == 'override'
+  assert lane_style_from_sm(_sm(False, False, steer=True), stock, False) == 'off'  # no latch: unchanged
+  assert lane_style_from_sm(_sm(False, False, cruise=True), stock, False) == 'acc'
+  assert lane_style_from_sm(_sm(False, False), stock, 1) == 'off'  # only a real True counts
+
 def test_draw_state_lane_off_is_todays_fill_and_others_differ(monkeypatch):
   try:
     from openpilot.starpilot.ui import road_colors

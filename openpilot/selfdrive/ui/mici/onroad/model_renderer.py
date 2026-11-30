@@ -9,6 +9,7 @@ from openpilot.starpilot.ui.appearance_preferences import format_lead_info
 from openpilot.starpilot.ui.rainbow_path import RainbowPath
 from openpilot.starpilot.ui.road_colors import draw_state_lane, lane_color, path_mode, solid_gradient
 from openpilot.starpilot.ui.long_state import lane_style_from_sm
+from openpilot.starpilot.ui.runtime_snapshot import display_aol_latch
 from openpilot.starpilot.ui.onroad_customization import ROAD_COLORS
 from openpilot.starpilot.lateral.lane_feedback import BLUE, direction as lane_centering_direction
 from openpilot.starpilot.ui.blendful_renderer import BlendfulRenderer
@@ -418,7 +419,9 @@ class ModelRenderer(ModelGeometry, Widget):
     if not getattr(self, '_paint', True):
       return
 
-    style = lane_style_from_sm(ui_state.sm, ui_state.CP)
+    aol = bool(ui_state.started and ui_state.aol_runtime and
+               display_aol_latch(ui_state.sm, ui_state.display_time_ns(), after_frame=ui_state.started_frame))
+    style = lane_style_from_sm(ui_state.sm, ui_state.CP, aol)
     for i, lane_line in enumerate(self._lane_lines):
       if lane_line.projected_points.size == 0:
         continue

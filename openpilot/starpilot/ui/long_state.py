@@ -48,11 +48,12 @@ def lane_style(lateral: bool, long_on: bool, override: bool) -> str:
   return "lkas" if lateral else "acc" if long_on else "off"
 
 
-def lane_style_from_sm(sm, CP) -> str:
+def lane_style_from_sm(sm, CP, aol_latched: bool = False) -> str:
   """lane_style from live messages with the same definitions as runtime_snapshot (lateral, long or stock cruise, override)."""
   try:
     cc, cs = sm['carControl'], sm['carState']
-    lateral = bool(cc.latActive)
+    # lateral = latActive or the armed always-on-lateral latch, as on the car screen (projection_onroad._lane_style).
+    lateral = bool(cc.latActive) or aol_latched is True
     long_on = bool(cc.longActive or (cs.cruiseState.enabled and not CP.openpilotLongitudinalControl))
     # override = the driver turning the wheel while lateral is on, as on the car screen (projection_onroad, fc4b667e25);
     # gas under cruise greyed the lines while LKAS was still steering.
