@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import time
 
+from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.system.starport.identity import EXPIRY_WARNING_DAYS
 from openpilot.starpilot.system.starport.projection_exit import ProjectionExit
 from openpilot.starpilot.system.starport.projection_geometry import FALLBACK_VIEWPORT
@@ -337,9 +338,59 @@ class ProjectionOnroad:
     except (AttributeError, KeyError, TypeError):
       steering_pressed = False
     lane = self._lane_style = lane_style(lateral, bool(state.cruise_active), lateral and steering_pressed)
+    self._log_hollow_lane(ui, state, lane)
     self._theme.overlay(self.fonts, content, state, driving_mode_label(state), lead_present, self._vasm_warning(),
                         lead=lead, trend=trend, personality=getattr(self.native.ui_state, 'personality', None),
                         lane_state=lane, long_label=long_label, max_text=max_text)
+
+  def _log_hollow_lane(self, ui, state, lane):
+    """TEMPORARY (2026-11-30): log the lane-state inputs whenever the HU draws hollow ('acc') lanes.
+
+    Peter saw hollow lanes with LKAS engaged; the replayed route had latActive=1, so the display-side state is wrong.
+    Logs on entering 'acc' and then at most once a second. Logging only: never raises, never changes what is drawn.
+    """
+    try:
+      hollow = lane == 'acc'
+      prev = getattr(self, '_hollow_prev', False)
+      self._hollow_prev = hollow
+      if not hollow:
+        return
+      now = time.monotonic()
+      if prev and now - getattr(self, '_hollow_log_t', 0.0) < 1.0:
+        return
+      self._hollow_log_t = now
+      sm = ui.sm
+      fields = {'entered': not prev, 'started_frame': getattr(ui, 'started_frame', None),
+                'aol_runtime': getattr(ui, 'aol_runtime', None),
+                'lateral_active': getattr(state, 'lateral_active', None), 'aol_latched': getattr(state, 'aol_latched', None),
+                'long_active': getattr(state, 'longitudinal_active', None),
+                'long_overridden': getattr(state, 'longitudinal_overridden', None),
+                'stock_cruise': getattr(state, 'stock_cruise_active', None)}
+      for name in ('carControl', 'carState', 'selfdriveState'):
+        try:
+          fields[f'{name}_valid'] = bool(sm.valid[name])
+          fields[f'{name}_alive'] = bool(sm.alive[name])
+          fields[f'{name}_frame_since_start'] = int(sm.recv_frame[name]) - int(getattr(ui, 'started_frame', 0) or 0)
+        except Exception as e:  # noqa: BLE001
+          fields[f'{name}_err'] = repr(e)
+      try:
+        cc = sm['carControl']
+        fields['cc_latActive'] = bool(cc.latActive)
+        fields['cc_longActive'] = bool(cc.longActive)
+      except Exception as e:  # noqa: BLE001
+        fields['cc_err'] = repr(e)
+      try:
+        cs = sm['carState']
+        fields['cs_gas'] = bool(cs.gasPressed)
+        fields['cs_cruise_enabled'] = bool(cs.cruiseState.enabled)
+      except Exception as e:  # noqa: BLE001
+        fields['cs_err'] = repr(e)
+      cp = getattr(ui, 'CP', None)
+      fields['CP_none'] = cp is None
+      fields['CP_op_long'] = None if cp is None else bool(getattr(cp, 'openpilotLongitudinalControl', False))
+      cloudlog.warning(f'starport hollow lane: {fields}')
+    except Exception:  # noqa: BLE001
+      pass
 
   def _style_lane_lines(self, model_renderer):
     """Camera-view lane lines take the lane_style state; 'off' runs the shared renderer untouched."""
