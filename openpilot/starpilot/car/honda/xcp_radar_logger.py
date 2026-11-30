@@ -306,6 +306,7 @@ class XcpRadarLogger:
     pm=None,
     params=None,
     send_topic: str = "sendcan",
+    radar_topic: str | None = None,
     use_io_thread: bool | None = None,
     sender_lock_path: Path | None | object = _DEFAULT_SENDER_LOCK_PATH,
     shm_path: Path | None = XCP_UI_SHM_PATH,
@@ -365,6 +366,7 @@ class XcpRadarLogger:
     self.wayb_timeout_count = 0
     self.handshake_timeout_count = 0
     self.drain_discard_count = 0
+    self.xcp_radar_pub_failures = 0
     self.seed_bytes: bytes | None = None
     self.last_v_ego = 0.0
 
@@ -379,6 +381,7 @@ class XcpRadarLogger:
     self._lock = threading.RLock()
     self._send_lock = send_lock
     self._pm = pm
+    self._radar_topic = radar_topic
     self._send_topic = send_topic
     self._sender_lock_fd: int | None = None
     if sender_lock_path is _DEFAULT_SENDER_LOCK_PATH:
@@ -1853,8 +1856,87 @@ class XcpRadarLogger:
     )
     if wayb_probe is not None:
       event_kwargs["wayb_probe"] = wayb_probe
+    self._publish_xcp_radar(event_kwargs)
     cloudlog.event("xcp_array_b_20hz", **event_kwargs)
     self._write_ui_snapshot(now_ns, v_ego, targets)
+
+  @staticmethod
+  def _build_xcp_radar_msg(event_kwargs: dict):
+    """Build an Event(xcpRadar) message from one xcp_array_b_20hz record (same dict handed to cloudlog)."""
+    from openpilot.cereal import log
+    msg = log.Event.new_message()
+    x = msg.init("xcpRadar")
+    x.monoNs = int(event_kwargs["mono_ns"])
+    x.vEgo = float(event_kwargs["v_ego"])
+    x.consecutiveF4Timeouts = int(event_kwargs["consecutive_f4_timeouts"])
+    x.f4Timeouts = int(event_kwargs["f4_timeouts"])
+    x.waybTimeouts = int(event_kwargs["wayb_timeouts"])
+    x.handshakeTimeouts = int(event_kwargs["handshake_timeouts"])
+    x.drainDiscards = int(event_kwargs["drain_discards"])
+    targets = event_kwargs["targets"]
+    lead = event_kwargs.get("lead")
+    x.leadSlot = -1
+    if lead is not None:
+      x.leadSource = str(lead.get("lead_source", ""))
+      for i, t in enumerate(targets):
+        if t["slot"] == lead["slot"]:
+          x.leadSlot = i
+          break
+    slots = x.init("targets", len(targets))
+    for out, t in zip(slots, targets):
+      out.slot = int(t["slot"])
+      out.radarTrackId = int(t["radar_track_id"])
+      out.dRelM = float(t["dRel_m"])
+      out.vRelMps = float(t["vRel_mps"])
+      out.yRelM = float(t["yRel_m"])
+      out.vyRelMps = float(t["vyRel_mps"])
+      out.axMps2 = float(t["ax_mps2"])
+      out.flags = int(t["flags"])
+      out.subflags = int(t["subflags"])
+      out.age = int(t["age"])
+      out.qual = int(t["qual"])
+      out.clsConf = int(t["cls_conf"])
+      out.stage = str(t["stage"])
+      out.fwStage = str(t["fw_stage"])
+      out.measured = bool(t["measured"])
+      out.confBand = str(t["conf_band"])
+      out.ghost = bool(t["ghost"])
+      out.inPath = bool(t["in_path"])
+      out.trustAccel = bool(t["trust_accel"])
+      out.kinAgeMs = float(t["kin_age_ms"])
+      if t["op_track_id"] is not None:
+        out.opTrackId = int(t["op_track_id"])
+      if t["op_dRel"] is not None:
+        out.opDRel = float(t["op_dRel"])
+      if t["op_match_dist_m"] is not None:
+        out.opMatchDistM = float(t["op_match_dist_m"])
+      out.kinUpdatedNs = int(t["kin_updated_ns"])
+      out.kinChangedNs = int(t["kin_changed_ns"])
+      out.kinValueChanges = int(t["kin_value_changes"])
+      out.latUpdatedNs = int(t["lat_updated_ns"])
+      out.ageUpdatedNs = int(t["age_updated_ns"])
+      out.flagsUpdatedNs = int(t["flags_updated_ns"])
+      out.updatedNs = int(t["updated_ns"])
+      out.lastRttMs = float(t["last_rtt_ms"])
+    ops = x.init("opTracks", len(event_kwargs["op_tracks"]))
+    for out, o in zip(ops, event_kwargs["op_tracks"]):
+      out.tid = int(o["tid"])
+      out.dRel = float(o["dRel"])
+      out.yRel = float(o["yRel"])
+      out.vRel = float(o["vRel"])
+    return msg
+
+  def _publish_xcp_radar(self, event_kwargs: dict) -> None:
+    """Publish one xcpRadar message per 20 Hz snapshot. Never raises into the read loop."""
+    if self._pm is None or self._radar_topic is None:
+      return
+    try:
+      msg = self._build_xcp_radar_msg(event_kwargs)
+      self._pm.send(self._radar_topic, msg.to_bytes())
+    except Exception:
+      self.xcp_radar_pub_failures += 1
+      if self.xcp_radar_pub_failures in (1, 10, 100, 1000):
+        cloudlog.exception(f"xcp_radar_logger: xcpRadar publish failed ({self.xcp_radar_pub_failures} total)")
 
   @staticmethod
   def _build_assist_payload(now_ns: int, targets: list[dict]) -> dict:

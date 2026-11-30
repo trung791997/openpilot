@@ -76,13 +76,14 @@ def run_xcpd(
   with car.CarParams.from_bytes(cp_bytes) as CP_reader:
     CP = CP_reader.as_builder()
 
-  pm = messaging_mod.PubMaster(["xcpSendcan"])
+  pm = messaging_mod.PubMaster(["xcpSendcan", "xcpRadar"])
   logger = XcpRadarLogger(
     CP,
     pipeline_depth=2,
     pm=pm,
     params=params,
     send_topic="xcpSendcan",
+    radar_topic="xcpRadar",
     use_io_thread=False,
     sender_lock_path=sender_lock_path,
     shm_path=shm_path,

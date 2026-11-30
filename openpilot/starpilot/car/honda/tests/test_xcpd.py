@@ -93,6 +93,8 @@ class _ScriptedMessaging:
     return self.pm
 
   def _handle_tx(self, topic: str, raw: bytes) -> None:
+    if topic == "xcpRadar":
+      return
     assert topic == "xcpSendcan"
     decoded = can_capnp_to_list([raw], msgtype="xcpSendcan")
     _, frames = decoded[0]
@@ -145,6 +147,13 @@ def test_xcp_sendcan_schema_and_service_list():
   assert svc.decimation is None
   assert svc.queue_size == QueueSize.SMALL
 
+  assert "xcpRadar" in log.Event.schema.union_fields
+  radar_svc = SERVICE_LIST["xcpRadar"]
+  assert radar_svc.should_log is True
+  assert radar_svc.frequency == 20.0
+  assert radar_svc.decimation is None
+  assert radar_svc.queue_size == QueueSize.MEDIUM
+
   pkt = b"\xFF\x00" + bytes(6)
   raw = can_list_to_can_capnp([(XCP_CTO, pkt, XCP_BUS)], msgtype="xcpSendcan", valid=True)
   decoded = can_capnp_to_list([raw], msgtype="xcpSendcan")
@@ -182,7 +191,7 @@ def test_xcpd_non_bosch_a_sends_zero_frames():
       assist_shm_path=None,
       exit_if_disabled=True,
     )
-    assert msg_mod.pm_creations == [["xcpSendcan"]]
+    assert msg_mod.pm_creations == [["xcpSendcan", "xcpRadar"]]
     assert msg_mod.pm is not None and msg_mod.pm.sent == []
     assert msg_mod.drain_calls == 0
 
@@ -233,7 +242,7 @@ def test_xcpd_startup_interlock_waits_for_carparams_and_carstate():
     poll_sleep_s=0.002,
   )
   assert d_params.calls >= 4
-  assert msg_mod2.pm_creations == [["xcpSendcan"]]
+  assert msg_mod2.pm_creations == [["xcpSendcan", "xcpRadar"]]
   assert len(msg_mod2.pm.sent) >= 1
   # First frame must be CONNECT on xcpSendcan
   _, frames0 = can_capnp_to_list([msg_mod2.pm.sent[0][1]], msgtype="xcpSendcan")[0]
@@ -279,8 +288,8 @@ def test_xcpd_emits_only_xcp_sendcan_and_logs_reads(monkeypatch, tmp_path):
 
   assert depths == [2]  # xcpd runs the reader with 2 reads in flight
   assert msg_mod._unlocked is True
-  assert msg_mod.pm_creations == [["xcpSendcan"]]
-  assert all(topic == "xcpSendcan" for topic, _ in msg_mod.pm.sent)
+  assert msg_mod.pm_creations == [["xcpSendcan", "xcpRadar"]]
+  assert all(topic in ("xcpSendcan", "xcpRadar") for topic, _ in msg_mod.pm.sent)
   assert len(msg_mod.pm.sent) >= 50
   ev_20hz = [kw for name, kw in events if name == "xcp_array_b_20hz"]
   ev_reads = [kw for name, kw in events if name == "xcp_reads"]

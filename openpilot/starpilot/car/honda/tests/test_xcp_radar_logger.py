@@ -2434,3 +2434,82 @@ def test_depth2_held_alone_read_goes_out_unwidened_after_the_quiet_window(monkey
   lg._process_dto_locked(b"\xFF" + bytes(range(9, 9 + x[3])), done + 60_000_000)
   assert len(lg._reads_buf) == reads0 + 1 and lg.pipeline_len_mismatch_count == 0
   lg.close()
+
+
+class _RecordingPM:
+  def __init__(self, fail: bool = False) -> None:
+    self.sent: list[tuple[str, bytes]] = []
+    self.fail = fail
+
+  def send(self, topic: str, dat: bytes) -> None:
+    if self.fail and topic == "xcpRadar":
+      raise RuntimeError("boom")
+    self.sent.append((topic, dat))
+
+
+def _radar_pub_logger(monkeypatch, pm):
+  rows = _capture_events(monkeypatch)
+  cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
+  logger = XcpRadarLogger(
+    cp, pm=pm, send_topic="xcpSendcan", radar_topic="xcpRadar", use_io_thread=False,
+    sender_lock_path=None, shm_path=None, assist_shm_path=None,
+  )
+  logger.state = "READY"
+  logger.last_v_ego = 18.0
+  t0 = 20_000_000_000
+  for s, x, y in ((3, 40.0, 0.2), (7, 25.5, -3.0)):
+    logger.slot_cache[s].update({
+      "X_raw": int(round(x * 128)), "Y_raw": int(round(y * 128)),
+      "Vx_raw": int(round(-2.0 * 256)), "Vy_raw": 0,
+      "age": 30, "flags": 0xE0C0, "subflags": 0x0400, "qual": 25, "cls_conf": 85,
+      "flags_updated_ns": t0, "age_updated_ns": t0, "lat_updated_ns": t0,
+      "kin_updated_ns": t0, "qual_updated_ns": t0, "radar_track_id": 100 + s,
+    })
+    logger.active_slots[s] = logger.slot_cache[s]
+  return logger, rows, t0
+
+
+def test_xcp_radar_published_each_20hz_snapshot(monkeypatch):
+  from openpilot.cereal import log
+  pm = _RecordingPM()
+  logger, rows, t0 = _radar_pub_logger(monkeypatch, pm)
+  logger._maybe_log_20hz(t0)
+  ev = rows[-1]
+  radar = [d for topic, d in pm.sent if topic == "xcpRadar"]
+  assert len(radar) == 1
+  with log.Event.from_bytes(radar[0]) as msg:
+    assert msg.which() == "xcpRadar"
+    x = msg.xcpRadar
+    assert x.monoNs == ev["mono_ns"] == t0
+    assert abs(x.vEgo - ev["v_ego"]) < 1e-3
+    assert len(x.targets) == len(ev["targets"]) == 2
+    for out, t in zip(x.targets, ev["targets"]):
+      assert out.slot == t["slot"]
+      assert abs(out.dRelM - t["dRel_m"]) < 1e-3
+      assert abs(out.yRelM - t["yRel_m"]) < 1e-3
+      assert abs(out.vRelMps - t["vRel_mps"]) < 1e-3
+      assert out.flags == t["flags"] == 0xE0C0
+      assert out.radarTrackId == t["radar_track_id"]
+      assert out.stage == t["stage"]
+      assert out.inPath == t["in_path"]
+      assert out.opTrackId == -1
+    assert [t.slot for t in x.targets] == [7, 3]  # sorted by |dRel|
+  logger._maybe_log_20hz(t0 + 10_000_000)  # before the next 50 ms grid point: no second message
+  assert len([1 for topic, _ in pm.sent if topic == "xcpRadar"]) == 1
+  logger.close()
+
+
+def test_xcp_radar_publish_failure_never_raises(monkeypatch):
+  pm = _RecordingPM(fail=True)
+  logger, rows, t0 = _radar_pub_logger(monkeypatch, pm)
+  logger._maybe_log_20hz(t0)
+  assert logger.xcp_radar_pub_failures == 1
+  assert rows  # JSONL snapshot still emitted
+  logger.close()
+
+
+def test_xcp_radar_not_published_without_pm_or_topic(monkeypatch):
+  logger, rows, t0 = _radar_pub_logger(monkeypatch, None)
+  logger._maybe_log_20hz(t0)
+  assert logger.xcp_radar_pub_failures == 0
+  logger.close()

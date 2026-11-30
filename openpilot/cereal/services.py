@@ -46,6 +46,7 @@ _services: dict[str, tuple] = {
   "radarTracks": (True, 20.),
   "sendcan": (True, 100., 139, QueueSize.MEDIUM),
   "xcpSendcan": (True, 100., None, QueueSize.SMALL),
+  "xcpRadar": (True, 20., None, QueueSize.MEDIUM),
   "logMessage": (True, 0., None, QueueSize.BIG),
   # Recorder-only transport carrying Event.logMessage, retained in qlog.
   "modelIdentity": (True, 0.2, 1),
