@@ -84,6 +84,23 @@ Decision: On Honda Bosch stock ACC (`openpilotLongitudinalControl` False) with r
 Evidence: unit tests only, ported plus new (counter sync, gas override, target functions, caller freshness / driver-hold / closing lead / ceiling, carcontroller priority and counter, VCruiseHelper ceiling). No replay of the new caller and no road drive. Whether injected presses re-enter `CS.buttonEvents` (and so lower the ceiling) is not verified; the old design implies they do not.
 Revisit if: a drive shows the set speed walked above the driver's, a press storm, or the ceiling creeping down on its own.
 
+## C-015: Camera-bank glitch brake on route 0000011f seg 13 accepted, no fix (2026-11-30)
+Decision: Peter accepted this one; no code change on this branch or on PTM testing. Event: route 0000011f--a7ccb2bd9c seg 13 (build a4f0b38435), lead0 aTarget -2.76, aEgo -3.07. Camera-bank track 12 (0x280-0x2FF on bus 2, the `radarTracks` source on this car, not the radar) ramped vLead 17.96 -> 12.53 m/s over 0.75 s. XCP slot 39 (the same object) and the model stayed smooth. In `starpilot/car/honda/radar.py` (a4f0):
+- the XCP dv gate (:208-218, 3.0 m/s) dropped the assist;
+- the bank-only `base_kf` went to about -4.8;
+- the handoff reseed (:866) seeded -4.61;
+- the publish clamp (:322, -3.0) pinned aLeadK for 0.55 s.
+PTM testing (biscuit cadf09bad8: same `bosch_a_radar.py` and `radar_interface.py`, no XCP) gives -3.12 on the same input. XCP softened the car build.
+Evidence: replay (harness monkeypatch, sim-vs-log aEgo corr 0.998) and static log statistics, in `~/longsim_frames/r11f_seg13/` on Bob's machine. None of these fixes worked:
+- step bound on bank input, also on the published value: best -2.60 car, -2.92 PTM;
+- range-slope check: failed;
+- bounded :866 reseed: pin 0.55 -> 0.30 s, aTarget unchanged, fired 40 times in 3 segments;
+- keeping locked XCP when it shows less closing: 2 XCP outliers in the softening direction in the log scan;
+- model-witness bound: inert, because the same-object test rejects the glitch frames;
+- bank-vs-model or bank-vs-XCP range gap: the model range runs 10-20 m long here before the glitch. The only threshold that flags 0 of 18 real brakes clears seg 13 by 0.28 m and fires on 5% of normal frames. The others flag 5-14 of the 18 real brakes.
+The ramp (about -7 m/s²) is physically plausible, so physics bounds cannot separate it from a real brake. Rate: the latest 25 routes held 1.6 engaged radar-lead hours with 31 bank glitches at 2 m/s (41 raw entries in the JSON). Only seg 13 gave aTarget below -2. Unapplied fix diffs are in `fix/patches/` and `witness/patches/`.
+Revisit if: another bookmark shows a bank glitch braking below -2 m/s², or the bank feed, the XCP pairing or the :866 reseed changes.
+
 ## Entry format
 ```
 ## C-NNN: <title> (YYYY-MM-DD)
