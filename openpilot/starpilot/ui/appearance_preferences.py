@@ -47,6 +47,21 @@ def format_lead_info(lead, mode: int, metric: bool | None) -> str:
   return f"{round(value * (CV.MS_TO_KPH if metric else CV.MS_TO_MPH))} {'km/h' if metric else 'mph'}"
 
 
+def format_lead_readout(lead, metric: bool | None) -> tuple[str, str] | None:
+  """(distance text, speed text) for the HUD lead readout; None when there is nothing to show."""
+  if lead is None or not lead.present or metric is None:
+    return None
+  try:
+    dist, speed = float(lead.dRel), float(lead.vLead)
+  except (AttributeError, TypeError, ValueError, OverflowError):
+    return None
+  if not (math.isfinite(dist) and math.isfinite(speed)):
+    return None
+  dist, speed = max(dist, 0.0), max(speed, 0.0)
+  return (f"{round(dist if metric else dist * 3.28084)} {'m' if metric else 'ft'}",
+          f"{round(speed * (CV.MS_TO_KPH if metric else CV.MS_TO_MPH))} {'km/h' if metric else 'mph'}")
+
+
 @dataclass(frozen=True)
 class SavedCameraView:
   raw: bytes | None

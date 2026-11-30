@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
-from openpilot.starpilot.ui.appearance_preferences import format_lead_info
+from openpilot.starpilot.ui.appearance_preferences import format_lead_info, format_lead_readout, LeadInfoMode
 from openpilot.starpilot.ui.rainbow_path import RainbowPath
 from openpilot.starpilot.ui.road_colors import edge_gradient, lane_color, path_mode, solid_gradient
 from openpilot.starpilot.ui.onroad_customization import ROAD_COLORS
@@ -18,7 +18,7 @@ from openpilot.starpilot.ui.blendful_renderer import BlendfulRenderer
 from openpilot.starpilot.ui.radar_points import RadarPointsRenderer
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.lib.shader_polygon import draw_polygon, Gradient
 from openpilot.system.ui.widgets import Widget
@@ -130,6 +130,7 @@ class ModelRenderer(ModelGeometry, Widget):
     # (show marker, LeadInfoMode, metric) from a screen with its own lead choices; None keeps the stock chevrons.
     self.lead_display: tuple[bool, int, bool | None] | None = None
     self.lead_chevron_color: rl.Color | None = None  # the car screen's open chevron; None keeps the stock filled one
+    self.hud_lead: tuple[str, str, bool, float] | None = None  # (distance, speed, radar-confirmed, alpha) for the HUD readout
     self.lead_info_filter = None  # LeadDisplayFilter on the car screen; None shows the raw radarState numbers
     self.lead_bar = False  # the car screen's straight white bar (mici's lead marker); False keeps the stock chevron
     self.lead_font: rl.Font | None = None  # the car screen never loads gui_app's fonts and passes its own
@@ -198,6 +199,7 @@ class ModelRenderer(ModelGeometry, Widget):
     lead_display = self.lead_display
     show_lead = self._longitudinal_control if lead_display is None else lead_display[0]
     render_lead_indicator = show_lead and radar_state is not None
+    self.hud_lead = None
 
     # Update model data when needed
     model_updated = sm.updated['modelV2']
@@ -222,10 +224,15 @@ class ModelRenderer(ModelGeometry, Widget):
 
     if render_lead_indicator and radar_state:
       self._draw_lead_indicator()
-      if lead_display is not None and self._lead_vehicles[0].chevron:
-        text = format_lead_info(self._lead_info_source(lead_one), lead_display[1], lead_display[2])
-        if text:
-          self._draw_lead_info(self._lead_vehicles[0], text)
+      if lead_display is not None and lead_display[1] != LeadInfoMode.OFF:
+        source = self._lead_info_source(lead_one)  # filtered once per frame, shared by the chevron pill and the HUD
+        readout = format_lead_readout(source, lead_display[2])
+        if readout is not None:
+          self.hud_lead = (readout[0], readout[1], bool(lead_one.radar), self._lead_info_alpha)
+        if self._lead_vehicles[0].chevron:
+          text = format_lead_info(source, lead_display[1], lead_display[2])
+          if text:
+            self._draw_lead_info(self._lead_vehicles[0], text)
     if radar_points := getattr(self, 'radar_points', None):
       radar_points.draw(sm, self, rect)
 
@@ -484,7 +491,10 @@ class ModelRenderer(ModelGeometry, Widget):
   def _draw_lead_info(self, lead: LeadVehicle, text: str) -> None:
     # Centered just above the chevron's glow, kept on screen.
     font = self.lead_font if self.lead_font is not None else gui_app.font(FontWeight.SEMI_BOLD)
-    size = measure_text_cached(font, text, 48)
+    # Measure exactly what is drawn: measure_text_cached scales by FONT_SCALE, but the car screen's draw_text_ex is the raw
+    # (unscaled) raylib call, so the pill was ~16% wider than the text and all of the excess landed on the right.
+    scale = FONT_SCALE if hasattr(rl, "_orig_draw_text_ex") else 1.0  # draw_text_ex is only scaled once gui_app patched it
+    size = rl.measure_text_ex(font, text, 48 * scale, 0)
     tip_x, tip_y = lead.glow[1]
     # Dark rounded pill behind the number (black alpha 120, scaled by the vision-only dim). A halo alone read as hollow outlined
     # digits on a near-white road (2026-11-30 renders of 48334ea7b8 and 9de059c782); the pill gives contrast on any background.
@@ -494,7 +504,7 @@ class ModelRenderer(ModelGeometry, Widget):
     y = max(tip_y - size.y - 12, self._rect.y + pad_y)
     a = min(max(getattr(self, '_lead_info_alpha', 1.0), 0.0), 1.0)
     pill = rl.Rectangle(x - pad_x, y - pad_y, size.x + 2 * pad_x, size.y + 2 * pad_y)
-    rl.draw_rectangle_rounded(pill, 0.5, 8, rl.Color(0, 0, 0, round(120 * a)))
+    rl.draw_rectangle_rounded(pill, 0.5, 8, rl.Color(0, 0, 0, 150))  # constant: only the text dims while vision-only
     rl.draw_text_ex(font, text, rl.Vector2(x, y), 48, 0, rl.Color(255, 255, 255, round(255 * a)))
 
   @staticmethod

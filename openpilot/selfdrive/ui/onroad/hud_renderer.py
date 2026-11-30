@@ -69,6 +69,7 @@ class HudRenderer(Widget):
     self.set_speed: float = SET_SPEED_NA
     self.speed: float = 0.0
     self.v_ego_cluster_seen: bool = False
+    self.lead_readout: tuple[str, str, bool, float] | None = None  # (distance, speed, radar-confirmed, alpha), set by the car screen
 
     self._font_semi_bold: rl.Font = gui_app.font(FontWeight.SEMI_BOLD)
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
@@ -136,6 +137,7 @@ class HudRenderer(Widget):
       self._draw_set_speed(rect)
 
     self._draw_current_speed(rect)
+    self._draw_lead_readout(rect)
 
     button_x = rect.x + rect.width - UI_CONFIG.border_size - UI_CONFIG.button_size
     button_y = rect.y + UI_CONFIG.border_size
@@ -223,6 +225,28 @@ class HudRenderer(Widget):
       0,
       set_speed_color,
     )
+
+  def _draw_lead_readout(self, rect: rl.Rectangle) -> None:
+    """Lead indicator + '<distance> · <speed>' in a dark pill under the speed unit; vision-only leads are amber with dimmed text."""
+    if self.lead_readout is None:
+      return
+    dist_text, speed_text, is_radar, alpha = self.lead_readout
+    a = min(max(alpha, 0.0), 1.0)
+    text = f"{dist_text} \u00b7 {speed_text}"
+    size = 52
+    text_size = measure_text_cached(self._font_semi_bold, text, size)
+    tri_w, tri_h, gap, pad_x, pad_y = 30.0, 26.0, 14.0, 22.0, 8.0
+    w = pad_x + tri_w + gap + text_size.x + pad_x
+    h = max(text_size.y, tri_h) + 2 * pad_y
+    x = rect.x + rect.width / 2 - w / 2
+    y = 290 + 26  # top edge just below the unit text (centered at 290)
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.5, 8, rl.Color(0, 0, 0, 150))
+    color = rl.Color(128, 216, 166, 255) if is_radar else rl.Color(255, 190, 70, 255)
+    tx, cy = x + pad_x, y + h / 2
+    rl.draw_triangle(rl.Vector2(tx + tri_w / 2, cy - tri_h / 2), rl.Vector2(tx, cy + tri_h / 2),
+                     rl.Vector2(tx + tri_w, cy + tri_h / 2), color)
+    rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(tx + tri_w + gap, cy - text_size.y / 2), size, 0,
+                    rl.Color(255, 255, 255, round(255 * a)))
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     """Draw the current vehicle speed and unit."""
