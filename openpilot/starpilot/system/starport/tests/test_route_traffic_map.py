@@ -178,7 +178,7 @@ def test_traffic_behind_the_car_is_not_drawn(tmp_path, monkeypatch):
 class FakeNavigationMaster:
   def __init__(self):
     from openpilot.starpilot.gps.source import GPS_SOURCES
-    self.messages, self.valid, self.logMonoTime = {}, {}, {}
+    self.messages, self.valid, self.logMonoTime, self.updated = {}, {}, {}, {}
     for service in GPS_SOURCES:
       self.valid[service], self.logMonoTime[service] = False, 0
 

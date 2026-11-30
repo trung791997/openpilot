@@ -1309,7 +1309,7 @@ def test_autoconnect_stays_on_when_recovery_marker_cannot_be_written(tmp_path, m
   lease.device_path = "/dev/wlan0"
   lease.marker = tmp_path / "missing" / "paused.json"
   monkeypatch.setattr(lease, "_get", lambda *args: True)
-  monkeypatch.setattr(lease, "_write_marker", lambda: False)
+  monkeypatch.setattr(lease, "_write_marker", lambda *_: False)
   changes = []
   monkeypatch.setattr(lease, "_set", lambda *args: changes.append(args))
   lease._pause_autoconnect()
