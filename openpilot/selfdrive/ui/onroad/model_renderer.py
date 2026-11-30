@@ -489,8 +489,10 @@ class ModelRenderer(ModelGeometry, Widget):
     x = min(max(tip_x - size.x / 2, self._rect.x), self._rect.x + self._rect.width - size.x)
     y = max(tip_y - size.y - 12, self._rect.y)
     a = min(max(getattr(self, '_lead_info_alpha', 1.0), 0.0), 1.0)
-    shadow, fill = (rl.Color(0, 0, 0, round(255 * a)), rl.Color(255, 255, 255, round(255 * a))) if a < 1.0 else (rl.BLACK, rl.WHITE)
-    for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+    # Same 8-neighbour halo as starport's label/wordmark (projection_theme.draw_halo_text: radius 1, alpha 100). The old 4-corner
+    # opaque shadow read as hollow outlined digits on a bright road (2026-11-30 renders).
+    shadow, fill = rl.Color(0, 0, 0, round(100 * a)), rl.Color(255, 255, 255, round(255 * a))
+    for dx, dy in ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)):
       rl.draw_text_ex(font, text, rl.Vector2(x + dx, y + dy), 48, 0, shadow)
     rl.draw_text_ex(font, text, rl.Vector2(x, y), 48, 0, fill)
 
