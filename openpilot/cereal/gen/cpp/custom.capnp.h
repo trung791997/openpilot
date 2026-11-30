@@ -3712,6 +3712,8 @@ public:
 
   inline  ::uint64_t getRadarTracksMonoTime() const;
 
+  inline bool getSteeringAngleLinear() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -3897,6 +3899,9 @@ public:
 
   inline  ::uint64_t getRadarTracksMonoTime();
   inline void setRadarTracksMonoTime( ::uint64_t value);
+
+  inline bool getSteeringAngleLinear();
+  inline void setSteeringAngleLinear(bool value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -18760,6 +18765,20 @@ inline  ::uint64_t StarPilotCarState::Builder::getRadarTracksMonoTime() {
 inline void StarPilotCarState::Builder::setRadarTracksMonoTime( ::uint64_t value) {
   _builder.setDataField< ::uint64_t>(
       ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Reader::getSteeringAngleLinear() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<70>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Builder::getSteeringAngleLinear() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<70>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setSteeringAngleLinear(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<70>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint16_t StarPilotCarState::ToyotaCruise::Reader::getVersion() const {
