@@ -235,7 +235,7 @@ class ModelRenderer(ModelGeometry, Widget):
           else:
             kind = "vision"
           self.hud_lead = (readout[0], readout[1], kind, self._lead_info_alpha)
-        if self._lead_vehicles[0].chevron:
+        if self._lead_vehicles[0].chevron and not self.lead_bar:  # the car screen's bar leaves distance to the HUD pill
           text = format_lead_info(source, lead_display[1], lead_display[2])
           if text:
             self._draw_lead_info(self._lead_vehicles[0], text)
