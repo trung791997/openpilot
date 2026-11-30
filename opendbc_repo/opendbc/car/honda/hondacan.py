@@ -1,5 +1,6 @@
 from opendbc.car import CanBusBase
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.honda import bosch_radar_hook
 from opendbc.car.honda.values import HondaFlags, CarControllerParams
 
 # CAN bus layout with relay
@@ -19,7 +20,7 @@ class CanBus(CanBusBase):
       self._pt, self._radar = self.offset + 1, self.offset
       # normally steering commands are sent to radar, which forwards them to powertrain bus
       # when radar is disabled, steering commands are sent directly to powertrain bus
-      self._lkas = self._pt if CP.openpilotLongitudinalControl else self._radar
+      self._lkas = self._pt if (CP.openpilotLongitudinalControl and not bosch_radar_hook.active(CP)) else self._radar
     else:
       self._pt, self._radar, self._lkas = self.offset, self.offset + 1, self.offset
 
@@ -122,7 +123,8 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
   return commands
 
 
-def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control):
+def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control,
+                            bosch_radar_hook=False, op_long_active=False, op_long_mode=0, op_long_accel=0.0):
   values = {
     "STEER_TORQUE": apply_torque if lkas_active else 0,
     "STEER_TORQUE_REQUEST": lkas_active,
@@ -130,6 +132,11 @@ def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control)
 
   if tja_control:
     values["STEER_DOWN_TO_ZERO"] = lkas_active
+
+  if bosch_radar_hook:
+    values["OP_LONG_ACTIVE"] = int(bool(op_long_active))
+    values["OP_LONG_MODE"] = int(op_long_mode)
+    values["OP_LONG_ACCEL"] = float(op_long_accel) if op_long_active else 0.0
 
   return packer.make_can_msg("STEERING_CONTROL", CAN.lkas, values)
 
@@ -214,7 +221,7 @@ def create_lkas_hud(packer, bus, CP, hud_control, lat_active, steering_available
     lkas_hud_values['DASHED_LANES'] = steering_available if lanes_outline is None else lanes_outline
     lkas_hud_values['SOLID_LANES'] = lat_active if lanes_active is None else lanes_active
 
-  if CP.flags & HondaFlags.BOSCH_EXT_HUD and not CP.openpilotLongitudinalControl:
+  if CP.flags & HondaFlags.BOSCH_EXT_HUD and not (CP.openpilotLongitudinalControl and not bosch_radar_hook.active(CP)):
     commands.append(packer.make_can_msg('LKAS_HUD_A', bus, lkas_hud_values))
     commands.append(packer.make_can_msg('LKAS_HUD_B', bus, lkas_hud_values))
   else:

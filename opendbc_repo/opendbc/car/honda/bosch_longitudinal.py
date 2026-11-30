@@ -3,6 +3,7 @@ import math
 import numpy as np
 
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, DT_CTRL, structs
+from opendbc.car.honda import bosch_radar_hook
 from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
@@ -135,6 +136,7 @@ def bosch_a_harness(cp):
 def qualified(cp):
   return (cp.brand == "honda" and cp.carFingerprint in CLASSIC_BOSCH_CARS and cp.flags & HondaFlags.BOSCH and
           not cp.flags & HondaFlags.BOSCH_CANFD and cp.openpilotLongitudinalControl and
+          not bosch_radar_hook.active(cp) and
           not cp.passive and not cp.dashcamOnly and not cp.notCar and
           bool(cp.flags & HondaFlags.BOSCH_RADARLESS) == (cp.carFingerprint in HONDA_BOSCH_RADARLESS))
 

@@ -112,6 +112,7 @@ class HondaSafetyFlags(IntFlag):
   ALT_RADAR_AOL = 1024  # Exact marked DEBUG alpha owner; physical EPS/gear token.
   NIDEC_PEDAL_AOL = 512  # Model1 only; distinct from model20 STOCK_TJA.
   STOCK_TJA = 512  # Marked MDX4G AOL; EPS status1 is healthy TJA lockout.
+  BOSCH_RADAR_HOOK = 4096
 
 
 class HondaFlags(IntFlag):
@@ -153,6 +154,7 @@ class HondaFlags(IntFlag):
   VGR_RIDGELINE_T6Z_A110 = 4194304
   # the Odyssey's THR-A020 rack is constant-ratio by Honda's spec and its image has no angle table (see steer_ratio.py)
   VGR_ODYSSEY_THR_A020 = 8388608
+  BOSCH_RADAR_HOOK = 16777216
 
 
 # Car button codes
@@ -545,6 +547,10 @@ MODIFIED_EPS_FW = {
   CAR.HONDA_RIDGELINE: (b'39990-T6Z,A110\x00\x00',),
   # PTM 2026-11-10 (the RDX car build ported to THR, its code parent): every variant record reports the comma
   CAR.HONDA_ODYSSEY: (b'39990-THR,A020\x00\x00',),
+}
+
+MODIFIED_RADAR_FW = {
+  CAR.HONDA_CIVIC_BOSCH: (b'36802-TBA,A160\x00\x00',),
 }
 
 MANUAL_TRANS_CARS = frozenset((CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022))

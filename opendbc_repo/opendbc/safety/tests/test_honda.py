@@ -406,6 +406,16 @@ class TestHondaBoschSafetyBase(HondaBase):
   def _send_brake_msg(self, brake):
     pass
 
+  def _send_steer_sideband_msg(self, steer=0, op_long_active=0, op_long_mode=0, op_long_accel=0.0):
+    values = {
+      "STEER_TORQUE": steer,
+      "STEER_TORQUE_REQUEST": int(steer != 0),
+      "OP_LONG_ACTIVE": int(bool(op_long_active)),
+      "OP_LONG_MODE": int(bool(op_long_mode)),
+      "OP_LONG_ACCEL": float(op_long_accel),
+    }
+    return self.packer.make_can_msg_safety("STEERING_CONTROL", self.STEER_BUS, values)
+
   def test_spam_cancel_safety_check(self):
     self.safety.set_controls_allowed(0)
     self.assertTrue(self._tx(self._button_msg(Btn.CANCEL, bus=self.BUTTONS_BUS)))
@@ -475,6 +485,18 @@ class TestHondaBoschSafety(HondaPcmEnableBase, TestHondaBoschSafetyBase):
 
   def test_xcp_diagnostics(self):
     _assert_xcp_carveout(self, self.PT_BUS)
+
+  def test_sideband_blocked_without_radar_hook(self):
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      self.assertTrue(self._tx(self._send_steer_sideband_msg(steer=0x100 if controls_allowed else 0)))
+      for kwargs in (
+        {"op_long_active": 1, "op_long_mode": 0, "op_long_accel": 0.0},
+        {"op_long_active": 0, "op_long_mode": 1, "op_long_accel": 0.0},
+        {"op_long_active": 0, "op_long_mode": 0, "op_long_accel": -1.0},
+        {"op_long_active": 1, "op_long_mode": 0, "op_long_accel": -1.0},
+      ):
+        self.assertFalse(self._tx(self._send_steer_sideband_msg(**kwargs)), msg=(controls_allowed, kwargs))
 
 
 class TestHondaBoschAltBrakeSafety(HondaPcmEnableBase, TestHondaBoschAltBrakeSafetyBase):
@@ -630,6 +652,63 @@ class TestHondaBoschCANFDAltBrakeSafety(HondaPcmEnableBase, TestHondaBoschCANFDS
     Covers the Honda Bosch CANFD safety mode with stock longitudinal and an alternate brake message
   """
   SAFETY_PARAM = HondaSafetyFlags.BOSCH_CANFD | HondaSafetyFlags.ALT_BRAKE
+
+
+class TestHondaBoschRadarHookSafety(HondaPcmEnableBase, TestHondaBoschSafetyBase):
+  """
+    Covers the Honda Bosch safety mode with 0xE4 Mode 0 decel-cap radar hook
+  """
+  SAFETY_PARAM = HondaSafetyFlags.BOSCH_RADAR_HOOK
+
+  def test_sideband_decel_cap_safety_check(self):
+    # Disengaged / controls disallowed blocks any non-zero sideband bits or accel
+    self.safety.set_controls_allowed(False)
+    self.assertTrue(self._tx(self._send_steer_sideband_msg(steer=0)))
+    for kwargs in (
+      {"op_long_active": 1, "op_long_mode": 0, "op_long_accel": 0.0},
+      {"op_long_active": 0, "op_long_mode": 1, "op_long_accel": 0.0},
+      {"op_long_active": 0, "op_long_mode": 0, "op_long_accel": -0.5},
+      {"op_long_active": 1, "op_long_mode": 0, "op_long_accel": -1.0},
+    ):
+      self.assertFalse(self._tx(self._send_steer_sideband_msg(**kwargs)), msg=kwargs)
+
+    # Engaged with gas pressed rejects sideband decel but allows zero-sideband steering
+    self.safety.set_controls_allowed(True)
+    self._rx(self._user_gas_msg(2))
+    self.assertTrue(self._tx(self._send_steer_sideband_msg(steer=0x100)))
+    self.assertFalse(self._tx(self._send_steer_sideband_msg(op_long_active=1, op_long_mode=0, op_long_accel=-0.5)))
+    self.assertFalse(self._tx(self._send_steer_sideband_msg(op_long_active=1, op_long_mode=0, op_long_accel=0.0)))
+
+    # Engaged without gas allows Mode 0 decel-cap in [-3.5, 0.0] m/s^2 ([-112, 0] raw)
+    self._rx(self._user_gas_msg(0))
+    for accel in (-3.5, -2.0, -0.03125, 0.0):
+      self.assertTrue(self._tx(self._send_steer_sideband_msg(
+        steer=0x100, op_long_active=1, op_long_mode=0, op_long_accel=accel)), msg=accel)
+
+    # Reject Mode 1, inactive with non-zero accel, and out-of-range Mode 0 accel
+    for bad in (
+      {"op_long_active": 1, "op_long_mode": 1, "op_long_accel": 0.0},
+      {"op_long_active": 1, "op_long_mode": 1, "op_long_accel": 1.0},
+      {"op_long_active": 0, "op_long_mode": 1, "op_long_accel": 0.0},
+      {"op_long_active": 0, "op_long_mode": 0, "op_long_accel": -0.03125},
+      {"op_long_active": 1, "op_long_mode": 0, "op_long_accel": -3.53125},
+      {"op_long_active": 1, "op_long_mode": 0, "op_long_accel": -4.0},
+      {"op_long_active": 1, "op_long_mode": 0, "op_long_accel": 0.03125},
+      {"op_long_active": 1, "op_long_mode": 0, "op_long_accel": 1.0},
+    ):
+      self.assertFalse(self._tx(self._send_steer_sideband_msg(steer=0x100, **bad)), msg=bad)
+
+    # Radar disable UDS and direct ACC control remain blocked
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x18DAB0F1, self.PT_BUS, b"\x02\x3E\x80\x00\x00\x00\x00\x00")))
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x1DF, self.PT_BUS, bytes(8))))
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x1EF, self.PT_BUS, bytes(8))))
+
+
+class TestHondaBoschRadarHookAltBrakeSafety(TestHondaBoschRadarHookSafety, TestHondaBoschAltBrakeSafetyBase):
+  """
+    Covers the Honda Bosch radar hook safety mode with alternate brake message
+  """
+  SAFETY_PARAM = HondaSafetyFlags.BOSCH_RADAR_HOOK | HondaSafetyFlags.ALT_BRAKE
 
 
 class TestHondaBoschAolAxisSafety(unittest.TestCase):

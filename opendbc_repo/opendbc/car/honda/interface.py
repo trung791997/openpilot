@@ -5,6 +5,7 @@ from opendbc.can.dbc import DBC as CANDBC
 from opendbc.car import Bus, get_safety_config, structs, uds
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.disable_ecu import disable_ecu
+from opendbc.car.honda import bosch_radar_hook
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.values import CarControllerParams, HondaFlags, CAR, HondaSafetyFlags, MANUAL_TRANS_CARS, MODIFIED_EPS_FW, DBC
 from opendbc.car.honda.steer_ratio import get_honda_vgr_profile, HONDA_VGR_PROFILE_FLAGS
@@ -127,6 +128,9 @@ class CarInterface(CarInterfaceBase):
       ret.flags |= HondaFlags.EPS_MODIFIED.value
     elif modified_eps:
       ret.dashcamOnly = True
+
+    if bosch_radar_hook.radar_fw_detected(candidate, car_fw):
+      ret.flags |= HondaFlags.BOSCH_RADAR_HOOK.value
 
     # VGR is selected by the exact EPS image, not by vehicle family. Unknown firmware gets no VGR override and
     # keeps the normal fixed steer ratio.
@@ -324,7 +328,8 @@ class CarInterface(CarInterfaceBase):
 
   @staticmethod
   def init(CP, can_recv, can_send, communication_control=None):
-    if CP.flags & HondaFlags.BOSCH and not (CP.flags & HondaFlags.BOSCH_RADARLESS) and CP.openpilotLongitudinalControl:
+    if (CP.flags & HondaFlags.BOSCH and not (CP.flags & HondaFlags.BOSCH_RADARLESS) and
+        CP.openpilotLongitudinalControl and not bosch_radar_hook.active(CP)):
       # 0x80 silences response
       if communication_control is None:
         communication_control = bytes([uds.SERVICE_TYPE.COMMUNICATION_CONTROL, 0x80 | uds.CONTROL_TYPE.DISABLE_RX_DISABLE_TX,

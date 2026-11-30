@@ -32,6 +32,7 @@ static bool honda_brake_switch_prev = false;
 static bool honda_alt_brake_msg = false;
 static bool honda_fwd_brake = false;
 static bool honda_bosch_long = false;
+static bool honda_bosch_radar_hook = false;
 static bool honda_bosch_radarless = false;
 static bool honda_bosch_canfd = false;
 static bool honda_mvl_stock = false;
@@ -328,6 +329,30 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  // Bosch radar 0xE4 longitudinal sideband check (Byte 2 bits 5:4, Byte 3 signed int8 accel)
+  if ((honda_hw == HONDA_BOSCH) && (msg->addr == 0xE4U)) {
+    const uint8_t op_long_bits = (msg->data[2] >> 4U) & 0x3U;
+    const bool op_long_mode = (op_long_bits & 0x1U) != 0U;
+    const bool op_long_active = (op_long_bits & 0x2U) != 0U;
+    const int8_t op_long_accel = (int8_t)msg->data[3];
+    if (!honda_bosch_radar_hook || !get_longitudinal_allowed()) {
+      if ((op_long_bits != 0U) || (op_long_accel != 0)) {
+        tx = false;
+      }
+    } else {
+      // Mode 0 decel-cap only: OP_LONG_MODE must be 0, OP_LONG_ACCEL in [-112, 0] ([-3.5, 0.0] m/s^2)
+      if (op_long_mode) {
+        tx = false;
+      } else if (!op_long_active) {
+        if (op_long_accel != 0) {
+          tx = false;
+        }
+      } else if ((op_long_accel < -112) || (op_long_accel > 0)) {
+        tx = false;
+      }
+    }
+  }
+
   // Bosch supplemental control check
   if (msg->addr == 0xE5U) {
     if ((GET_BYTES_64_LE(msg, 0, 8) & 0x00FFFFFFFFFFFFFFULL) != 0x0000000010800004ULL) {
@@ -409,6 +434,7 @@ static safety_config honda_nidec_init(uint16_t param) {
   honda_fwd_brake = false;
   honda_alt_brake_msg = false;
   honda_bosch_long = false;
+  honda_bosch_radar_hook = false;
   honda_bosch_radarless = false;
   honda_bosch_canfd = false;
   honda_rdx_high_gas = false;
@@ -539,6 +565,7 @@ static safety_config honda_bosch_init(uint16_t param) {
   honda_bosch_canfd = GET_FLAG(param, HONDA_PARAM_BOSCH_CANFD);
   // Checking for alternate brake override from safety parameter
   honda_alt_brake_msg = GET_FLAG(param, HONDA_PARAM_ALT_BRAKE);
+  honda_bosch_long = false;
   honda_rdx_high_gas = false;
 
   // radar disabled so allow gas/brakes
@@ -548,6 +575,11 @@ static safety_config honda_bosch_init(uint16_t param) {
   honda_rdx_high_gas = (param == 131U) || (param == 163U) || (param == 2211U);
   aol_honda_bosch_long = honda_bosch_long && ((param == 34U) || (param == 35U) || (param == 163U));
 #endif
+  const uint16_t HONDA_PARAM_BOSCH_RADAR_HOOK = 4096U;
+  honda_bosch_radar_hook = !honda_bosch_long && !honda_bosch_radarless && !honda_bosch_canfd &&
+                           !honda_mvl_stock &&
+                           ((param == HONDA_PARAM_BOSCH_RADAR_HOOK) ||
+                            (param == (HONDA_PARAM_BOSCH_RADAR_HOOK | HONDA_PARAM_ALT_BRAKE)));
   if (aol_honda_bosch_long) {
     static const AolSafetyPolicy aol_honda_policy = {
       .reset = aol_honda_reset,

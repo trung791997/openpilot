@@ -5,7 +5,7 @@ from collections import defaultdict
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.honda import pcm_acc
+from opendbc.car.honda import bosch_radar_hook, pcm_acc
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.modified_eps import current_settings, modified_eps, steering_pressed_threshold
 from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
@@ -52,6 +52,8 @@ class CarState(CarStateBase):
     self.brake_switch_prev = False
     self.brake_switch_active = False
     self.low_speed_alert = False
+    self.bosch_radar_hook = bosch_radar_hook.active(CP)
+    self.radar_standstill = False
 
     # Clarity with an interceptor (honda/pcm_acc.py): the controller holds the PCM in ACC while engaged, so
     # cruiseState.enabled keeps reporting it off as before and pcm_acc_active carries the bit. Not while passive.
@@ -206,7 +208,7 @@ class CarState(CarStateBase):
       if self.CP.flags & HondaFlags.BOSCH_RADARLESS:
         ret.cruiseState.nonAdaptive = cp_cam.vl["ACC_HUD"]["CRUISE_CONTROL_LABEL"] != 0
 
-      if not self.CP.openpilotLongitudinalControl:
+      if not self.CP.openpilotLongitudinalControl or self.bosch_radar_hook:
         # ACC_HUD is on camera bus on radarless cars
         acc_hud = cp_cam.vl["ACC_HUD"] if self.CP.flags & HondaFlags.BOSCH_RADARLESS else cp.vl["ACC_HUD"]
         ret.cruiseState.nonAdaptive = acc_hud["CRUISE_CONTROL_LABEL"] != 0
@@ -241,7 +243,8 @@ class CarState(CarStateBase):
     if self.CP.flags & HondaFlags.BOSCH:
       # TODO: find the radarless AEB_STATUS bit and make sure ACCEL_COMMAND is correct to enable AEB alerts
       if not (self.CP.flags & HondaFlags.BOSCH_RADARLESS):
-        ret.stockAeb = (not self.CP.openpilotLongitudinalControl) and bool(cp.vl["ACC_CONTROL"]["AEB_STATUS"] and cp.vl["ACC_CONTROL"]["ACCEL_COMMAND"] < -1e-5)
+        ret.stockAeb = (not self.CP.openpilotLongitudinalControl or self.bosch_radar_hook) and bool(cp.vl["ACC_CONTROL"]["AEB_STATUS"] and cp.vl["ACC_CONTROL"]["ACCEL_COMMAND"] < -1e-5)
+        self.radar_standstill = bool(self.bosch_radar_hook and cp.vl["ACC_CONTROL"]["STANDSTILL"])
     else:
       # a Nidec hybrid's stock brake is in COMPUTER_BRAKE_HYBRID
       stock_brake_signal = "COMPUTER_BRAKE_HYBRID" if self.CP.flags & HondaFlags.HYBRID else "COMPUTER_BRAKE"

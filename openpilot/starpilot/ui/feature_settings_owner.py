@@ -85,6 +85,7 @@ BOOL_DEFAULTS = {
   "SubaruStopStartOff": False,
   "SubaruSNG": False,
   "SubaruRedneckCruise": False,
+  "HondaBoschRadarHook": False,
   "ReverseCruise": False, "ToyotaAutoHold": False, "SNGHack": False, "JeepBrakeHold": False, "VoltSNG": False, "GMAutoHold": False, "VoltOnePedalMode": False,
   "RemapCancelToDistance": False, "LongPitch": True, "DisableOpenpilotLongitudinal": False,
   "SpeedLimitController": False, "ShowSpeedLimits": True,
@@ -381,6 +382,10 @@ class FeatureSettingsOwner:
 
   def _subaru_software_capability(self):
     from openpilot.starpilot.car.subaru.software_cruise_settings import capability
+    return capability(self)
+
+  def _honda_radar_hook_capability(self):
+    from openpilot.starpilot.car.honda.bosch_radar_hook_settings import capability
     return capability(self)
 
   def _gm_stop_capability(self, key: str) -> tuple | None:
@@ -851,7 +856,8 @@ class FeatureSettingsOwner:
           self._toyota_radar_capability() is not None or self._pedal_setup_capability() is not None or
           self.subaru_smoothing.capability() is not None or
           self._subaru_avh_capability() is not None or self._subaru_startup_capability() is not None or self._subaru_sng_capability() is not None or
-          self._subaru_software_capability() is not None or self._gm_stop_capability("VoltSNG") is not None or
+          self._subaru_software_capability() is not None or self._honda_radar_hook_capability() is not None or
+          self._gm_stop_capability("VoltSNG") is not None or
           self._gm_stop_capability("GMAutoHold") is not None or self.tesla_screen.capability() is not None or self.tesla_coop.capability() is not None or
           self.gm_tune.capability() is not None or self.gm_truck.capability() is not None or
           self.gm_ev_preset.capability() is not None or self.volt_radar.capability() is not None or
@@ -948,6 +954,16 @@ class FeatureSettingsOwner:
         row = self._bool_row("SubaruRedneckCruise", "Software Cruise Control", parked and self.authority("parked_preferences"),
                              "Adjust stock cruise speed using Resume and Set. Applies after the next startup; factory ACC keeps pedal control.")
         rows.append(replace(row, available=row.available and self._readable("SubaruRedneckCruise"), capability=software_capability))
+      honda_radar_hook_capability = self._honda_radar_hook_capability()
+      if honda_radar_hook_capability is not None:
+        row = self._bool_row(
+          "HondaBoschRadarHook",
+          "Bosch Radar Decel Shaping",
+          parked and self.authority("parked_preferences"),
+          "Shape braking through modified Bosch-A radar firmware (decel-cap only, -3.5 to 0.0 m/s^2). " +
+          "Factory ACC retains positive acceleration and AEB. Applies after the next startup.",
+        )
+        rows.append(replace(row, available=row.available and self._readable("HondaBoschRadarHook"), capability=honda_radar_hook_capability))
       sng_capability = self._gm_stop_capability("VoltSNG")
       if sng_capability is not None:
         row = self._bool_row("VoltSNG", "Volt Stop-and-Go Assistance", parked and self.authority("parked_preferences"),
@@ -1436,6 +1452,9 @@ class FeatureSettingsOwner:
       return apply(self, request)
     if key == "SubaruRedneckCruise":
       from openpilot.starpilot.car.subaru.software_cruise_settings import apply
+      return apply(self, request)
+    if key == "HondaBoschRadarHook":
+      from openpilot.starpilot.car.honda.bosch_radar_hook_settings import apply
       return apply(self, request)
     if key in ("VoltSNG", "GMAutoHold", "VoltOnePedalMode"):
       return self._apply_gm_stop(request)

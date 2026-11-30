@@ -27,6 +27,8 @@ CASES = (
   ("canfd-stock-alt-brake", 20, 17, 0, "honda_common_canfd_generated", False, "GEARBOX_AUTO", 4),
   ("classic", 20, 0, 1, "honda_civic_hatchback_ex_2017_can_generated", False, "GEARBOX_AUTO", 4),
   ("classic-alt-brake", 20, 1, 1, "acura_rdx_2020_can_generated", False, "GEARBOX_AUTO", 4),
+  ("classic-radar-hook", 20, 4096, 1, "honda_civic_hatchback_ex_2017_can_generated", False, "GEARBOX_AUTO", 4),
+  ("classic-radar-hook-alt-brake", 20, 4097, 1, "acura_rdx_2020_can_generated", False, "GEARBOX_AUTO", 4),
   ("nidec", 1, 0, 0, "honda_civic_touring_2016_can_generated", False, "GEARBOX_CVT", 4),
   ("nidec-alt-six-byte-eps", 1, 4, 0, "acura_rdx_2018_can_generated", True, "GEARBOX_AUTO", 8),
   ("nidec-alt-other-eps", 1, 4, 0, "honda_accord_2017_can_ext_generated", True, "GEARBOX_AUTO", 8),
@@ -429,3 +431,23 @@ class TestHondaStockAol(unittest.TestCase):
           self.safety.aol_set_host_request(1)
           self.assertEqual(self.safety.aol_get_permission_mask(),
                            int(self.scoped and delay <= 300_000))
+
+  def test_radar_hook_lateral_only_aol_blocks_sideband_until_cruise_engaged(self):
+    case = ("classic-radar-hook", 20, 4096, 1, "honda_civic_hatchback_ex_2017_can_generated", False, "GEARBOX_AUTO", 4)
+    self.configure(case)
+    self.arm()
+    self.safety.aol_set_host_request(1)
+    self.assertFalse(self.safety.get_controls_allowed())
+    self.assertEqual(self.safety.aol_get_permission_mask(), 1)
+
+    steer_ok = self.packer.make_can_msg_safety("STEERING_CONTROL", 0, {"STEER_TORQUE": 0x100, "STEER_TORQUE_REQUEST": 1})
+    self.assertTrue(self.safety.safety_tx_hook(steer_ok))
+
+    for bad in (
+      {"OP_LONG_ACTIVE": 1, "OP_LONG_MODE": 0, "OP_LONG_ACCEL": -0.5},
+      {"OP_LONG_ACTIVE": 1, "OP_LONG_MODE": 0, "OP_LONG_ACCEL": 0.0},
+      {"OP_LONG_ACTIVE": 0, "OP_LONG_MODE": 1, "OP_LONG_ACCEL": 0.0},
+      {"OP_LONG_ACTIVE": 0, "OP_LONG_MODE": 0, "OP_LONG_ACCEL": -0.5},
+    ):
+      msg = self.packer.make_can_msg_safety("STEERING_CONTROL", 0, {"STEER_TORQUE": 0x100, "STEER_TORQUE_REQUEST": 1, **bad})
+      self.assertFalse(self.safety.safety_tx_hook(msg), msg=bad)
