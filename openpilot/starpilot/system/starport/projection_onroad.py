@@ -697,7 +697,7 @@ class ProjectionOnroad:
       self.onroad.render(self._state)
       if self.favorites is not None:
         self.favorites.draw_cancel(self.native.rl, self._state)
-      self.fonts.draw('StarPilot', self.native.font_role.BRAND, 30, self.width - 210, self.height - 90)
+      self._theme.draw_halo_text(self.fonts, 'StarPilot', self.native.font_role.BRAND, 30, self.width - 210, self.height - 90)
       self._theme.draw_long_label(self.fonts, self.native.font_role.BRAND, self._state, getattr(self, 'long_label', None),
                             self.width - 210, self.height - 90)
     else:

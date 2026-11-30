@@ -291,7 +291,8 @@ def test_long_label_sits_right_aligned_above_the_watermark():
   fonts = MeasuredFonts()
   quiet = SimpleNamespace(alert=SimpleNamespace(size=theme.AlertSize.NONE))
   theme.draw_long_label(fonts, 'BRAND', quiet, 'Alpha Long', 1710, 990)
-  (name, (text, role, size, x, y, _)), = fonts.text
+  *halo, (name, (text, role, size, x, y, _)) = fonts.text  # dark halo first, white text last (on top)
+  assert len(halo) == len(theme.HALO_OFFSETS) and all(h[1][0] == 'Alpha Long' and h[1][5] == theme.HALO for h in halo)
   assert (name, text, role, size) == ('draw', 'Alpha Long', 'BRAND', 30)  # same role as the watermark
   assert x + len('Alpha Long') * 10 == 1710 + len('StarPilot') * 10  # right edges line up
   assert y < 990

@@ -634,7 +634,19 @@ def draw_long_label(fonts, brand_role, state, long_label, watermark_x, watermark
     return
   right = watermark_x + fonts.measure('StarPilot', brand_role, size).width
   width = fonts.measure(long_label, brand_role, size).width
-  fonts.draw(long_label, brand_role, size, right - width, watermark_y - size - 8, rl.Color(255, 255, 255, 235))
+  draw_halo_text(fonts, long_label, brand_role, size, right - width, watermark_y - size - 8)
+
+
+HALO = rl.Color(0, 0, 0, 150)
+HALO_OFFSETS = ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1))
+
+
+def draw_halo_text(fonts, text, role, size, x, y, color=rl.Color(255, 255, 255, 235), halo=HALO, radius=2):
+  """White text with a dark halo (the text drawn at 8 offsets underneath) so it stays readable on a bright road or
+  sky. The watermark and long label are plain white otherwise and vanish on a bright frame (2026-11-30 renders)."""
+  for dx, dy in HALO_OFFSETS:
+    fonts.draw(text, role, size, x + dx * radius, y + dy * radius, halo)
+  fonts.draw(text, role, size, x, y, color)
 
 
 LANE_OVERRIDE = rl.Color(0x89, 0x92, 0x8D, 255)  # openpilot's override grey (selfdrive/ui/onroad/augmented_road_view.py:28)
