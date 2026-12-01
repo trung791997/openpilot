@@ -262,11 +262,12 @@ def test_lane_line_looks_differ_by_state(rl):
     theme._lane_line(600., -1, 200., lambda z: 500. - 20. * z, 4., style)
     return len(rl.named('rl_begin')), [a[3] for a in _lines(rl)]
   lkas, acc, override, off = (draw(s) for s in ('lkas', 'acc', 'override', 'off'))
-  assert lkas[0] == 8 and acc[0] == 0                      # solid strips are filled, hollow ones are not
+  assert lkas[0] == 16 and acc[0] == 0                     # solid strips are filled (8 green halo + 8 line), hollow ones are not
   assert override[0] == 4                                  # dashed: every other segment
   assert theme.LANE_OVERRIDE in override[1] and theme.LANE_OVERRIDE not in lkas[1]
   assert theme.LANE_EDGE in lkas[1] and theme.LANE_EDGE in acc[1] and theme.LANE_EDGE not in off[1]  # crisp dark edge
-  assert theme.BAR_FILL in acc[1]                           # hollow outline is white
+  assert theme.LANE_ACC in acc[1] and theme.BAR_FILL not in acc[1]   # hollow outline is neutral grey
+  assert theme.LANE_LKAS in lkas[1] and theme.LANE_LKAS not in acc[1]  # solid line is green
 
 
 def _triangles(rl):

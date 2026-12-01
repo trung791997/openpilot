@@ -209,6 +209,7 @@ class ModelRenderer(ModelGeometry, Widget):
     show_lead = self._longitudinal_control if lead_display is None else lead_display[0]
     render_lead_indicator = show_lead and radar_state is not None
     self.hud_lead = None
+    self._lead_dbg = {'valid': bool(sm.valid['radarState']), 'present': None, 'show_lead': bool(show_lead), 'filter': None, 'path_n': None}
 
     # Update model data when needed
     model_updated = sm.updated['modelV2']
@@ -217,6 +218,7 @@ class ModelRenderer(ModelGeometry, Widget):
         self._update_raw_points(model)
 
       path_x_array = self._path.raw_points[:, 0]
+      self._lead_dbg['path_n'] = int(path_x_array.size)
       if path_x_array.size == 0:
         return
 
@@ -235,6 +237,7 @@ class ModelRenderer(ModelGeometry, Widget):
       self._draw_lead_indicator()
       if lead_display is not None and lead_display[1] != LeadInfoMode.OFF:
         source = self._lead_info_source(lead_one)  # filtered once per frame, shared by the chevron pill and the HUD
+        self._lead_dbg.update(present=bool(lead_one.present), filter=(bool(source.present), float(source.dRel), float(source.vLead)))
         readout = format_lead_readout(source, lead_display[2])
         if readout is not None:
           # fusion: radard matched the vision lead to a radar track (it only matches above model prob 0.5);

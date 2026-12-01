@@ -774,6 +774,8 @@ class ProjectionSession(Session):
       self.open_phone_services()
     if self.fix_actions:
       self.run_fix_actions()
+    # Not a fix action: runs every session, so the cluster map feed can attach without a chosen fix.
+    self._probe_vendor_extension()
     self.request_projection()
     return self.mode
 
@@ -894,8 +896,6 @@ class ProjectionSession(Session):
           self._send_pairing_request()
           done = True
       self.event("fix_action", action=action, done=done)
-
-    self._probe_vendor_extension()
 
   def _probe_vendor_extension(self) -> None:
     """Open the head unit's vendor extension channel for the aaroad tunnel (or diagnostic probe)."""

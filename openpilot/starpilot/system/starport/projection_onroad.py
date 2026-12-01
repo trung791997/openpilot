@@ -318,19 +318,36 @@ class ProjectionOnroad:
 
   def _draw_lead_pill(self, content, state):
     """The HUD's lead '<distance>   <speed>' pill, which the camera-only layer skips (selfdrive/ui/onroad/hud_renderer.py)."""
-    readout = getattr(getattr(self.camera, 'model_renderer', None), 'hud_lead', None)
+    model_renderer = getattr(self.camera, 'model_renderer', None)
+    readout = getattr(model_renderer, 'hud_lead', None)
+    self._log_lead_pill(model_renderer, readout)
     if readout is None:
       return
     from openpilot.selfdrive.ui.onroad.hud_renderer import draw_lead_pill
     semi, bold = self.fonts.font(self.native.font_role.SEMI_BOLD), self.fonts.font(self.native.font_role.BOLD)
     scale = content.width / 1800
+    center = content.x + (content.width - 1800) / 4 + content.width / 2  # the speed readout sits right_shift / 2 right (ui/onroad.py _large)
     anchor = self._theme.badge_anchor(state, content) if LEAD_PILL_PLACEMENT == 'badge' else None
     if anchor is not None:  # B: right of the lead badge, level with its middle
       top, bottom = self._theme.badge_extent(content)
       ink_right = self._theme._anchored_ink(content, anchor)[2]
       draw_lead_pill(semi, bold, readout, ink_right + 24 * scale, anchor[1] + (bottom - top) / 2, scale * .85, 'left', 'middle')
     else:  # A: centred under the current-speed readout (the number and its unit end about 250 px below the content top)
-      draw_lead_pill(semi, bold, readout, content.x + content.width / 2, content.y + 262 * scale, scale)
+      draw_lead_pill(semi, bold, readout, center, content.y + 262 * scale, scale)
+
+  def _log_lead_pill(self, model_renderer, readout):
+    """Once per 2 s, why the lead pill is or is not showing. Never raises."""
+    try:
+      now = time.monotonic()
+      if now - getattr(self, '_lead_pill_logged', -1e9) < 2.0:
+        return
+      self._lead_pill_logged = now
+      from openpilot.common.swaglog import cloudlog
+      dbg = getattr(model_renderer, '_lead_dbg', None) or {}
+      cloudlog.info("starport lead_pill readout=%r radarState_valid=%s leadOne_present=%s lead_filter=%r show_lead=%s path_x_len=%s" % (
+        readout, dbg.get('valid'), dbg.get('present'), dbg.get('filter'), dbg.get('show_lead'), dbg.get('path_n')))
+    except Exception:
+      pass
 
   def _theme_overlay(self, content, state):
     self._draw_lead_pill(content, state)
