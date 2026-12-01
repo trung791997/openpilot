@@ -677,14 +677,14 @@ def draw_halo_text(fonts, text, role, size, x, y, color=rl.Color(255, 255, 255, 
 
 LANE_OVERRIDE = rl.Color(0x89, 0x92, 0x8D, 255)  # openpilot's override grey (selfdrive/ui/onroad/augmented_road_view.py:28)
 LANE_EDGE = rl.Color(8, 10, 16, 235)
-LANE_LKAS = rl.Color(40, 200, 90, 255)  # lateral on: solid green with a glow
-LANE_ACC = rl.Color(150, 156, 168, 255)  # ACC only: neutral grey outline
-LANE_GLOW = (40, 200, 90)
-LANE_GLOW_ALPHA = 90
+# Honda cluster scheme (Peter's cluster photos, 2026-12-01): LKAS active = solid white dashes, LKAS standby / no lanes =
+# hollow white dashes. White like the real lane paint, not green, so the badge reads like the road and the cluster.
+LANE_LKAS = rl.Color(240, 242, 245, 255)  # lateral on: filled white dashes
+LANE_ACC = rl.Color(190, 195, 204, 255)  # ACC only: hollow white/grey dashes
 
 
 def _lane_line(cx, side, lane, y, stroke, style, steps=8):
-  """One lane line as perspective strips: solid fill (lkas), hollow outline (acc), dashed grey (override), old fade (off)."""
+  """One lane line as perspective dashes: filled white (lkas), hollow white (acc), filled grey (override), old fade (off)."""
   ink = LANE_OVERRIDE if style == 'override' else LANE_LKAS if style == 'lkas' else LANE_ACC if style == 'acc' else BAR_FILL
   for i in range(steps):
     z0 = 1 + (ROAD_FAR - 1) * i / steps
@@ -693,26 +693,19 @@ def _lane_line(cx, side, lane, y, stroke, style, steps=8):
       rl.draw_line_ex(rl.Vector2(cx + side * lane / z0, y(z0)), rl.Vector2(cx + side * lane / z1, y(z1)),
                       max(1., stroke / z0), _fade(BAR_FILL, 200 - 150 * i / steps))
       continue
-    if style == 'override' and i % 2:
-      continue  # dashed
-    width = 2.9 if style == 'lkas' else 1.6
+    if i % 2:
+      continue  # dashed, like the cluster's lane segments
+    width = 2.9 if style == 'lkas' else 1.6 if style == 'override' else 2.4
     h0, h1 = max(1.5, stroke * width / z0) / 2, max(1.5, stroke * width / z1) / 2
     a, b = cx + side * lane / z0, cx + side * lane / z1
-    if style == 'lkas':  # soft green halo under the line, ~1.8x as wide
-      g0, g1 = h0 * 1.8, h1 * 1.8
-      _fill([(a - g0, y(z0)), (a + g0, y(z0)), (b + g1, y(z1)), (b - g1, y(z1))],
-            lambda _: rl.Color(*LANE_GLOW, LANE_GLOW_ALPHA))
     quad = [(a - h0, y(z0)), (a + h0, y(z0)), (b + h1, y(z1)), (b - h1, y(z1))]
     if style != 'acc':
       _fill(quad, lambda _: ink)
     edge = max(1.5, h0 * .5)
-    for (p, q) in ((quad[0], quad[3]), (quad[1], quad[2])):
+    for k in range(4):  # every dash is closed on all four sides, so the hollow ones read as outlines
+      p, q = quad[k], quad[(k + 1) % 4]
       rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge * 2.2, LANE_EDGE)
       rl.draw_line_ex(rl.Vector2(*p), rl.Vector2(*q), edge, ink)
-    if i in (0, steps - 1):
-      end = (quad[0], quad[1]) if i == 0 else (quad[3], quad[2])
-      rl.draw_line_ex(rl.Vector2(*end[0]), rl.Vector2(*end[1]), edge * 2.2, LANE_EDGE)
-      rl.draw_line_ex(rl.Vector2(*end[0]), rl.Vector2(*end[1]), edge, ink)
 
 
 # Silhouette of _vector_car seen from behind, as (fraction of width from centre, fraction of height from roof).

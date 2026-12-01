@@ -83,7 +83,9 @@ def test_pulling_away_needs_the_gap_opening():
 
 
 def test_braking_overrides_pulling_away_without_waiting_out_the_hold():
-  states = run([(1., 1.)] * 20 + [(-2., -.5)] * 10)
+  # 20 braking samples: the TAU low-pass on the differenced lead speed takes ~0.4 s to cross BRAKE_ON plus the .3 s ENTER;
+  # waiting out the pulling-away LEAVE hold instead would take ~24 samples, so this still proves the override
+  states = run([(1., 1.)] * 20 + [(-2., -.5)] * 20)
   assert states[19] == PULLING_AWAY and states[-1] == BRAKING
 
 
@@ -301,12 +303,12 @@ def test_lane_line_looks_differ_by_state(rl):
     theme._lane_line(600., -1, 200., lambda z: 500. - 20. * z, 4., style)
     return len(rl.named('rl_begin')), [a[3] for a in _lines(rl)]
   lkas, acc, override, off = (draw(s) for s in ('lkas', 'acc', 'override', 'off'))
-  assert lkas[0] == 16 and acc[0] == 0                     # solid strips are filled (8 green halo + 8 line), hollow ones are not
-  assert override[0] == 4                                  # dashed: every other segment
+  assert lkas[0] == 4 and acc[0] == 0 and override[0] == 4  # dashed (every other segment); active dashes filled, standby hollow
   assert theme.LANE_OVERRIDE in override[1] and theme.LANE_OVERRIDE not in lkas[1]
   assert theme.LANE_EDGE in lkas[1] and theme.LANE_EDGE in acc[1] and theme.LANE_EDGE not in off[1]  # crisp dark edge
   assert theme.LANE_ACC in acc[1] and theme.BAR_FILL not in acc[1]   # hollow outline is neutral grey
-  assert theme.LANE_LKAS in lkas[1] and theme.LANE_LKAS not in acc[1]  # solid line is green
+  assert theme.LANE_LKAS in lkas[1] and theme.LANE_LKAS not in acc[1]  # filled dashes are white
+  assert min(theme.LANE_LKAS.r, theme.LANE_LKAS.g, theme.LANE_LKAS.b) > 230  # cluster white, not the old green
 
 
 def _triangles(rl):

@@ -432,8 +432,11 @@ class ProjectionOnroad:
     appearance = getattr(state, 'appearance', None)
     # The speed/distance pill is on by default here (the comma keeps its own choice): with the marker on, an
     # info mode of Off still shows the pill. The pill carries both numbers, so the mode only gates it.
-    lead_display = ((appearance.show_lead_indicator, max(int(appearance.lead_info_mode), 1), appearance.lead_info_metric)
-                    if appearance is not None else (False, 0, None))
+    lead_display = (False, 0, None)
+    if appearance is not None:
+      mode = int(appearance.lead_info_mode)
+      lead_display = (appearance.show_lead_indicator, max(mode, 1) if appearance.show_lead_indicator else mode,
+                      appearance.lead_info_metric)
     self.camera.render_camera_model_layer(rect, camera_view=state.appearance.camera_view,
                                           reverse_driver=state.reverse_driver_camera,
                                           road_style=self._theme.road_style(state.customization['roadColors']['large']), lead_display=lead_display,
