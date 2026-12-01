@@ -12,11 +12,13 @@ from openpilot.starpilot.system.starport.projection_theme import (BRAKING, PULLI
 
 
 def run(samples, dt=.05):
+  """Feed (a_lead, v_rel) pairs; the XCP lead speed integrates a_lead, so the differenced speed agrees with it."""
   clock = [0.]
   trend = LeadTrend(clock=lambda: clock[0])
-  states = []
+  states, v_lead = [], 20.
   for a_lead, v_rel in samples:
-    states.append(trend.update(LeadView(30., v_rel, a_lead, 20.)))
+    states.append(trend.update(LeadView(30., v_rel, a_lead, 20., v_lead)))
+    v_lead += a_lead * dt
     clock[0] += dt
   return states
 
@@ -25,17 +27,54 @@ def test_steady_lead_stays_yellow():
   assert set(run([(.3, 0.), (-.6, -.2), (.5, .3)] * 40)) == {STEADY}
 
 
-def test_braking_needs_four_tenths_and_holds_through_a_blip():
-  states = run([(-1.4, -1.)] * 6 + [(-1.4, -1.)] * 10 + [(-.7, -1.)] * 4 + [(.1, 0.)] * 30)
+def test_braking_needs_three_tenths_and_holds_through_a_blip():
+  states = run([(-1.4, -1.)] * 6 + [(-1.4, -1.)] * 10 + [(-.5, -1.)] * 4 + [(.1, 0.)] * 30)
   assert states[5] == STEADY            # 0.25 s of braking is not enough
-  assert states[9] == BRAKING           # 0.45 s is
-  assert states[17] == BRAKING          # -0.7 is still inside the -0.5 release band
+  assert states[7] == BRAKING           # 0.35 s is
+  assert states[17] == BRAKING          # -0.5 is still inside the -0.35 release band
   assert states[20 + 10] == BRAKING     # 0.5 s after it eased off: held
   assert states[-1] == STEADY           # 0.8 s after it eased off: cleared
 
 
 def test_alternating_noise_never_turns_red():
-  assert BRAKING not in run([(-1.6, 0.), (.2, 0.)] * 60)
+  assert BRAKING not in run([(-1.2, 0.), (.8, 0.)] * 60)  # aLeadK swings, the lead's speed barely moves
+
+
+def test_gentle_slowdown_now_turns_red():
+  assert run([(-.8, -.5)] * 12)[-1] == BRAKING  # -0.8 m/s^2: under the old -1.0 bar, over the new -0.7
+
+
+def _speed_run(speeds, a_lead=0., xcp=True, dt=.05):
+  clock = [0.]
+  trend = LeadTrend(clock=lambda: clock[0])
+  states = []
+  for v in speeds:
+    lead = LeadView(30., v - 20., a_lead, 20., v) if xcp else LeadView(30., v - 20., a_lead, 20.)
+    states.append(trend.update(lead))
+    clock[0] += dt
+  return states
+
+
+@pytest.mark.parametrize('xcp', [True, False])
+def test_differenced_lead_speed_beats_a_lagging_alead(xcp):
+  # aLeadK still reads 0 while the lead's speed falls at 1.5 m/s^2 (XCP speed, or vEgo + vRel without it)
+  states = _speed_run([20. - 1.5 * .05 * i for i in range(20)], xcp=xcp)
+  assert states[-1] == BRAKING
+
+
+def test_differenced_speed_overrides_a_noisy_alead_once_it_has_history():
+  states = _speed_run([20.] * 30, a_lead=-1.5)  # aLeadK says braking, the speed is flat
+  assert states[-1] == STEADY
+
+
+def test_a_speed_gap_reseeds_instead_of_spiking():
+  clock = [0.]
+  trend = LeadTrend(clock=lambda: clock[0])
+  for v in [20.] * 10:
+    trend.update(LeadView(30., 0., 0., 20., v)); clock[0] += .05
+  clock[0] += 2.  # dropout
+  for _ in range(4):
+    assert trend.update(LeadView(30., -5., 0., 20., 15.)) == STEADY; clock[0] += .05
 
 
 def test_pulling_away_needs_the_gap_opening():
@@ -356,7 +395,8 @@ def test_brake_lamps_light_and_pulse_when_braking_hard(rl, monkeypatch):
   assert rl.named('draw_texture_pro')[1][5].a == 0  # hard braking: the lit frame pulses
 
 
-@pytest.mark.parametrize('v_ego, v_rel, lit', [(0., 0., True), (8., -7.8, True), (20., -1., False)])
+@pytest.mark.parametrize('v_ego, v_rel, lit', [(0., 0., True), (8., -7.8, True), (20., -1., False),
+                                                 (.2, .8, True), (0., 1.5, False)])
 def test_brake_lamps_stay_lit_while_the_lead_is_stopped(rl, monkeypatch, v_ego, v_rel, lit):
   loaded = []
   monkeypatch.setattr(theme, '_load_sprite', lambda path, width: loaded.append(path.name) or texture(width))

@@ -4,6 +4,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+import math
 import time
 
 from openpilot.starpilot.system.starport.identity import EXPIRY_WARNING_DAYS
@@ -349,6 +350,29 @@ class ProjectionOnroad:
     except Exception:
       pass
 
+  XCP_MAX_AGE, XCP_MATCH_M = .25, 4.  # s since the last xcpRadar; m between the XCP lead slot and radarState's dRel
+
+  def _xcp_lead_speed(self, d_rel: float) -> float:
+    """The lead's own speed from xcpd's raw radar RAM read, when xcpd is running, fresh, and its lead is the same car
+    radarState follows (op_lead, measured, within XCP_MATCH_M). NaN otherwise, so LeadTrend falls back to vEgo + vRel."""
+    try:
+      if getattr(self, '_xcp_sm', None) is None:
+        import cereal.messaging as messaging
+        self._xcp_sm = messaging.SubMaster(['xcpRadar'])
+      sm = self._xcp_sm
+      sm.update(0)
+      if sm.recv_frame['xcpRadar'] == 0 or time.monotonic() - sm.recv_time['xcpRadar'] > self.XCP_MAX_AGE:
+        return math.nan
+      x = sm['xcpRadar']
+      if x.leadSource != 'op_lead' or not 0 <= x.leadSlot:
+        return math.nan
+      slot = next((t for t in x.targets if t.slot == x.leadSlot), None)
+      if slot is None or not slot.measured or abs(slot.dRelM - d_rel) > self.XCP_MATCH_M:
+        return math.nan
+      return float(x.vEgo + slot.vRelMps)
+    except Exception:
+      return math.nan
+
   def _theme_overlay(self, content, state):
     self._draw_lead_pill(content, state)
     appearance = getattr(state, 'appearance', None)
@@ -358,7 +382,8 @@ class ProjectionOnroad:
       one = sm['radarState'].leadOne
       lead_present = bool(one.present)
       if lead_present:
-        lead = self._theme.LeadView(float(one.dRel), float(one.vRel), float(one.aLeadK), float(sm['carState'].vEgo))
+        lead = self._theme.LeadView(float(one.dRel), float(one.vRel), float(one.aLeadK), float(sm['carState'].vEgo),
+                                    self._xcp_lead_speed(float(one.dRel)))
     trend = self._lead_trend.update(lead)
     ui = self.native.ui_state
     long_label, max_text = self._long_chips(ui, state)

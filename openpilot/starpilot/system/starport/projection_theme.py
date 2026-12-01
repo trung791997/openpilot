@@ -291,33 +291,54 @@ class LeadView:
   v_rel: float     # m/s, + when the lead pulls away
   a_lead: float    # m/s^2, the radar's filtered lead acceleration
   v_ego: float = 0.  # m/s
+  v_lead_xcp: float = math.nan  # m/s, the lead's own speed from the XCP radar RAM (vEgo + slot vRel), NaN = none
 
 
 class LeadTrend:
   """Braking / pulling away / steady, held long enough that a noisy radar acceleration does not flicker the badge.
 
-  Red needs the lead braking at -1 m/s^2 or harder for 0.4 s and clears above -0.5 m/s^2; teal needs it speeding up
-  and the gap opening for 0.6 s. Either clears only after 0.8 s back in the dead band."""
-  BRAKE_ON, BRAKE_OFF = -1.0, -.5
+  The acceleration is the lead's own speed differenced and smoothed (time constant TAU). That speed comes from the
+  XCP radar RAM when xcpd matched the lead (20 Hz raw radar speed), else from vEgo + vRel. Until TAU of history
+  exists, the radar's aLeadK stands in. Red needs -0.7 m/s^2 or harder for 0.3 s and clears above -0.35 m/s^2
+  (lowered from -1.0 / -0.5 / 0.4 s, Peter 2026-12-01); teal needs speeding up and the gap opening for 0.6 s.
+  Either clears only after 0.8 s back in the dead band."""
+  BRAKE_ON, BRAKE_OFF = -.7, -.35
   AWAY_ON, AWAY_OFF, AWAY_GAP = .6, .25, .5
-  ENTER = {BRAKING: .4, PULLING_AWAY: .6}
+  ENTER = {BRAKING: .3, PULLING_AWAY: .6}
   LEAVE = .8
+  TAU = .4  # s, low-pass on the differenced lead speed
+  MAX_DT = .5  # s, a longer gap between frames restarts the estimate
 
   def __init__(self, clock=time.monotonic):
     self.clock = clock
     self.state = STEADY
     self._candidate, self._since = STEADY, None
+    self._v, self._t, self._a, self._hist = None, None, None, 0.
 
   def reset(self):
     self.state, self._candidate, self._since = STEADY, STEADY, None
+    self._v, self._t, self._a, self._hist = None, None, None, 0.
+
+  def _accel(self, lead: LeadView, now: float) -> float:
+    v = lead.v_lead_xcp if math.isfinite(lead.v_lead_xcp) else lead.v_ego + lead.v_rel
+    if not math.isfinite(v) or self._t is None or not 0. < now - self._t <= self.MAX_DT:
+      self._v, self._t, self._a, self._hist = v, now, None, 0.
+      return lead.a_lead
+    dt = now - self._t
+    raw = (v - self._v) / dt
+    k = dt / (self.TAU + dt)
+    self._a = raw if self._a is None else self._a + k * (raw - self._a)
+    self._v, self._t, self._hist = v, now, self._hist + dt
+    return self._a if self._hist >= self.TAU else lead.a_lead
 
   def update(self, lead: LeadView | None) -> str:
     if lead is None or not all(math.isfinite(v) for v in (lead.a_lead, lead.v_rel)):
       self.reset()
       return self.state
     now = self.clock()
-    braking = lead.a_lead <= (self.BRAKE_OFF if self.state == BRAKING else self.BRAKE_ON)
-    away = (lead.a_lead >= (self.AWAY_OFF if self.state == PULLING_AWAY else self.AWAY_ON) and
+    a = self._accel(lead, now)
+    braking = a <= (self.BRAKE_OFF if self.state == BRAKING else self.BRAKE_ON)
+    away = (a >= (self.AWAY_OFF if self.state == PULLING_AWAY else self.AWAY_ON) and
             lead.v_rel >= (0. if self.state == PULLING_AWAY else self.AWAY_GAP))
     wanted = BRAKING if braking else PULLING_AWAY if away else STEADY
     if wanted == self.state:
@@ -698,12 +719,14 @@ def _lane_line(cx, side, lane, y, stroke, style, steps=8):
 _CAR_HALF = [(.27, 0.), (.40, .33), (.55, .32), (.55, .41), (.44, .43), (.50, .53), (.49, .76), (.465, .76),
              (.465, 1.), (.255, 1.), (.255, .76)]
 LEAD_STOPPED_SPEED = .5  # m/s; the lead's own speed (vEgo + vRel) under this counts as stopped
+EGO_STOPPED_SPEED = .3  # m/s; ego under this with the lead not moving away counts as both stopped
 
 
 def lead_stopped(lead) -> bool:
   if lead is None or not all(math.isfinite(v) for v in (lead.v_ego, lead.v_rel)):
     return False
-  return lead.v_ego + lead.v_rel < LEAD_STOPPED_SPEED
+  # stopped behind it counts too: at our standstill vRel is the lead's speed, but a jittery vRel must not unlight it
+  return lead.v_ego + lead.v_rel < LEAD_STOPPED_SPEED or (lead.v_ego < EGO_STOPPED_SPEED and abs(lead.v_rel) < 1.)
 
 
 CAR_OUTLINE = _CAR_HALF + [(-fx, fy) for fx, fy in reversed(_CAR_HALF)]
