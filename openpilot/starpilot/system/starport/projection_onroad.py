@@ -211,8 +211,6 @@ class ProjectionOnroad:
         from openpilot.starpilot.ui.lead_display_filter import LeadDisplayFilter
         model_renderer.lead_info_filter = LeadDisplayFilter()  # smooth the distance / speed numbers
         model_renderer.lead_bar = True  # upstream straight white bar; lead_chevron_color stays None
-        self._lane_style = 'off'
-        self._style_lane_lines(model_renderer)
       self._resources.callback(self._close_camera)
       self.onroad = self.create_view(native.onroad, self.fonts, camera_layer=self._camera_layer, viewport=viewport)
       self._resources.callback(self._close_onroad)
@@ -396,30 +394,10 @@ class ProjectionOnroad:
       steering_pressed = bool(ui.sm['carState'].steeringPressed)
     except (AttributeError, KeyError, TypeError):
       steering_pressed = False
-    lane = self._lane_style = lane_style(lateral, bool(state.cruise_active), lateral and steering_pressed)
+    lane = lane_style(lateral, bool(state.cruise_active), lateral and steering_pressed)
     self._theme.overlay(self.fonts, content, state, driving_mode_label(state), lead_present, self._vasm_warning(),
                         lead=lead, trend=trend, personality=getattr(self.native.ui_state, 'personality', None),
                         lane_state=lane, long_label=long_label, max_text=max_text)
-
-  def _style_lane_lines(self, model_renderer):
-    """Camera-view lane lines take the lane_style state; 'off' runs the shared renderer untouched."""
-    import openpilot.selfdrive.ui.onroad.model_renderer as module
-    from openpilot.starpilot.ui.road_colors import draw_state_lane
-    original = model_renderer._draw_lane_lines
-
-    def draw():
-      style = self._lane_style
-      if style == 'off':
-        return original()
-      lanes = {id(line.projected_points): style for line in model_renderer._lane_lines}
-      plain = module.draw_polygon
-      module.draw_polygon = lambda rect, points, color=None, **kw: (
-        draw_state_lane(rect, points, color, lanes[id(points)]) if id(points) in lanes and not kw else plain(rect, points, color, **kw))
-      try:
-        original()
-      finally:
-        module.draw_polygon = plain
-    model_renderer._draw_lane_lines = draw
 
   def _long_chips(self, ui, state):
     """('Alpha Long' | 'Stock Long + ICBM' | 'Stock Long' | None, ICBM MAX text or None) for the overlay."""
