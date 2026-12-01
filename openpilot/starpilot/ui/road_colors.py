@@ -8,11 +8,6 @@ from openpilot.starpilot.ui.onroad_customization import ROAD_COLORS
 from openpilot.system.ui.lib.shader_polygon import Gradient, draw_polygon
 
 
-LKAS_LANE = rl.Color(40, 200, 90, 255)  # lateral on: solid green with a glow
-ACC_LANE = rl.Color(150, 156, 168, 255)  # ACC only: neutral grey outline
-LKAS_GLOW = rl.Color(40, 200, 90, 90)  # halo; rl.Color is not subscriptable on device raylib
-
-
 def path_mode(style: dict) -> str:
   # "default" predates per-layout path styles; RainbowPath retirement rewrote rainbow users.
   mode = style.get("pathMode", "default")
@@ -34,16 +29,13 @@ def draw_state_lane(rect, points, color: rl.Color, style: str) -> None:
     return
   alpha = max(color.a, 230)
   if style == "lkas":
-    ring = [rl.Vector2(float(x), float(y)) for x, y in points]
-    for a, b in zip(ring, ring[1:] + ring[:1], strict=True):  # soft green halo, then the solid green line
-      rl.draw_line_ex(a, b, 10.0, LKAS_GLOW)
-    draw_polygon(rect, points, LKAS_LANE)
+    draw_polygon(rect, points, rl.Color(color.r, color.g, color.b, alpha))
   elif style == "override":
     draw_polygon(rect, points, rl.Color(0x89, 0x92, 0x8D, alpha))  # openpilot's override grey
   else:
     ring = [rl.Vector2(float(x), float(y)) for x, y in points]
     for a, b in zip(ring, ring[1:] + ring[:1], strict=True):
-      rl.draw_line_ex(a, b, 3.0, ACC_LANE)
+      rl.draw_line_ex(a, b, 3.0, rl.Color(color.r, color.g, color.b, alpha))
 
 
 def _rgba(color: str) -> tuple[int, ...]:
