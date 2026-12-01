@@ -356,6 +356,20 @@ def test_brake_lamps_light_and_pulse_when_braking_hard(rl, monkeypatch):
   assert rl.named('draw_texture_pro')[1][5].a == 0  # hard braking: the lit frame pulses
 
 
+@pytest.mark.parametrize('v_ego, v_rel, lit', [(0., 0., True), (8., -7.8, True), (20., -1., False)])
+def test_brake_lamps_stay_lit_while_the_lead_is_stopped(rl, monkeypatch, v_ego, v_rel, lit):
+  loaded = []
+  monkeypatch.setattr(theme, '_load_sprite', lambda path, width: loaded.append(path.name) or texture(width))
+  theme.lead_badge(Fonts(), CONTENT, True, LeadView(12., v_rel, 0., v_ego), theme.STEADY, now=0., personality='standard')
+  assert (theme.LEAD_SPRITE_BRAKE in loaded) is lit
+  if lit:
+    assert rl.named('draw_texture_pro')[1][5].a == 255  # steady, no pulse
+
+
+def test_stopped_needs_a_real_lead():
+  assert not theme.lead_stopped(None)
+  assert not theme.lead_stopped(LeadView(12., float('nan'), 0., 0.))
+
 def test_vector_car_when_the_sprite_will_not_load(rl, monkeypatch):
   drawn = []
   monkeypatch.setattr(theme, '_vector_car', lambda *a: drawn.append(a))

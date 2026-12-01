@@ -697,6 +697,15 @@ def _lane_line(cx, side, lane, y, stroke, style, steps=8):
 # Silhouette of _vector_car seen from behind, as (fraction of width from centre, fraction of height from roof).
 _CAR_HALF = [(.27, 0.), (.40, .33), (.55, .32), (.55, .41), (.44, .43), (.50, .53), (.49, .76), (.465, .76),
              (.465, 1.), (.255, 1.), (.255, .76)]
+LEAD_STOPPED_SPEED = .5  # m/s; the lead's own speed (vEgo + vRel) under this counts as stopped
+
+
+def lead_stopped(lead) -> bool:
+  if lead is None or not all(math.isfinite(v) for v in (lead.v_ego, lead.v_rel)):
+    return False
+  return lead.v_ego + lead.v_rel < LEAD_STOPPED_SPEED
+
+
 CAR_OUTLINE = _CAR_HALF + [(-fx, fy) for fx, fy in reversed(_CAR_HALF)]
 
 
@@ -711,6 +720,8 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
   now = time.monotonic() if now is None else now
   hard = braking and lead is not None and lead.a_lead <= -2.5
   pulse = .5 + .5 * math.sin(now / .45 * 2 * math.pi) if hard else 1.
+  # brake lamps also stay lit while the lead is stopped, like a real car held on its brakes (Peter, 2026-12-01)
+  lamps = braking or lead_stopped(lead) if present else False
 
   g = badge_geometry(content, personality, avoid, anchor)
   cx, y, lane = g['cx'], g['y'], g['lane']
@@ -741,13 +752,13 @@ def lead_badge(fonts, content, present, lead=None, trend=None, now=None, persona
   sprite_w = round(car_w / SPRITE_CAR_WIDTH)
   sprite = lead_sprite(fonts, LEAD_SPRITE, sprite_w)
   if sprite is None:
-    _vector_car(cx, ground - car_w * .74, car_w, car_w * .74, braking, pulse)
+    _vector_car(cx, ground - car_w * .74, car_w, car_w * .74, lamps, pulse)
     return
   x0, y0 = round(cx - sprite.width / 2), round(ground - sprite.height * SPRITE_GROUND)
   source = rl.Rectangle(0, 0, sprite.width, sprite.height)
   dest = rl.Rectangle(x0, y0, sprite.width, sprite.height)
   rl.draw_texture_pro(sprite, source, dest, rl.Vector2(0, 0), 0., SPRITE_TINT)
-  if braking:
+  if lamps:
     lit = lead_sprite(fonts, LEAD_SPRITE_BRAKE, sprite_w)
     if lit is not None:
       rl.draw_texture_pro(lit, source, dest, rl.Vector2(0, 0), 0., _fade(SPRITE_TINT, 255 * pulse))
