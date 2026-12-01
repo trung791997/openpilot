@@ -430,7 +430,9 @@ class ProjectionOnroad:
   def _camera_layer(self, rect, state):
     # The car screen's own lead choices; without them the marker stays off rather than following the comma.
     appearance = getattr(state, 'appearance', None)
-    lead_display = ((appearance.show_lead_indicator, int(appearance.lead_info_mode), appearance.lead_info_metric)
+    # The speed/distance pill is on by default here (the comma keeps its own choice): with the marker on, an
+    # info mode of Off still shows the pill. The pill carries both numbers, so the mode only gates it.
+    lead_display = ((appearance.show_lead_indicator, max(int(appearance.lead_info_mode), 1), appearance.lead_info_metric)
                     if appearance is not None else (False, 0, None))
     self.camera.render_camera_model_layer(rect, camera_view=state.appearance.camera_view,
                                           reverse_driver=state.reverse_driver_camera,
