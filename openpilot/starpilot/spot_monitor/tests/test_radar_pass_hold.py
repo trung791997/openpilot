@@ -478,7 +478,6 @@ def test_xcp_side_sightings_reads_xcp_radar_capnp_from_sm(tmp_path, monkeypatch)
   unused_path = tmp_path / "unused_assist.json"
   assist = RadarPassHold(xcp_path=unused_path)
   assist.refresh(FakeParams(True))
-  monkeypatch.setattr(assist.xcp, "_snapshot", lambda _ns: (_ for _ in ()).throw(AssertionError("should not read disk JSON")))
 
   def _make_capnp(mono_ns: int, *entries):
     def _slot(slot, d=10.0, y=3.0, v=-4.0, *, ghost=False, flags=0xE0C0, age=15,
@@ -514,7 +513,7 @@ def test_xcp_side_sightings_reads_xcp_radar_capnp_from_sm(tmp_path, monkeypatch)
     return sm
 
   t0_ns = int(T0 * 1e9)
-  # Unseen (recv_frame == 0) fails closed without touching unused_path.
+  # Unseen (recv_frame == 0) falls back to the JSON file, which is absent: fails closed.
   assert assist.step(_sm_with(0, _make_capnp(t0_ns, ((1,), {}))), T0, NO_CAMERA) == NO_CAMERA
 
   # Record left + right closing sightings at T0 (while ghost / latUpdatedNs==0 / bad-flags / age<5 are filtered out),

@@ -248,9 +248,7 @@ def _points_from_xcp_radar(
     d_ui = d_rel + v_rel * (age_kin / 1e9)
     y_ui = y_rel + vy_rel * (age_lat / 1e9)
     if d_ui > 0.0 and (v_ego < 3.0 or abs(v_ego + v_rel) >= 1.5 or abs(y_ui) < 2.2):
-      rtid = int(s.radarTrackId)
-      tid = rtid if rtid > 0 else int(s.slot)
-      raw_pts.append((round(d_ui, 2), round(y_ui, 2), round(age_kin / 1e9, 3), round(age_lat / 1e9, 3), tid))
+      raw_pts.append((round(d_ui, 2), round(y_ui, 2), round(age_kin / 1e9, 3), round(age_lat / 1e9, 3), int(s.radarTrackId)))
   return snap_ns, raw_pts
 
 
@@ -329,47 +327,47 @@ class RadarPointsRenderer:
 
   def _read_xcp_snapshot(self, now_ns: int, sm=None) -> tuple[tuple[Any, ...] | None, list[tuple[float, float, float, float, int]]]:
     recv_frame_map = getattr(sm, "recv_frame", None) if sm is not None else None
-    if isinstance(recv_frame_map, dict) and XCP_SERVICE in recv_frame_map:
-      recv_frame = int(recv_frame_map[XCP_SERVICE])
-      if recv_frame <= 0:
-        return None, []
+    recv_frame = int(recv_frame_map.get(XCP_SERVICE, 0)) if isinstance(recv_frame_map, dict) else 0
+    if recv_frame > 0:
       sig: tuple[Any, ...] = ("sm", recv_frame)
-      if sig != self._xcp_file_sig:
-        try:
+      try:
+        if sig != self._xcp_file_sig:
           raw_mono, raw_pts = _points_from_xcp_radar(sm[XCP_SERVICE])
           self._xcp_file_sig = sig
           self._xcp_raw_mono_ns = raw_mono
           self._xcp_raw_points = raw_pts
-        except Exception:
-          return None, []
-    else:
-      if self._xcp_path is None:
-        return None, []
+        if (now_ns - self._xcp_raw_mono_ns) <= XCP_STALE_NS and self._xcp_raw_mono_ns <= now_ns + 500_000_000:
+          return (sig, self._xcp_raw_points) if self._xcp_raw_points else (None, [])
+      except Exception:
+        pass
+    # no fresh xcpRadar (old xcpd, or it stopped): the JSON file exactly as before
+    if self._xcp_path is None:
+      return None, []
+    try:
+      st = self._xcp_path.stat()
+    except OSError:
+      self._xcp_file_sig = None
+      self._xcp_raw_mono_ns = 0
+      self._xcp_raw_points = []
+      return None, []
+    sig = (int(getattr(st, "st_ino", 0)), int(st.st_mtime_ns))
+    if sig != self._xcp_file_sig:
       try:
-        st = self._xcp_path.stat()
-      except OSError:
-        self._xcp_file_sig = None
-        self._xcp_raw_mono_ns = 0
-        self._xcp_raw_points = []
+        data = json.loads(self._xcp_path.read_bytes())
+        raw_mono = int(data["mono_ns"])
+        raw_pts = []
+        for k, p in enumerate(data.get("points", ())):
+          if len(p) < 2:
+            continue
+          # [d, y] (old files) or [d, y, age_kin_s, age_lat_s, id]; without an id the index stands in
+          full = len(p) >= 5
+          raw_pts.append((float(p[0]), float(p[1]), float(p[2]) if full else 0.0, float(p[3]) if full else 0.0,
+                          int(p[4]) if full else -1 - k))
+        self._xcp_file_sig = sig
+        self._xcp_raw_mono_ns = raw_mono
+        self._xcp_raw_points = raw_pts
+      except Exception:
         return None, []
-      sig = (int(getattr(st, "st_ino", 0)), int(st.st_mtime_ns))
-      if sig != self._xcp_file_sig:
-        try:
-          data = json.loads(self._xcp_path.read_bytes())
-          raw_mono = int(data["mono_ns"])
-          raw_pts = []
-          for k, p in enumerate(data.get("points", ())):
-            if len(p) < 2:
-              continue
-            # [d, y] (old files) or [d, y, age_kin_s, age_lat_s, id]; without an id the index stands in
-            full = len(p) >= 5
-            raw_pts.append((float(p[0]), float(p[1]), float(p[2]) if full else 0.0, float(p[3]) if full else 0.0,
-                            int(p[4]) if full else -1 - k))
-          self._xcp_file_sig = sig
-          self._xcp_raw_mono_ns = raw_mono
-          self._xcp_raw_points = raw_pts
-        except Exception:
-          return None, []
     if not self._xcp_raw_points or (now_ns - self._xcp_raw_mono_ns) > XCP_STALE_NS or self._xcp_raw_mono_ns > now_ns + 500_000_000:
       return None, []
     return sig, self._xcp_raw_points

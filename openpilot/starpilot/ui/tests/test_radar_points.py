@@ -488,14 +488,14 @@ def test_radar_points_reads_xcp_radar_capnp_from_sm_extrapolates_fuses_and_expir
 
   dots = RadarPointsRenderer(7.0, 9.0, rect_relative=True, xcp_path=unused_path)
   dots.enabled = True
-  # Write invalid JSON at unused_path? Leave missing; _read_xcp_snapshot must not fall back to disk when xcpRadar is in recv_frame.
+  # unused_path is missing: with no xcpRadar received the JSON fallback finds nothing
   assert dots.xcp_screen_points(sm, view, rect, now_ns=mono0 + 100_000_000).shape == (0, 2)
 
   sm.recv_frame["xcpRadar"] = 1
   sig, raw_pts = dots._read_xcp_snapshot(mono0 + 100_000_000, sm=sm)
   assert sig == ("sm", 1)
   assert list(raw_pts[0]) == expected_ui[0]  # extrapolated position, age, and rtid match logger._ui_points
-  assert raw_pts == [(19.0, 0.0, 0.2, 0.1, 31), (50.0, -50.0, 0.0, 0.0, 4)]  # rtid=0 falls back to slot id 4
+  assert raw_pts == [(19.0, 0.0, 0.2, 0.1, 31), (50.0, -50.0, 0.0, 0.0, 0)]  # radar_track_id 0 kept as is, as the JSON logger did
 
   np.testing.assert_allclose(
     dots.xcp_screen_points(sm, view, rect, now_ns=mono0 + 100_000_000),
@@ -514,3 +514,35 @@ def test_radar_points_reads_xcp_radar_capnp_from_sm_extrapolates_fuses_and_expir
   calls.clear()
   dots.draw(sm, view, rect, now_ns=mono0 + 1_200_000_000 + FUSE_GRACE_NS)
   assert [c[2] for c in calls if c[2] in (FILL_COLOR, XCP_FILL_COLOR, FUSED_FILL_COLOR)] == [FILL_COLOR]
+
+
+def test_xcp_snapshot_uses_fresh_xcp_radar_else_falls_back_to_the_json_file(tmp_path):
+  from openpilot.starpilot.car.honda.xcp_radar_logger import XcpRadarLogger
+  mono0 = 10_000_000_000
+  slot = {
+    "slot": 3, "radar_track_id": 0, "dRel_m": 20.0, "vRel_mps": 0.0, "yRel_m": 0.0, "vyRel_mps": 0.0, "ax_mps2": 0.0,
+    "flags": 0xE0C0, "subflags": 0, "age": 12, "qual": 25, "cls_conf": 80, "stage": "measured", "fw_stage": "measured",
+    "measured": True, "conf_band": "high", "ghost": False, "in_path": True, "trust_accel": True, "kin_age_ms": 10.0,
+    "op_track_id": None, "op_dRel": None, "op_match_dist_m": None, "kin_updated_ns": mono0, "kin_changed_ns": mono0,
+    "kin_value_changes": 1, "lat_updated_ns": mono0, "age_updated_ns": mono0, "flags_updated_ns": mono0,
+    "updated_ns": mono0, "last_rtt_ms": 10.0,
+  }
+  msg = XcpRadarLogger._build_xcp_radar_msg({
+    "mono_ns": mono0, "v_ego": 15.0, "targets": [slot], "op_tracks": [], "consecutive_f4_timeouts": 0,
+    "f4_timeouts": 0, "wayb_timeouts": 0, "handshake_timeouts": 0, "drain_discards": 0,
+  })
+  path = tmp_path / "xcp.json"
+  path.write_text(json.dumps({"mono_ns": mono0, "points": [[33.0, 1.0, 0.1, 0.4, 7]]}))
+  dots = RadarPointsRenderer(7.0, 9.0, xcp_path=path)
+  class SM(dict):
+    recv_frame = {"xcpRadar": 0}
+  sm = SM(xcpRadar=msg.xcpRadar)
+  # never received (old xcpd): JSON as before
+  assert dots._read_xcp_snapshot(mono0 + 100_000_000, sm=sm)[1] == [(33.0, 1.0, 0.1, 0.4, 7)]
+  # received and fresh: xcpRadar wins
+  sm.recv_frame = {"xcpRadar": 1}
+  assert dots._read_xcp_snapshot(mono0 + 100_000_000, sm=sm)[1] == [(20.0, 0.0, 0.0, 0.0, 0)]
+  # received but stale (publisher died): back to the JSON file
+  assert dots._read_xcp_snapshot(mono0 + 900_000_000, sm=sm)[1] == [(20.0, 0.0, 0.0, 0.0, 0)]
+  path.write_text(json.dumps({"mono_ns": mono0 + 1_500_000_000, "points": [[33.0, 1.0, 0.1, 0.4, 7]]}))
+  assert dots._read_xcp_snapshot(mono0 + 1_600_000_000, sm=sm)[1] == [(33.0, 1.0, 0.1, 0.4, 7)]

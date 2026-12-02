@@ -808,3 +808,33 @@ def test_policy_reads_xcp_radar_capnp_from_sm_with_boot_clock_and_gates(tmp_path
   pol.update_tracks(_make_sm_xcp(boot0 + 250_000_000, 3, msg), rr, rad)
   assert not rad.tracks[22].xcp_active and rad.tracks[22].vRel == -3.5
   assert not unused_shm.exists()
+
+
+def test_policy_capnp_with_logmonotime_zero_ignores_local_boot_offset(monkeypatch):
+  """Pre-stamp producer (old rlogs): logMonoTime 0, so monoNs is used as is, whatever this machine's boot-mono offset is."""
+  from openpilot.starpilot.car.honda import radar as radar_mod
+  mono0 = 20_000_000_000
+  slot = {
+    "slot": 12, "radar_track_id": 412, "dRel_m": 31.39, "vRel_mps": -6.25, "yRel_m": 0.2, "vyRel_mps": 0.0, "ax_mps2": -2.5,
+    "flags": 0xE0C0, "subflags": 0x0400, "age": 35, "qual": 25, "cls_conf": 85, "stage": "measured", "fw_stage": "measured",
+    "measured": True, "conf_band": "high", "ghost": False, "in_path": True, "trust_accel": True, "kin_age_ms": 15.0,
+    "op_track_id": None, "op_dRel": None, "op_match_dist_m": None, "kin_updated_ns": mono0, "kin_changed_ns": mono0,
+    "kin_value_changes": 5, "lat_updated_ns": mono0, "age_updated_ns": mono0, "flags_updated_ns": mono0,
+    "updated_ns": mono0, "last_rtt_ms": 10.0,
+  }
+  msg = XcpRadarLogger._build_xcp_radar_msg({
+    "mono_ns": mono0, "v_ego": 20.0, "targets": [slot], "op_tracks": [], "consecutive_f4_timeouts": 0,
+    "f4_timeouts": 0, "wayb_timeouts": 0, "handshake_timeouts": 0, "drain_discards": 0,
+  })
+  assert msg.logMonoTime == mono0  # live producer stamps mono + offset(0)
+  for offset in (0, 3_600_000_000_000):
+    monkeypatch.setattr(radar_mod, "_boot_minus_mono_ns", lambda o=offset: o)
+    pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+    rad = _dummy_radar()
+    rr = SimpleNamespace(points=[_make_point(22, 28.0, 0.2, -3.5, measured=True)])
+    sm = _make_sm(mono0 + 20_000_000, frame=1)
+    sm["xcpRadar"] = msg.xcpRadar
+    sm.recv_frame["xcpRadar"] = 1
+    sm.logMonoTime["xcpRadar"] = 0
+    pol.update_tracks(sm, rr, rad)
+    assert rad.tracks[22].xcp_active and rad.tracks[22].vRel == -6.25, offset

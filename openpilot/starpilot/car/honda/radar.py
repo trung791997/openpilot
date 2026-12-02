@@ -762,7 +762,8 @@ class BoschALeadPolicy:
             ev_ts = int((getattr(sm, "logMonoTime", None) or {}).get("xcpRadar", 0) or 0)
             mono_ts = int(getattr(x, "monoNs", 0) or 0)
             if used_boot_clock:
-              snap_ts = ev_ts if ev_ts > 0 else (mono_ts + _boot_minus_mono_ns() if mono_ts > 0 else 0)
+              # logMonoTime 0 = pre-stamp producer (old rlogs): use monoNs as is, no local boot offset (comma never suspends, offset ~0)
+              snap_ts = ev_ts if ev_ts > 0 else mono_ts
             else:
               snap_ts = mono_ts if mono_ts > 0 else ev_ts
             self._xcp_sm_snapshot = _snapshot_from_xcp_radar_msg(x, snap_ts)

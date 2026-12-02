@@ -113,20 +113,17 @@ class XcpSideSightings:
       v_ego_f = math.nan
     if not math.isfinite(v_ego_f):
       return out
+    targets = None
+    qualify_fn = _qualifies
     recv_frame = getattr(sm, "recv_frame", None) if sm is not None else None
-    if isinstance(recv_frame, dict) and "xcpRadar" in recv_frame:
-      try:
-        if int(recv_frame["xcpRadar"]) <= 0:
-          return out
+    try:
+      if isinstance(recv_frame, dict) and int(recv_frame.get("xcpRadar", 0)) > 0:
         x = sm["xcpRadar"]
-        age_ns = now_ns - int(x.monoNs)
-        if not (-SNAPSHOT_MAX_FUTURE_SKEW_NS <= age_ns <= SNAPSHOT_MAX_AGE_NS):
-          return out
-        targets = list(x.targets)
-      except Exception:
-        return out
-      qualify_fn = _qualifies_slot
-    else:
+        if -SNAPSHOT_MAX_FUTURE_SKEW_NS <= now_ns - int(x.monoNs) <= SNAPSHOT_MAX_AGE_NS:
+          targets, qualify_fn = list(x.targets), _qualifies_slot
+    except Exception:
+      pass
+    if targets is None:  # no fresh xcpRadar (old xcpd, or it stopped): the JSON file as before
       snap = self._snapshot(now_ns)
       if snap is None:
         return out
@@ -134,7 +131,6 @@ class XcpSideSightings:
         targets = list(snap.get("targets") or ())
       except TypeError:
         return out
-      qualify_fn = _qualifies
     best: dict[str, tuple[tuple[bool, float], AdjacentLead]] = {}
     for t in targets:
       q = qualify_fn(t)
