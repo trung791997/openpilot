@@ -71,7 +71,8 @@ def draw_lead_pill(font_semi_bold, font_bold, readout, x: float, y: float, scale
   is_radar = kind != "vision"
   a = min(max(alpha, 0.0), 1.0)
   prefix = "" if is_radar else "~"
-  text = f"{prefix}{dist_text}   {prefix}{speed_text}"
+  first, second = (speed_text, dist_text) if balanced else (dist_text, speed_text)  # car screen: speed first
+  text = f"{prefix}{first}   {prefix}{second}"
   label = kind.upper()
   size, label_size, label_spacing = round(50 * scale), round(28 * scale), 3.5 * scale
   text_size = measure_text_cached(font_semi_bold, text, size)
