@@ -392,3 +392,40 @@ def test_card_gating_and_params_key_and_process_config(monkeypatch):
     params.put_bool("AlphaHondaXcpDaemon", False, block=True)
     card_daemon_off = Car(CI=CarInterface(cp_off), RI=RadarInterface(cp_off))
     assert getattr(card_daemon_off, "xcp_radar_logger", None) is None
+
+
+def test_xcpd_defaults_disable_shm_json_writes(monkeypatch, tmp_path):
+  import openpilot.starpilot.car.honda.xcpd as xcpd_mod
+
+  ram = bytearray(NUM_SLOTS * STRIDE)
+  _write_slot(ram, 2, {"x": 30.0, "vx": -1.5, "ax": -0.3, "y": 0.2, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0400, "age": 20, "qual": 25, "cls": 80})
+
+  clock = [1_000_000_000]
+  stop = threading.Event()
+  msg_mod = _ScriptedMessaging(ram, stop, clock, max_cycles=90)
+  msg_mod.car_state_queue.append(SimpleNamespace(carState=SimpleNamespace(vEgo=20.0)))
+  msg_mod.radar_tracks_queue.append(SimpleNamespace(radarTracks=SimpleNamespace(points=[
+    SimpleNamespace(trackId=77, dRel=26.6, yRel=0.2, vRel=-1.5),
+  ])))
+  params = _FakeParams({"AlphaHondaXcpDaemon": True, "CarParams": _bosch_a_cp_bytes()})
+
+  seen: list[tuple[Path | None, Path | None]] = []
+
+  class _Rec(XcpRadarLogger):
+    def __init__(self, *args, **kw):
+      super().__init__(*args, **kw)
+      seen.append((self._shm_path, self._assist_shm_path))
+
+  monkeypatch.setattr(xcpd_mod, "XcpRadarLogger", _Rec)
+
+  run_xcpd(
+    params=params,
+    messaging_mod=msg_mod,
+    stop_event=stop,
+    clock_ns=lambda: clock[0],
+    sender_lock_path=tmp_path / "xcp.lock",
+  )
+
+  assert seen == [(None, None)]
+  assert msg_mod.pm is not None
+  assert any(topic == "xcpRadar" for topic, _ in msg_mod.pm.sent)

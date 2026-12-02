@@ -12,9 +12,7 @@ import openpilot.cereal.messaging as default_messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.car.honda.xcp_radar_logger import (
-  _DEFAULT_ASSIST_SHM_PATH,
   _DEFAULT_SENDER_LOCK_PATH,
-  XCP_UI_SHM_PATH,
   XcpRadarLogger,
 )
 
@@ -38,8 +36,8 @@ def run_xcpd(
   stop_event: threading.Event | None = None,
   clock_ns: Callable[[], int] = time.monotonic_ns,
   sender_lock_path: Path | None | object = _DEFAULT_SENDER_LOCK_PATH,
-  shm_path: Path | None = XCP_UI_SHM_PATH,
-  assist_shm_path: Path | None | object = _DEFAULT_ASSIST_SHM_PATH,
+  shm_path: Path | None = None,
+  assist_shm_path: Path | None | object = None,
   exit_if_disabled: bool = False,
   poll_sleep_s: float = 0.05,
 ) -> None:
