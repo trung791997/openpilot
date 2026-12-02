@@ -330,9 +330,9 @@ class ProjectionOnroad:
     if anchor is not None:  # B: right of the lead badge, level with its middle
       top, bottom = self._theme.badge_extent(content)
       ink_right = self._theme._anchored_ink(content, anchor)[2]
-      draw_lead_pill(semi, bold, readout, ink_right + 24 * scale, anchor[1] + (bottom - top) / 2, scale * .85, 'left', 'middle')
+      draw_lead_pill(semi, bold, readout, ink_right + 24 * scale, anchor[1] + (bottom - top) / 2, scale * .85, 'left', 'middle', balanced=True)
     else:  # A: centred under the current-speed readout (the number and its unit end about 250 px below the content top)
-      draw_lead_pill(semi, bold, readout, center, content.y + 262 * scale, scale)
+      draw_lead_pill(semi, bold, readout, center, content.y + 262 * scale, scale, balanced=True)
 
   def _log_lead_pill(self, model_renderer, readout):
     """Once per 2 s, why the lead pill is or is not showing. Never raises."""

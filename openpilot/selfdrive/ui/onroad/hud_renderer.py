@@ -61,11 +61,12 @@ COLORS = Colors()
 
 
 def draw_lead_pill(font_semi_bold, font_bold, readout, x: float, y: float, scale: float = 1.0,
-                   align: str = "center", y_mode: str = "top") -> rl.Rectangle:
+                   align: str = "center", y_mode: str = "top", balanced: bool = False) -> rl.Rectangle:
   """Lead '<distance>   <speed>' in a dark pill, led by a FUSION (purple, radar and vision agree), RADAR (blue) or VISION (red)
   chip; blue and red are the road-dot colours. Vision values carry a '~' and dimmed text. readout = (dist, speed, kind, alpha).
   x is the pill's centre ('center') or left edge ('left'); y its top edge ('top') or vertical middle ('middle').
-  Shared by the HUD and the Android Auto car screen. Returns the pill's rectangle."""
+  Shared by the HUD and the Android Auto car screen. Returns the pill's rectangle.
+  balanced (car screen): the chip gets the same margin on every side and the text is centred between chip and right edge."""
   dist_text, speed_text, kind, alpha = readout
   is_radar = kind != "vision"
   a = min(max(alpha, 0.0), 1.0)
@@ -78,6 +79,9 @@ def draw_lead_pill(font_semi_bold, font_bold, readout, x: float, y: float, scale
   chip_pad, chip_h, inset, gap, pad_r = 18.0 * scale, 54.0 * scale, 18.0 * scale, 22.0 * scale, 40.0 * scale
   chip_w = label_sz.x + 2 * chip_pad
   h = max(text_size.y, chip_h) + 22 * scale
+  if balanced:
+    inset = (h - chip_h) / 2
+    gap = pad_r = 28.0 * scale
   w = inset + chip_w + gap + text_size.x + pad_r
   left = x - w / 2 if align == "center" else x
   top = y - h / 2 if y_mode == "middle" else y
