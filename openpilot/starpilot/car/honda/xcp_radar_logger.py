@@ -33,6 +33,7 @@ MAX_ACTIVE_TARGETS = 40
 LEAD_PRIORITY_COUNT = 2
 
 EPOCH_NS = 50_000_000          # 20 Hz output logging cadence
+XCP_LEGACY_20HZ_LOG = True     # duplicate cloudlog.event("xcp_array_b_20hz") JSON; False once callers read xcpRadar capnp
 XCP_READS_LOG = True           # per-read "xcp_reads" event (logging only; no effect on scheduling or control)
 READS_FLUSH_NS = 250_000_000   # xcp_reads flush grid
 READS_BUF_MAX = 128            # max buffered read records between flushes
@@ -1558,11 +1559,14 @@ class XcpRadarLogger:
     return _done(("F4", slot, offset, size, now_ns), pkt)
 
   def _send_cto(self, pkt: bytes) -> None:
-    if self._pm is None:
+    self._send_ctos([pkt])
+
+  def _send_ctos(self, pkts: list[bytes]) -> None:
+    if self._pm is None or not pkts:
       return
     from openpilot.selfdrive.pandad import can_list_to_can_capnp
 
-    frame = can_list_to_can_capnp([(XCP_CTO, pkt, XCP_BUS)], msgtype=self._send_topic, valid=True)
+    frame = can_list_to_can_capnp([(XCP_CTO, pkt, XCP_BUS) for pkt in pkts], msgtype=self._send_topic, valid=True)
     if self._send_lock is not None:
       with self._send_lock:
         self._pm.send(self._send_topic, frame)
@@ -1601,8 +1605,8 @@ class XcpRadarLogger:
       for dat in dtos:
         self._process_dto_locked(dat, now_ns)
       pkts = self._build_ctos_locked(now_ns)
-    for pkt in pkts:
-      self._send_cto(pkt)
+    if pkts:
+      self._send_ctos(pkts)
     if v_ego is not None:
       with self._lock:
         self.last_v_ego = float(v_ego)
@@ -1857,7 +1861,8 @@ class XcpRadarLogger:
     if wayb_probe is not None:
       event_kwargs["wayb_probe"] = wayb_probe
     self._publish_xcp_radar(event_kwargs)
-    cloudlog.event("xcp_array_b_20hz", **event_kwargs)
+    if XCP_LEGACY_20HZ_LOG:
+      cloudlog.event("xcp_array_b_20hz", **event_kwargs)
     self._write_ui_snapshot(now_ns, v_ego, targets)
 
   @staticmethod

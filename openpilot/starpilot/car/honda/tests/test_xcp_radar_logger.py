@@ -2513,3 +2513,52 @@ def test_xcp_radar_not_published_without_pm_or_topic(monkeypatch):
   logger._maybe_log_20hz(t0)
   assert logger.xcp_radar_pub_failures == 0
   logger.close()
+
+
+def test_send_ctos_batches_pipelined_frames(monkeypatch):
+  from openpilot.selfdrive.pandad import can_capnp_to_list
+  pm = _RecordingPM()
+  cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
+  logger = XcpRadarLogger(cp, pm=pm, send_topic="xcpSendcan", use_io_thread=False, pipeline_depth=2, probe_wayb=False)
+  logger.state = "READY"
+  logger._tx_armed = True
+  t0 = 1_000_000_000
+  logger._tx_armed_ns = t0 - 1_000_000_000
+  logger.slot_cache[5].update({
+    "X_raw": 2560, "Vx_raw": -256, "Ax_raw": 0, "Y_raw": 128, "Vy_raw": 0,
+    "flags": 0xE0C0, "age": 20, "flags_updated_ns": t0, "age_updated_ns": t0,
+    "lat_updated_ns": t0 - 300_000_000, "kin_updated_ns": t0 - 300_000_000, "kin_changed_ns": t0 - 300_000_000,
+  })
+  logger.active_slots[5] = logger.slot_cache[5]
+  logger._op_lead_slot = 5
+  logger._op_matched_slots = [5]
+
+  assert logger.step_io([], t0) is True
+  sendcan_msgs = [raw for topic, raw in pm.sent if topic == "xcpSendcan"]
+  assert len(sendcan_msgs) == 1
+  _, frames = can_capnp_to_list([sendcan_msgs[0]], msgtype="xcpSendcan")[0]
+  assert len(frames) == 2
+  assert all(addr == xcp_mod.XCP_CTO and bus == XCP_BUS and len(dat) == 8 for addr, dat, bus in frames)
+  logger.close()
+
+
+def test_legacy_20hz_log_switch_suppresses_cloudlog_while_keeping_xcp_radar(monkeypatch, tmp_path):
+  monkeypatch.setattr(xcp_mod, "XCP_LEGACY_20HZ_LOG", False)
+  pm = _RecordingPM()
+  shm_path = tmp_path / "ui.json"
+  cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
+  logger = XcpRadarLogger(cp, pm=pm, send_topic="xcpSendcan", radar_topic="xcpRadar", use_io_thread=False, shm_path=shm_path, probe_wayb=False)
+  logger.state = "READY"
+  rows = _capture_all(monkeypatch)
+  t0 = 1_000_000_000
+  logger._next_log_ns = 0
+  logger.slot_cache[3].update({
+    "X_raw": 2560, "Vx_raw": 0, "Ax_raw": 0, "Y_raw": 0, "Vy_raw": 0,
+    "flags": 0xE0C0, "age": 10, "flags_updated_ns": t0, "age_updated_ns": t0, "lat_updated_ns": t0, "kin_updated_ns": t0,
+  })
+  logger.active_slots[3] = logger.slot_cache[3]
+  logger._maybe_log_20hz(t0 + xcp_mod.EPOCH_NS)
+  assert not [r for r in rows if r[0] == "xcp_array_b_20hz"]
+  assert len([1 for topic, _ in pm.sent if topic == "xcpRadar"]) == 1
+  assert shm_path.exists()
+  logger.close()
