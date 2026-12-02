@@ -325,14 +325,17 @@ class ProjectionOnroad:
     from openpilot.selfdrive.ui.onroad.hud_renderer import draw_lead_pill
     semi, bold = self.fonts.font(self.native.font_role.SEMI_BOLD), self.fonts.font(self.native.font_role.BOLD)
     scale = content.width / 1800
-    center = content.x + (content.width - 1800) / 4 + content.width / 2  # the speed readout sits right_shift / 2 right (ui/onroad.py _large)
     anchor = self._theme.badge_anchor(state, content) if LEAD_PILL_PLACEMENT == 'badge' else None
     if anchor is not None:  # B: right of the lead badge, level with its middle
       top, bottom = self._theme.badge_extent(content)
       ink_right = self._theme._anchored_ink(content, anchor)[2]
       draw_lead_pill(semi, bold, readout, ink_right + 24 * scale, anchor[1] + (bottom - top) / 2, scale * .85, 'left', 'middle', balanced=True)
-    else:  # A: centred under the current-speed readout (the number and its unit end about 250 px below the content top)
-      draw_lead_pill(semi, bold, readout, center, content.y + 262 * scale, scale, balanced=True)
+    else:  # A: centred on the current-speed number, the same gap under its unit as the unit sits under the number
+      speed = self.onroad.current_speed
+      # ui/onroad.py _large draws the readout in content shifted right by right_shift / 2 (right_shift = content.width - 1800)
+      shifted = self.native.rl.Rectangle(content.x + (content.width - 1800) / 2, content.y, content.width, content.height)
+      center, unit_bottom = speed.below(shifted, state)
+      draw_lead_pill(semi, bold, readout, center, unit_bottom + speed.NUMBER_TO_UNIT, scale, balanced=True)
 
   def _log_lead_pill(self, model_renderer, readout):
     """Once per 2 s, why the lead pill is or is not showing. Never raises."""
