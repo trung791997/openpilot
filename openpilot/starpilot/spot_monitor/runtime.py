@@ -410,7 +410,12 @@ def main() -> None:
     signal.signal(number, lambda _signal, _frame: stop.set())
   path = os.getenv("STARPILOT_VASM_MODEL_PATH", str(DEFAULT_MODEL_PATH))
   model_path = Path(path) if path and Path(path).is_absolute() and Path(path).is_file() and not PC else None
-  messages = messaging.SubMaster(["deviceState", "carState", "starpilotRadarState"])
+  messages = messaging.SubMaster(
+    ["deviceState", "carState", "starpilotRadarState", "xcpRadar"],
+    ignore_alive=["xcpRadar"],
+    ignore_avg_freq=["xcpRadar"],
+    ignore_valid=["xcpRadar"],
+  )
   pm = messaging.PubMaster(["spotMonitorState"])
   runtime = VASMRuntime(Params(), messages,
                         lambda: cabin_client_factory(VisionIpcClient, VisionStreamType),

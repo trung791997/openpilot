@@ -131,6 +131,54 @@ XCP_ASSIST_MAX_STEP_DECEL_MPS2 = 7.0
 XCP_ASSIST_MAX_STEP_DV_CAP_MPS = 0.85
 XCP_ASSIST_LATCH_GUARD_ACCEL = -1.95
 XCP_TRAILER_OFFSET_M = 434.0 / 128.0
+_CLOCK_BOOTTIME = getattr(time, "CLOCK_BOOTTIME", None)
+
+
+def _boot_minus_mono_ns() -> int:
+  if _CLOCK_BOOTTIME is not None:
+    try:
+      return max(0, time.clock_gettime_ns(_CLOCK_BOOTTIME) - time.monotonic_ns())
+    except OSError:
+      pass
+  return 0
+
+
+def _snapshot_from_xcp_radar_msg(x: Any, snap_ts_ns: int) -> dict[str, Any]:
+  """Convert a Cereal XcpRadar struct into the snapshot dict expected by BoschALeadPolicy."""
+  tracks_by_op_id: dict[str, dict[str, Any]] = {}
+  shm_targets: list[dict[str, Any]] = []
+  for s in getattr(x, "targets", ()) or ():
+    if str(s.stage) != "measured" or bool(s.ghost) or int(s.latUpdatedNs) <= 0:
+      continue
+    op_tid_raw = int(s.opTrackId)
+    op_tid = op_tid_raw if op_tid_raw >= 0 else None
+    entry = {
+      "slot": int(s.slot),
+      "rtid": int(s.radarTrackId),
+      "age": int(s.age),
+      "stage": str(s.stage),
+      "ghost": bool(s.ghost),
+      "flags": int(s.flags),
+      "dRel_m": float(s.dRelM),
+      "yRel_m": float(s.yRelM),
+      "vRel_mps": float(s.vRelMps),
+      "ax_mps2": float(s.axMps2),
+      "kin_age_ms": float(s.kinAgeMs),
+      "kin_updated_ns": int(s.kinUpdatedNs),
+      "kin_changed_ns": int(s.kinChangedNs),
+      "kin_value_changes": int(s.kinValueChanges),
+      "lat_valid": True,
+      "trust_accel": bool(s.trustAccel),
+      "op_track_id": op_tid,
+    }
+    shm_targets.append(entry)
+    if op_tid is not None:
+      tracks_by_op_id[str(op_tid)] = {k: v for k, v in entry.items() if k != "op_track_id"}
+  return {
+    "mono_ns": int(snap_ts_ns),
+    "tracks_by_op_id": tracks_by_op_id,
+    "targets": shm_targets,
+  }
 
 
 def _xcp_target_qualifies(
@@ -678,6 +726,8 @@ class BoschALeadPolicy:
     self._xcp_path = Path(xcp_path) if xcp_path is not None else None
     self._xcp_file_sig: tuple[int, int] | None = None
     self._xcp_snapshot: dict[str, Any] | None = None
+    self._xcp_sm_frame: int = -1
+    self._xcp_sm_snapshot: dict[str, Any] | None = None
     self._replay_xcp_snapshot: dict[str, Any] | None = None
 
   def set_xcp_snapshot(self, snapshot: dict[str, Any] | None, *, mono_ns: int | None = None) -> None:
@@ -695,31 +745,52 @@ class BoschALeadPolicy:
           by_id[str(op_tid)] = t
     self._replay_xcp_snapshot = {"mono_ns": int(snap_mono), "tracks_by_op_id": by_id, "targets": targets}
 
-  def _read_xcp_snapshot(self, now_ns: int, *, used_boot_clock: bool = False) -> dict[str, Any] | None:
+  def _read_xcp_snapshot(self, now_ns: int, *, sm=None, used_boot_clock: bool = False) -> dict[str, Any] | None:
     if not self.xcp_assist:
       return None
-    from_disk = self._replay_xcp_snapshot is None
+    from_disk = False
     snap = self._replay_xcp_snapshot
     if snap is None:
-      if self._xcp_path is None:
-        return None
-      try:
-        st = self._xcp_path.stat()
-      except OSError:
-        self._xcp_file_sig = None
-        self._xcp_snapshot = None
-        return None
-      sig = (int(getattr(st, "st_ino", 0)), int(st.st_mtime_ns))
-      if sig != self._xcp_file_sig:
+      recv_frame_map = getattr(sm, "recv_frame", None) if sm is not None else None
+      if isinstance(recv_frame_map, dict) and "xcpRadar" in recv_frame_map:
+        recv_frame = int(recv_frame_map["xcpRadar"])
+        if recv_frame <= 0:
+          return None
+        if recv_frame != self._xcp_sm_frame:
+          try:
+            x = sm["xcpRadar"]
+            ev_ts = int((getattr(sm, "logMonoTime", None) or {}).get("xcpRadar", 0) or 0)
+            mono_ts = int(getattr(x, "monoNs", 0) or 0)
+            if used_boot_clock:
+              snap_ts = ev_ts if ev_ts > 0 else (mono_ts + _boot_minus_mono_ns() if mono_ts > 0 else 0)
+            else:
+              snap_ts = mono_ts if mono_ts > 0 else ev_ts
+            self._xcp_sm_snapshot = _snapshot_from_xcp_radar_msg(x, snap_ts)
+            self._xcp_sm_frame = recv_frame
+          except Exception:
+            return None
+        snap = self._xcp_sm_snapshot
+      else:
+        from_disk = True
+        if self._xcp_path is None:
+          return None
         try:
-          data = json.loads(self._xcp_path.read_bytes())
-          self._xcp_file_sig = sig
-          self._xcp_snapshot = data if isinstance(data, dict) else None
-        except Exception:
+          st = self._xcp_path.stat()
+        except OSError:
           self._xcp_file_sig = None
           self._xcp_snapshot = None
           return None
-      snap = self._xcp_snapshot
+        sig = (int(getattr(st, "st_ino", 0)), int(st.st_mtime_ns))
+        if sig != self._xcp_file_sig:
+          try:
+            data = json.loads(self._xcp_path.read_bytes())
+            self._xcp_file_sig = sig
+            self._xcp_snapshot = data if isinstance(data, dict) else None
+          except Exception:
+            self._xcp_file_sig = None
+            self._xcp_snapshot = None
+            return None
+        snap = self._xcp_snapshot
     if snap is None:
       return None
     try:
@@ -831,7 +902,7 @@ class BoschALeadPolicy:
     used_boot_clock = now_ns > 0
     if now_ns <= 0:
       now_ns = time.monotonic_ns()
-    xcp_snapshot = self._read_xcp_snapshot(now_ns, used_boot_clock=used_boot_clock) if self.xcp_assist else None
+    xcp_snapshot = self._read_xcp_snapshot(now_ns, sm=sm, used_boot_clock=used_boot_clock) if self.xcp_assist else None
     locked_slot_keys = (
       {
         ident: tr.xcp_slot_key

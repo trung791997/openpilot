@@ -44,6 +44,16 @@ XCP_MAX_D_M = 22.0
 MIN_GROUND_SPEED_MPS = 1.5
 
 
+def _check_qualified(
+  kin_age_ms: float, flags: int, age: int, d: float, y: float, v: float, rtid: int
+) -> tuple[float, float, float, int] | None:
+  if not all(math.isfinite(x) for x in (kin_age_ms, d, y, v)):
+    return None
+  if kin_age_ms > MAX_KIN_AGE_MS or (flags & BAD_FLAGS) != 0 or age < MIN_AGE:
+    return None
+  return d, y, v, rtid
+
+
 def _qualifies(t: Any) -> tuple[float, float, float, int] | None:
   """radar.py's assist gates minus its consistency-to-op-track checks. Returns (d, y, v_rel, rtid) or None."""
   try:
@@ -55,16 +65,25 @@ def _qualifies(t: Any) -> tuple[float, float, float, int] | None:
       return None
     if t.get("yRel_m") is None or t.get("kin_age_ms") is None:  # absent kin_age: not qualified
       return None
-    kin_age_ms, flags, age = float(t["kin_age_ms"]), int(t.get("flags", 0)), int(t.get("age", 0))
-    d, y, v = float(t["dRel_m"]), float(t["yRel_m"]), float(t["vRel_mps"])
-    rtid = int(t.get("rtid", -1))
+    return _check_qualified(
+      float(t["kin_age_ms"]), int(t.get("flags", 0)), int(t.get("age", 0)),
+      float(t["dRel_m"]), float(t["yRel_m"]), float(t["vRel_mps"]), int(t.get("rtid", -1)),
+    )
   except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
     return None
-  if not all(math.isfinite(x) for x in (kin_age_ms, d, y, v)):
+
+
+def _qualifies_slot(s: Any) -> tuple[float, float, float, int] | None:
+  """Same gates as `_qualifies` for a Cereal XcpRadar.Slot struct (duck-typed, no capnp import)."""
+  try:
+    if str(s.stage) != "measured" or bool(s.ghost) or int(s.latUpdatedNs) <= 0:
+      return None
+    return _check_qualified(
+      float(s.kinAgeMs), int(s.flags), int(s.age),
+      float(s.dRelM), float(s.yRelM), float(s.vRelMps), int(s.radarTrackId),
+    )
+  except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
     return None
-  if kin_age_ms > MAX_KIN_AGE_MS or (flags & BAD_FLAGS) != 0 or age < MIN_AGE:
-    return None
-  return d, y, v, rtid
 
 
 class XcpSideSightings:
@@ -85,9 +104,8 @@ class XcpSideSightings:
       return None
     return data
 
-  def read(self, now_ns: int, v_ego: float | None = None) -> dict[str, AdjacentLead | None]:
-    """One file read. Car-frame sides: left = positive y. Per side the nearest closing target in the window, else the
-    nearest non-closing one (present, so a pull-away is seen as such), else None."""
+  def read(self, now_ns: int, v_ego: float | None = None, *, sm: Any = None) -> dict[str, AdjacentLead | None]:
+    """Read xcpRadar from SubMaster if subscribed, else /dev/shm JSON. Car-frame sides: left = positive y."""
     out: dict[str, AdjacentLead | None] = {"left": None, "right": None}
     try:
       v_ego_f = float(v_ego) if v_ego is not None else math.nan
@@ -95,16 +113,31 @@ class XcpSideSightings:
       v_ego_f = math.nan
     if not math.isfinite(v_ego_f):
       return out
-    snap = self._snapshot(now_ns)
-    if snap is None:
-      return out
-    try:
-      targets = list(snap.get("targets") or ())
-    except TypeError:
-      return out
+    recv_frame = getattr(sm, "recv_frame", None) if sm is not None else None
+    if isinstance(recv_frame, dict) and "xcpRadar" in recv_frame:
+      try:
+        if int(recv_frame["xcpRadar"]) <= 0:
+          return out
+        x = sm["xcpRadar"]
+        age_ns = now_ns - int(x.monoNs)
+        if not (-SNAPSHOT_MAX_FUTURE_SKEW_NS <= age_ns <= SNAPSHOT_MAX_AGE_NS):
+          return out
+        targets = list(x.targets)
+      except Exception:
+        return out
+      qualify_fn = _qualifies_slot
+    else:
+      snap = self._snapshot(now_ns)
+      if snap is None:
+        return out
+      try:
+        targets = list(snap.get("targets") or ())
+      except TypeError:
+        return out
+      qualify_fn = _qualifies
     best: dict[str, tuple[tuple[bool, float], AdjacentLead]] = {}
     for t in targets:
-      q = _qualifies(t)
+      q = qualify_fn(t)
       if q is None:
         continue
       d, y, v, rtid = q

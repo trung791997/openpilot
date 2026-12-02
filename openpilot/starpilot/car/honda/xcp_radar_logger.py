@@ -665,7 +665,7 @@ class XcpRadarLogger:
       and size == 6
       and kin_changed
       and slot in self.active_slots
-      and self._assist_shm_path is not None
+      and (self._assist_shm_path is not None or (self._pm is not None and self._radar_topic is not None))
       and self._assist_fast_publish_enabled
     ):
       if (self._op_lead_slot is not None and slot == self._op_lead_slot) or slot in self._select_priority_slots_locked()[:1]:
@@ -1612,9 +1612,9 @@ class XcpRadarLogger:
         self.last_v_ego = float(v_ego)
     if radar_data is not None:
       self.observe_radar_tracks(radar_data, now_ns)
+    self._maybe_log_20hz(now_ns)
     if can_strs:
       self._maybe_publish_assist_shm(now_ns)
-    self._maybe_log_20hz(now_ns)
     self._maybe_flush_reads(now_ns)
     return bool(pkts)
 
@@ -1802,32 +1802,25 @@ class XcpRadarLogger:
     self._op_lead_slot = op_lead_slot
     return v_ego, op_tracks, targets, op_lead_slot
 
-  def _maybe_log_20hz(self, now_ns: int) -> None:
-    with self._lock:
-      if self.state != "READY":
-        return
-      if now_ns < self._next_log_ns:
-        return
-      if now_ns - self._next_log_ns > EPOCH_NS:
-        self._next_log_ns = now_ns + EPOCH_NS
-      else:
-        self._next_log_ns += EPOCH_NS
-      self.last_log_ns = now_ns
-      v_ego, op_tracks, targets, op_lead_slot = self._collect_targets_locked(now_ns)
-      wayb_probe = (
-        dict(self._wayb_state)
-        if self._wayb_probe_enabled and self._wayb_state["updated_ns"] > 0
-        else None
-      )
-      consecutive_f4_timeouts = int(self.consecutive_f4_timeouts)
-      f4_timeouts = int(self.f4_timeout_count)
-      wayb_timeouts = int(self.wayb_timeout_count)
-      handshake_timeouts = int(self.handshake_timeout_count)
-      drain_discards = int(self.drain_discard_count)
-      if self._assist_shm_path is not None:
-        self._last_assist_shm_ns = now_ns
-        self._assist_shm_dirty = False
+  def _snapshot_counts_locked(self) -> tuple[int, int, int, int, int]:
+    return (
+      int(self.consecutive_f4_timeouts),
+      int(self.f4_timeout_count),
+      int(self.wayb_timeout_count),
+      int(self.handshake_timeout_count),
+      int(self.drain_discard_count),
+    )
 
+  @staticmethod
+  def _assemble_20hz_event_kwargs(
+    now_ns: int,
+    v_ego: float,
+    op_tracks: list[dict],
+    targets: list[dict],
+    op_lead_slot: int | None,
+    counts: tuple[int, int, int, int, int],
+    wayb_probe: dict | None = None,
+  ) -> dict:
     targets.sort(key=lambda t: (abs(t["dRel_m"]), t["slot"]))
     matched_lead = next((t for t in targets if t["slot"] == op_lead_slot), None) if op_lead_slot is not None else None
     if matched_lead is not None:
@@ -1845,6 +1838,7 @@ class XcpRadarLogger:
         lead["lead_source"] = "xcp_fallback"
       else:
         lead = None
+    consecutive_f4_timeouts, f4_timeouts, wayb_timeouts, handshake_timeouts, drain_discards = counts
     event_kwargs = dict(
       mono_ns=now_ns,
       v_ego=round(v_ego, 3),
@@ -1860,16 +1854,42 @@ class XcpRadarLogger:
     )
     if wayb_probe is not None:
       event_kwargs["wayb_probe"] = wayb_probe
+    return event_kwargs
+
+  def _maybe_log_20hz(self, now_ns: int) -> None:
+    with self._lock:
+      if self.state != "READY":
+        return
+      if now_ns < self._next_log_ns:
+        return
+      if now_ns - self._next_log_ns > EPOCH_NS:
+        self._next_log_ns = now_ns + EPOCH_NS
+      else:
+        self._next_log_ns += EPOCH_NS
+      self.last_log_ns = now_ns
+      v_ego, op_tracks, targets, op_lead_slot = self._collect_targets_locked(now_ns)
+      wayb_probe = (
+        dict(self._wayb_state)
+        if self._wayb_probe_enabled and self._wayb_state["updated_ns"] > 0
+        else None
+      )
+      counts = self._snapshot_counts_locked()
+      if self._assist_shm_path is not None or (self._pm is not None and self._radar_topic is not None):
+        self._last_assist_shm_ns = now_ns
+        self._assist_shm_dirty = False
+
+    event_kwargs = self._assemble_20hz_event_kwargs(now_ns, v_ego, op_tracks, targets, op_lead_slot, counts, wayb_probe)
     self._publish_xcp_radar(event_kwargs)
     if XCP_LEGACY_20HZ_LOG:
       cloudlog.event("xcp_array_b_20hz", **event_kwargs)
     self._write_ui_snapshot(now_ns, v_ego, targets)
 
   @staticmethod
-  def _build_xcp_radar_msg(event_kwargs: dict):
+  def _build_xcp_radar_msg(event_kwargs: dict, *, boot_offset_ns: int = 0):
     """Build an Event(xcpRadar) message from one xcp_array_b_20hz record (same dict handed to cloudlog)."""
     from openpilot.cereal import log
     msg = log.Event.new_message()
+    msg.logMonoTime = int(event_kwargs["mono_ns"]) + int(boot_offset_ns)
     x = msg.init("xcpRadar")
     x.monoNs = int(event_kwargs["mono_ns"])
     x.vEgo = float(event_kwargs["v_ego"])
@@ -1931,12 +1951,13 @@ class XcpRadarLogger:
       out.vRel = float(o["vRel"])
     return msg
 
-  def _publish_xcp_radar(self, event_kwargs: dict) -> None:
-    """Publish one xcpRadar message per 20 Hz snapshot. Never raises into the read loop."""
+  def _publish_xcp_radar(self, event_kwargs: dict, *, boot_offset_ns: int | None = None) -> None:
+    """Publish one xcpRadar message per snapshot. Never raises into the read loop."""
     if self._pm is None or self._radar_topic is None:
       return
     try:
-      msg = self._build_xcp_radar_msg(event_kwargs)
+      offset_ns = _boot_minus_mono_ns() if boot_offset_ns is None else int(boot_offset_ns)
+      msg = self._build_xcp_radar_msg(event_kwargs, boot_offset_ns=offset_ns)
       self._pm.send(self._radar_topic, msg.to_bytes())
     except Exception:
       self.xcp_radar_pub_failures += 1
@@ -1985,8 +2006,9 @@ class XcpRadarLogger:
 
   def _maybe_publish_assist_shm(self, now_ns: int) -> None:
     with self._lock:
+      has_radar_pub = self._pm is not None and self._radar_topic is not None
       if (
-        self._assist_shm_path is None
+        (self._assist_shm_path is None and not has_radar_pub)
         or not self._assist_fast_publish_enabled
         or self.state != "READY"
         or not self._assist_shm_dirty
@@ -1995,12 +2017,17 @@ class XcpRadarLogger:
         return
       self._assist_shm_dirty = False
       self._last_assist_shm_ns = now_ns
-      _, _, targets, _ = self._collect_targets_locked(now_ns)
+      v_ego, op_tracks, targets, op_lead_slot = self._collect_targets_locked(now_ns)
+      counts = self._snapshot_counts_locked() if has_radar_pub else None
       assist_path = self._assist_shm_path
-    try:
-      _write_atomic_json(assist_path, self._build_assist_payload(now_ns, targets))
-    except Exception:
-      pass
+    if counts is not None:
+      event_kwargs = self._assemble_20hz_event_kwargs(now_ns, v_ego, op_tracks, targets, op_lead_slot, counts)
+      self._publish_xcp_radar(event_kwargs)
+    if assist_path is not None:
+      try:
+        _write_atomic_json(assist_path, self._build_assist_payload(now_ns, targets))
+      except Exception:
+        pass
 
   @staticmethod
   def _ui_points(now_ns: int, v_ego: float, targets: list[dict], cap_ns: int = UI_EXTRAP_CAP_NS) -> list[list[float]]:

@@ -111,6 +111,7 @@ class UIState:
         "extrinsicsCalibration",
         "radarState",
         "radarTracks",
+        "xcpRadar",
         "deviceState",
         "pandaStates",
         "carParams",
@@ -144,11 +145,11 @@ class UIState:
           if self.replay_clock is not None else []),
       ],
       ignore_alive=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "starpilotBlendfulState", "aolAxisState",
-                    "starpilotCarState", "radarTracks"],
+                    "starpilotCarState", "radarTracks", "xcpRadar"],
       ignore_valid=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "starpilotBlendfulState", "aolAxisState",
-                    "starpilotCarState", "radarTracks"],
+                    "starpilotCarState", "radarTracks", "xcpRadar"],
       ignore_avg_freq=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "starpilotBlendfulState", "aolAxisState",
-                       "starpilotCarState", "radarTracks"],
+                       "starpilotCarState", "radarTracks", "xcpRadar"],
     )
 
     self.prime_state = ProjectionPrimeState(self.params) if self.replay_clock is not None or isinstance(self.params, ProjectionParams) else PrimeState()

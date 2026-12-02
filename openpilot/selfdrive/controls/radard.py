@@ -454,8 +454,11 @@ def main() -> None:
   # *** setup messaging
   # Honda Bosch-A: card's starpilotCarState carries the radar points' F0 STATUS (radar_point_status); not a validity input
   status_carrier = ['starpilotCarState'] if honda_bosch_a else []
-  sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'] + status_carrier, poll='modelV2',
-                           ignore_alive=status_carrier, ignore_avg_freq=status_carrier, ignore_valid=status_carrier)
+  optional_services = list(status_carrier)
+  if honda_bosch_a_xcp:
+    optional_services.append('xcpRadar')
+  sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'] + optional_services, poll='modelV2',
+                           ignore_alive=optional_services, ignore_avg_freq=optional_services, ignore_valid=optional_services)
   try:
     adjacent_leads = bool(params.get_bool("VASMRadarAssist"))  # the leadLeft/leadRight consumer's toggle; read once
   except Exception:

@@ -470,3 +470,82 @@ def test_xcp_mover_behind_closer_static_target_is_chosen(tmp_path):
   assist, _ = _xcp_assist(tmp_path, _target(d=3.0, v=-20.0, rtid=1), _target(d=12.0, v=-4.0, rtid=2))
   lead = assist.xcp.read(int(T0 * 1e9), 20.0)["left"]
   assert lead is not None and lead.d_rel == 12.0 and lead.track_id == 2
+
+
+def test_xcp_side_sightings_reads_xcp_radar_capnp_from_sm(tmp_path, monkeypatch):
+  from openpilot.starpilot.car.honda.xcp_radar_logger import XcpRadarLogger
+
+  unused_path = tmp_path / "unused_assist.json"
+  assist = RadarPassHold(xcp_path=unused_path)
+  assist.refresh(FakeParams(True))
+  monkeypatch.setattr(assist.xcp, "_snapshot", lambda _ns: (_ for _ in ()).throw(AssertionError("should not read disk JSON")))
+
+  def _make_capnp(mono_ns: int, *entries):
+    def _slot(slot, d=10.0, y=3.0, v=-4.0, *, ghost=False, flags=0xE0C0, age=15,
+              kin_age_ms=20.0, stage="measured", lat_ns=None, rtid=9):
+      return {
+        "slot": slot, "radar_track_id": rtid, "dRel_m": d, "vRel_mps": v, "yRel_m": y,
+        "vyRel_mps": 0.0, "ax_mps2": 0.0, "flags": flags, "subflags": 0x0400, "age": age,
+        "qual": 25, "cls_conf": 85, "stage": stage, "fw_stage": stage,
+        "measured": stage == "measured", "conf_band": "high", "ghost": ghost,
+        "in_path": abs(y) < 1.8, "trust_accel": True, "kin_age_ms": kin_age_ms,
+        "op_track_id": None, "op_dRel": None, "op_match_dist_m": None,
+        "kin_updated_ns": mono_ns, "kin_changed_ns": mono_ns, "kin_value_changes": 3,
+        "lat_updated_ns": mono_ns if lat_ns is None else lat_ns,
+        "age_updated_ns": mono_ns, "flags_updated_ns": mono_ns, "updated_ns": mono_ns,
+        "last_rtt_ms": 10.0,
+      }
+    msg = XcpRadarLogger._build_xcp_radar_msg({
+      "mono_ns": mono_ns, "v_ego": 32.0,
+      "targets": [_slot(*e[0], **e[1]) for e in entries],
+      "op_tracks": [],
+      "consecutive_f4_timeouts": 0, "f4_timeouts": 0, "wayb_timeouts": 0,
+      "handshake_timeouts": 0, "drain_discards": 0,
+    })
+    return msg.xcpRadar
+
+  def _sm_with(frame: int, xcp_radar):
+    sm = FakeSM(v_ego=32.0)
+    sm.seen["xcpRadar"] = frame > 0
+    sm.alive["xcpRadar"] = frame > 0
+    sm.valid["xcpRadar"] = frame > 0
+    sm.recv_frame = {"xcpRadar": frame}
+    sm.data["xcpRadar"] = xcp_radar
+    return sm
+
+  t0_ns = int(T0 * 1e9)
+  # Unseen (recv_frame == 0) fails closed without touching unused_path.
+  assert assist.step(_sm_with(0, _make_capnp(t0_ns, ((1,), {}))), T0, NO_CAMERA) == NO_CAMERA
+
+  # Record left + right closing sightings at T0 (while ghost / latUpdatedNs==0 / bad-flags / age<5 are filtered out),
+  # then clear targets at T0 + 0.1 so both sides enter hold without touching unused_path.
+  xcp_ok = _make_capnp(
+    t0_ns - 10_000_000,
+    ((1,), {"d": 9.0, "y": 3.0, "v": -4.0, "rtid": 101}),
+    ((2,), {"d": 11.0, "y": -3.2, "v": -3.0, "rtid": 102}),
+    ((3,), {"d": 4.0, "y": 2.5, "v": -5.0, "ghost": True}),
+    ((4,), {"d": 4.0, "y": -2.5, "v": -5.0, "lat_ns": 0}),
+    ((5,), {"d": 4.0, "y": 2.5, "v": -5.0, "flags": 0x1000}),
+    ((6,), {"d": 4.0, "y": 2.5, "v": -5.0, "age": 4}),
+  )
+  assert assist.step(_sm_with(1, xcp_ok), T0, NO_CAMERA) == NO_CAMERA
+
+  xcp_empty = _make_capnp(int((T0 + 0.1) * 1e9))
+  assert assist.step(_sm_with(2, xcp_empty), T0 + 0.1, NO_CAMERA) == {"left": True, "right": True}
+
+  # Reset, verify filtered-out targets alone never trigger a hold, and stale/future/disqualified fail closed.
+  assist.reset()
+  xcp_only_bad = _make_capnp(
+    t0_ns - 10_000_000,
+    ((3,), {"d": 4.0, "y": 2.5, "v": -5.0, "ghost": True}),
+    ((4,), {"d": 4.0, "y": -2.5, "v": -5.0, "lat_ns": 0}),
+    ((5,), {"d": 4.0, "y": 2.5, "v": -5.0, "flags": 0x1000}),
+    ((6,), {"d": 4.0, "y": 2.5, "v": -5.0, "age": 4}),
+    ((7,), {"d": 4.0, "y": 2.5, "v": -5.0, "kin_age_ms": 250.0}),
+  )
+  assist.step(_sm_with(3, xcp_only_bad), T0, NO_CAMERA)
+  assert assist.step(_sm_with(4, xcp_empty), T0 + 0.1, NO_CAMERA) == NO_CAMERA
+  assist.step(_sm_with(5, _make_capnp(t0_ns - 250_000_000, ((1,), {}))), T0, NO_CAMERA)
+  assert assist.step(_sm_with(6, xcp_empty), T0 + 0.1, NO_CAMERA) == NO_CAMERA
+  assist.step(_sm_with(7, _make_capnp(t0_ns + 100_000_000, ((1,), {}))), T0, NO_CAMERA)
+  assert assist.step(_sm_with(8, xcp_empty), T0 + 0.1, NO_CAMERA) == NO_CAMERA
