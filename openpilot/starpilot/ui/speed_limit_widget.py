@@ -90,10 +90,11 @@ class SpeedLimitWidget:
     bounds = speed_limit_bounds(self.profile, state)
     if bounds is None or not manual_slc_confirmation(self.profile, state):
       return
+    from openpilot.selfdrive.ui.onroad.hud_renderer import draw_centered_label, draw_source_chip, source_chip_color, source_chip_size
     now = state.observed_ns / 1e9 if state.observed_ns else time.monotonic()
     self.pulse.update(state, now)
     scale = CONFIRMATION_SCALE[self.profile]
-    x, y, right, _ = bounds
+    x, y, right, bottom = bounds
     width = (right - x) / scale
     shown = resolve_unified_speed(state, confirmation=True)
     source = SOURCE_LABELS.get(shown.source, 'SPEED')
@@ -114,48 +115,65 @@ class SpeedLimitWidget:
       self.fonts.draw(label, role, size, x + cx * scale - (left + right) / 2,
                       y + cy * scale - (top + bottom) / 2, color)
 
-    def rounded(left, top, w, h, color, radius=8):
-      rect = rl.Rectangle(x + left * scale, y + top * scale, w * scale, h * scale)
-      rl.draw_rectangle_rounded(rect, 2 * radius / min(w, h), 12, color)
+    bold = self.fonts.font(FontRole.BOLD)
+    font_scale = Profile.COMPACT.font_scale  # bitmap text is drawn at size * font_scale, so chip sizes follow it
+    chip_scale = 0.5 * scale  # the source chip is the lead pill's chip at half size; same colours, font and spacing
+
+    def chip_width(label):
+      return source_chip_size(bold, label, chip_scale, font_scale)[0] / scale
+
+    def draw_chip(label, left, cy):
+      w, h = source_chip_size(bold, label, chip_scale, font_scale)
+      draw_source_chip(bold, label, rl.Rectangle(x + left * scale, y + cy * scale - h / 2, w, h), chip_scale,
+                       source_color_for(shown.source), font_scale)
+
+    def source_color_for(kind):
+      return source_chip_color(kind if kind in ('fusion', 'radar', 'vision') else '')
+
+    def container(opened):
+      # The lead pill's dark translucent shape: no bevel, outline or gradient.
+      rl.draw_rectangle_rounded(rl.Rectangle(x, y, right - x, bottom - y), 0.35, 16, rl.Color(0, 0, 0, 165))
 
     if state.slc_prompt_open:
-      self.shapes.confirmation(bounds, opened=True)
+      container(True)
       target_size = 40
       nw, uw = ink_width(shown.proposal_text, target_size, FontRole.BOLD), ink_width(shown.unit, 20)
-      context = source + (f' {shown.posted_text} {shown.offset_text}' if shown.offset_text else '')
-      context_size = 20 * min(1, (width - 24 - nw - 6 - uw - 16) / max(1, ink_width(context, 20)))
+      context = f'{shown.posted_text} {shown.offset_text}' if shown.offset_text else shown.posted_text
+      chip_w = chip_width(source)
+      context_size = 20 * min(1, (width - 24 - nw - 6 - uw - 12 - chip_w - 8) / max(1, ink_width(context, 20)))
       context_width = ink_width(context, context_size)
-      start = (width - nw - 6 - uw - 16 - context_width) / 2
+      start = (width - nw - 6 - uw - 12 - chip_w - 8 - context_width) / 2
       text(shown.proposal_text, target_size, start + nw / 2, 24, white, FontRole.BOLD)
       nt, nb = self.fonts.vertical_ink(shown.proposal_text, FontRole.BOLD, text_size(target_size))
       ut, ub = self.fonts.vertical_ink(shown.unit, FontRole.MEDIUM, text_size(20))
       text(shown.unit, 20, start + nw + 6 + uw / 2, 24 + (nb - nt - ub + ut) / scale / 2, secondary)
-      text(context, context_size, start + nw + 6 + uw + 16 + context_width / 2, 24, rl.Color(203, 197, 215, 255))
-      for control, (fill, border, ink) in zip(slc_controls(self.profile, state), (
-          ((35, 74, 57), (106, 153, 127), (224, 243, 232)),
-          ((77, 46, 57), (173, 122, 134), (248, 229, 234))), strict=True):
+      draw_chip(source, start + nw + 6 + uw + 12, 24)
+      text(context, context_size, start + nw + 6 + uw + 12 + chip_w + 8 + context_width / 2, 24, rl.Color(203, 197, 215, 255))
+      for control, fill in zip(slc_controls(self.profile, state), ((23, 134, 68), (201, 34, 49)), strict=True):
+        ink = (255, 255, 255)
         if not control.enabled:
-          fill, border, ink = (43, 49, 48), (94, 105, 101), (161, 174, 168)
+          fill, ink = (60, 66, 64), (161, 174, 168)
         left = (control.bounds[0] - x) / scale
         top = (control.bounds[1] - y) / scale
         w, h = (control.bounds[2] - control.bounds[0]) / scale, (control.bounds[3] - control.bounds[1]) / scale
         # Keep the full touch area around the shorter, visually balanced face.
         face_top, face_height = top + CONFIRMATION_PADDING, h - 2 * CONFIRMATION_PADDING
-        rounded(left, face_top, w, face_height, rl.Color(*border, 255), 16)
-        color = tuple(min(255, channel + 14) for channel in fill) if pressed == control.request else fill
-        rounded(left + 1.5, face_top + 1.5, w - 3, face_height - 3, rl.Color(*color, 255), 14.5)
-        text(control.label, 37, left + w / 2, top + h / 2, rl.Color(*ink, 255))
+        color = tuple(min(255, channel + 28) for channel in fill) if pressed == control.request else fill
+        face = rl.Rectangle(x + left * scale, y + face_top * scale, w * scale, face_height * scale)
+        rl.draw_rectangle_rounded(face, 1.0, 12, rl.Color(*color, 255))
+        label_size = 27 * scale
+        draw_centered_label(bold, control.label, face, label_size, 0.125 * label_size * font_scale, rl.Color(*ink, 255), font_scale)
       return
 
-    self.shapes.confirmation(bounds, strength=self.pulse.confirmation_strength(now))
+    container(False)
     source_color = rl.Color(197, 212, 208, 255)
-    label_width = ink_width(source, 22, FontRole.SEMI_BOLD)
+    label_width = chip_width(source)
     target = state.speed_limit.pending_adjusted_limit_mps
     if not positive(target):
       target = displayed_adjusted_limit_mps(state.speed_limit)
     direction = (-1 if target > state.speed_mps else 1) if target is not None and state.speed_mps is not None and target != state.speed_mps else 0
     start = (width - label_width - (19.2 if direction else 0)) / 2
-    text(source, 22, start + label_width / 2, 22, source_color, FontRole.SEMI_BOLD)
+    draw_chip(source, start, 22)
     if direction:
       self.shapes.arrow('confirmation', x + (start + label_width + 12.6) * scale, y + 22.5 * scale,
                         direction, source_color, scale=1.1 * scale)

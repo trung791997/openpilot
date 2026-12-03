@@ -5,7 +5,7 @@ from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.onroad.exp_button import ExpButton
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
-from openpilot.system.ui.lib.application import gui_app, FontWeight
+from openpilot.system.ui.lib.application import gui_app, FontWeight, FONT_SCALE
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
@@ -60,6 +60,84 @@ FONT_SIZES = FontSizes()
 COLORS = Colors()
 
 
+_SOURCE_CHIP_COLORS = {
+  "fusion": rl.Color(150, 70, 230, 255),
+  "radar": rl.Color(40, 110, 255, 255),
+  "vision": rl.Color(255, 40, 40, 255),
+}
+_SOURCE_CHIP_NEUTRAL = rl.Color(110, 116, 124, 255)
+_ink_cache: dict[tuple, tuple[float, float, float, float]] = {}
+
+
+def source_chip_color(kind: str) -> rl.Color:
+  """Chip colour for a source: fusion purple, radar blue, vision red (the road-dot colours), anything else neutral grey."""
+  return _SOURCE_CHIP_COLORS.get(str(kind).lower(), _SOURCE_CHIP_NEUTRAL)
+
+
+def _text_scale(font_scale: float | None) -> float:
+  """Pixel scale applied to a nominal size: the app wraps draw_text_ex with FONT_SCALE; without that wrapper it is 1."""
+  if font_scale is not None:
+    return font_scale
+  return FONT_SCALE if hasattr(rl, "_orig_draw_text_ex") else 1.0
+
+
+def label_ink_box(font: rl.Font, text: str, px: float, spacing: float) -> tuple[float, float, float, float]:
+  """(ink_left, ink_width, cap_top, cap_height) of a run drawn at pixel size px, relative to its draw position.
+  Horizontal: first glyph's left bearing to the last glyph's right ink edge (drops the trailing letter spacing and side bearings).
+  Vertical: the uppercase 'H' ink box, not the font's line box, so capitals centre optically."""
+  key = (id(font), font.texture.id, text, round(px, 3), round(spacing, 4))
+  hit = _ink_cache.get(key)
+  if hit is not None:
+    return hit
+  k = px / font.baseSize
+  x, left, right = 0.0, None, 0.0
+  for ch in text:
+    i = rl.get_glyph_index(font, ord(ch))
+    glyph, rec = font.glyphs[i], font.recs[i]
+    if not ch.isspace() and rec.width > 0:
+      if left is None:
+        left = x + glyph.offsetX * k
+      right = x + (glyph.offsetX + rec.width) * k
+    x += (glyph.advanceX or rec.width) * k + spacing
+  h = rl.get_glyph_index(font, ord("H"))
+  cap_top, cap_h = font.glyphs[h].offsetY * k, font.recs[h].height * k
+  result = (left or 0.0, max(right - (left or 0.0), 0.0), cap_top, cap_h)
+  if len(_ink_cache) > 512:
+    _ink_cache.clear()
+  _ink_cache[key] = result
+  return result
+
+
+def draw_centered_label(font: rl.Font, text: str, rect: rl.Rectangle, size: float, spacing: float, color: rl.Color,
+                        font_scale: float | None = None) -> None:
+  """Draw text so its ink box (width) and capital height are centred in rect, whatever the font's bearings and line box."""
+  k = _text_scale(font_scale)
+  px = size * k
+  left, ink_w, cap_top, cap_h = label_ink_box(font, text, px, spacing)
+  pos = rl.Vector2(rect.x + (rect.width - ink_w) / 2 - left, rect.y + (rect.height - cap_h) / 2 - cap_top)
+  getattr(rl, "_orig_draw_text_ex", rl.draw_text_ex)(font, text, pos, px, spacing, color)
+
+
+def source_chip_size(font_bold: rl.Font, label: str, scale: float = 1.0, font_scale: float | None = None) -> tuple[float, float]:
+  """(width, height) of a source chip: ink width plus equal padding on both sides."""
+  size, spacing, pad = round(28 * scale), 3.5 * scale, 18.0 * scale
+  return label_ink_box(font_bold, label, size * _text_scale(font_scale), spacing)[1] + 2 * pad, 54.0 * scale
+
+
+def draw_source_chip(font_bold: rl.Font, label: str, rect_or_xy, scale: float, color: rl.Color,
+                     font_scale: float | None = None) -> rl.Rectangle:
+  """The pill's coloured source chip with a bold, letter-spaced, ink-centred white label. rect_or_xy is the chip rectangle or
+  (left, vertical_centre), in which case the chip is sized to its label. Returns the chip rectangle."""
+  if isinstance(rect_or_xy, rl.Rectangle):
+    rect = rect_or_xy
+  else:
+    w, h = source_chip_size(font_bold, label, scale, font_scale)
+    rect = rl.Rectangle(rect_or_xy[0], rect_or_xy[1] - h / 2, w, h)
+  rl.draw_rectangle_rounded(rect, 1.0, 12, color)
+  draw_centered_label(font_bold, label, rect, round(28 * scale), 3.5 * scale, COLORS.WHITE, font_scale)
+  return rect
+
+
 def draw_lead_pill(font_semi_bold, font_bold, readout, x: float, y: float, scale: float = 1.0,
                    align: str = "center", y_mode: str = "top", balanced: bool = False) -> rl.Rectangle:
   """Lead '<distance>   <speed>' in a dark pill, led by a FUSION (purple, radar and vision agree), RADAR (blue) or VISION (red)
@@ -71,14 +149,12 @@ def draw_lead_pill(font_semi_bold, font_bold, readout, x: float, y: float, scale
   is_radar = kind != "vision"
   a = min(max(alpha, 0.0), 1.0)
   prefix = "" if is_radar else "~"
-  first, second = (speed_text, dist_text) if balanced else (dist_text, speed_text)  # car screen: speed first
-  text = f"{prefix}{first}   {prefix}{second}"
+  text = f"{prefix}{speed_text}   {prefix}{dist_text}"  # speed first, then distance, in every mode
   label = kind.upper()
-  size, label_size, label_spacing = round(50 * scale), round(28 * scale), 3.5 * scale
+  size = round(50 * scale)
   text_size = measure_text_cached(font_semi_bold, text, size)
-  label_sz = measure_text_cached(font_bold, label, label_size, label_spacing)
-  chip_pad, chip_h, inset, gap, pad_r = 18.0 * scale, 54.0 * scale, 18.0 * scale, 22.0 * scale, 40.0 * scale
-  chip_w = label_sz.x + 2 * chip_pad
+  chip_w, chip_h = source_chip_size(font_bold, label, scale)
+  inset, gap, pad_r = 18.0 * scale, 22.0 * scale, 40.0 * scale
   h = max(text_size.y, chip_h) + 22 * scale
   if balanced:
     inset = (h - chip_h) / 2
@@ -88,12 +164,11 @@ def draw_lead_pill(font_semi_bold, font_bold, readout, x: float, y: float, scale
   top = y - h / 2 if y_mode == "middle" else y
   cy = top + h / 2
   rl.draw_rectangle_rounded(rl.Rectangle(left, top, w, h), 1.0, 12, rl.Color(0, 0, 0, 165))
-  chip_color = {"fusion": rl.Color(150, 70, 230, 255), "radar": rl.Color(40, 110, 255, 255)}.get(kind, rl.Color(255, 40, 40, 255))
-  chip = rl.Rectangle(left + inset, cy - chip_h / 2, chip_w, chip_h)
-  rl.draw_rectangle_rounded(chip, 1.0, 12, chip_color)
-  rl.draw_text_ex(font_bold, label, rl.Vector2(chip.x + chip_pad, cy - label_sz.y / 2), label_size, label_spacing, COLORS.WHITE)
+  chip = draw_source_chip(font_bold, label, rl.Rectangle(left + inset, cy - chip_h / 2, chip_w, chip_h), scale, source_chip_color(kind))
   text_a = 1.0 if is_radar else 0.87
-  rl.draw_text_ex(font_semi_bold, text, rl.Vector2(chip.x + chip_w + gap, cy - text_size.y / 2), size, 0,
+  # Centre the capital/digit height on the chip's midline rather than the font's line box.
+  _, _, cap_top, cap_h = label_ink_box(font_semi_bold, "H", size * _text_scale(None), 0)
+  rl.draw_text_ex(font_semi_bold, text, rl.Vector2(chip.x + chip_w + gap, cy - cap_h / 2 - cap_top), size, 0,
                   rl.Color(255, 255, 255, round(255 * a * text_a)))
   return rl.Rectangle(left, top, w, h)
 
