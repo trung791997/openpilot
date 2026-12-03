@@ -375,7 +375,7 @@ class ProjectionOnroad:
       return math.nan
 
   def _theme_overlay(self, content, state):
-    self._draw_lead_pill(content, state)
+    # Lead pill removed from the car screen (Peter 2026-12-03: too crowded); the HUD still draws it.
     appearance = getattr(state, 'appearance', None)
     lead_present, lead = False, None
     if appearance is not None and appearance.show_lead_indicator:
