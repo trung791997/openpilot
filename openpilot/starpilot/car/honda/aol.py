@@ -1,5 +1,5 @@
 from opendbc.car.structs import car
-from opendbc.car.honda.stock_aol import qualified as qualified_stock, BOSCH_WORDS, NIDEC_WORDS, NIDEC_ANGLE_BIT, BOSCH_ANGLE_MASK, temporary_restriction, \
+from opendbc.car.honda.stock_aol import qualified as qualified_stock, BOSCH_WORDS, NIDEC_WORDS, BOSCH_ANGLE_MASK, temporary_restriction, \
   ALT_RADAR_STOCK, CLASSIC_BOSCH
 from openpilot.starpilot.car.honda.stock_intent import HondaStockCardIntent
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
@@ -63,9 +63,11 @@ def policy_for(CP) -> AolVehiclePolicy:
 def native_profile_supported(model: int, param: int) -> bool:
   # a Bosch angle car adds the angle bit and its profile (bits 15:13) to the word, as Nidec adds the angle bit; panda
   # (honda.h) masks both, and opendbc's stock_aol qualifies the masked word, so the native receipt must too (11-24: every
-  # Bosch angle car was refused here, pandad never published aolSafetyWire, and Set raised commIssue)
+  # Bosch angle car was refused here, pandad never published aolSafetyWire, and Set raised commIssue). A Nidec angle-profile
+  # car carries its profile in bits 15:13 too (12-01: the Fit, 4 | 4096 | 7 << 13 = 61444): masking only the angle bit
+  # refused pandad's receipt, AOL went critical and selfdrived raised controlsMismatch (Biscuit-Labs#149).
   return ((model == int(car.CarParams.SafetyModel.hondaBosch) and (param & ~BOSCH_ANGLE_MASK) in BOSCH_WORDS | {34, 35, 163}) or
-          (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~NIDEC_ANGLE_BIT) in NIDEC_WORDS))
+          (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~BOSCH_ANGLE_MASK) in NIDEC_WORDS))
 
 
 def native_accepts_cp(CP, model: int, param: int) -> bool:
@@ -78,6 +80,20 @@ def native_accepts_cp(CP, model: int, param: int) -> bool:
 
 def native_latch_rejected(CP, native):
   return qualified_stock(CP, marked_only=True) and native.requestedLateral and not native.lateralAllowed
+
+
+def below_engage_lateral_allowed(cp, cs, intent, *, previously_active):
+  """Keep armed Fit steering independent of the PCM cruise minimum.
+
+  A stock-EPS Fit (torque mode) needs lateral to have been active once this drive, as upstream does. An angle-mode Fit
+  (the modified 0x15 EPS, which steers down to standstill) may also start below the cruise minimum: neither the panda's
+  Honda safety nor that EPS has a speed floor, so the cruise minimum is the only thing that would hold it off."""
+  angle_mode = bool(cp.flags & HondaFlags.MEPS_ANGLE_MODE)
+  return bool(cp.carFingerprint == CAR.HONDA_FIT and cp.pcmCruise and
+              qualified_stock(cp, marked_only=True) and (previously_active or angle_mode) and
+              cs.canValid and not cs.canTimeout and cs.cruiseState.available and
+              intent is not None and intent.settingsQualified and intent.allowedLatch and
+              intent.lateralArmed and not intent.pauseLateral)
 
 
 def ordinary_axis_request_allowed(CP, CS):

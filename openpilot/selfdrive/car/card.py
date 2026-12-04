@@ -69,7 +69,8 @@ from openpilot.starpilot.car.nissan.aol import (
 )
 from openpilot.starpilot.car.hyundai.aol import aol_safety_config as hyundai_aol_safety_config, pending_stock_angle_arm
 from openpilot.starpilot.car.hyundai.aol import retained_shared_long_cancel_intent as hkg_cancel_intent_retained
-from openpilot.starpilot.car.ford.aol import brake_pause_active as ford_brake_pause_active
+from openpilot.starpilot.car.ford.aol import (brake_pause_active as ford_brake_pause_active,
+                                               awaiting_initial_request as ford_awaiting_initial_request)
 from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, current_axis, current_native
 from openpilot.starpilot.aol.honda_override import honda_denial_grace, honda_override_shield
 from openpilot.starpilot.aol.vehicle import create_intent as create_aol_intent, native_latch_rejected, policy_for as aol_policy_for
@@ -331,8 +332,6 @@ class Car:
         raise ValueError('explicit car interface requires a radar interface')
       self.RI = RI
 
-    from openpilot.starpilot.car.honda.honda_meps_angle_mode import AngleAnnouncement
-    self.honda_angle_announce = AngleAnnouncement.create(self.CP, self.params)   # saves HondaAngleEpsAnnounced (Angle Mode row, flag)
     from opendbc.car.honda.eps_fault_text import FaultTextPublisher
     from opendbc.car.honda.modified_eps import modified_eps
     self.honda_eps_fault_text = FaultTextPublisher() if modified_eps(self.CP) else None   # names the EPS interlock fault in the alert
@@ -550,9 +549,6 @@ class Car:
     # Update carState from CAN
     observe_controller_can(self.CI, can_list)
     CS = self.CI.update(can_list)
-    angle_announce = getattr(self, 'honda_angle_announce', None)
-    if angle_announce is not None:
-      angle_announce.update(self.CI.CS.eps_cal_status, CS.vEgo, bool(CS.canValid and not CS.canTimeout))
     eps_fault_text = getattr(self, 'honda_eps_fault_text', None)
     if eps_fault_text is not None:
       eps_fault_text.update(self.CI.CS.eps_cal_status)
@@ -673,7 +669,13 @@ class Car:
         honda_grace = honda_denial_grace(self, self.CP, CS, native_denied=bool(early is not None and early.requestedLateral and not early.lateralAllowed),
                                          latched=self.aol_card_intent.allowed_latch, now_ns=now_ns)
       honda_shield = bool(honda_shield or honda_grace)
-      transport_reset = not (hkg_cancel_retained or rivian_brake_retained or angle_arm_pending or honda_shield) and self.aol_transport_feedback.observe(
+      ford_initial_wait = bool(not self.aol_transport_feedback.ever_lateral_active and
+        self.aol_card_intent.allowed_latch and qualified_ford_aol(self.CP, marked_only=True) and
+        ford_awaiting_initial_request(self.CP, CS, self.sm,
+          current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_axis_session()),
+          self.aol_transport_feedback, self.aol_card_intent, now_ns=now_ns, producer=self.slc_producer_session))
+      transport_held = hkg_cancel_retained or rivian_brake_retained or angle_arm_pending or honda_shield or ford_initial_wait
+      transport_reset = not transport_held and self.aol_transport_feedback.observe(
         self.sm, self.CP, CS, now_ns,
         latched=self.aol_card_intent.allowed_latch, cancel_source_ns=cancel_source_ns,
         brake_source_ns=brake_source_ns,

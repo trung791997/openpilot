@@ -9,6 +9,7 @@ from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
+from opendbc.car.honda.bcan_blinker import BcanBlinker
 from opendbc.car.honda.modified_eps import below_min_steer_speed, current_settings
 from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command, qualified as interceptor_qualified
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, qualified as bosch_long_qualified
@@ -160,6 +161,10 @@ class CarController(CarControllerBase):
     self.last_button_frame = 0
     self.icbm_last_car_counter = -1
     self.icbm_sync_phase = 0
+    # B-CAN turn signals (body harness with B-CAN gateway): the BCM holds the lamp for the
+    # lane change and cancels it after. The toggle is attached from openpilot (bcan_blinker_settings)
+    self.bcan_blinker = BcanBlinker() if CP.flags & HondaFlags.HAS_BSM else None
+    self.bcan_blinker_settings = None
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
     # angle mode (protocol v3, build 0x15, meps/protocol.py): a profile car (angle_profiles.py) is linear from the
     # start, with the sender's limits from panda's row for it
@@ -445,6 +450,13 @@ class CarController(CarControllerBase):
           self.speed = pcm_speed
           self.gas = (self.nidec_interceptor.command if self.nidec_interceptor is not None else
                       pcm_accel / self.params.NIDEC_GAS_MAX)
+
+    # B-CAN turn signals: the body BCM holds the real lamp for the whole lane change
+    if self.bcan_blinker is not None:
+      enabled = CS.body_valid and (self.bcan_blinker_settings.current() if self.bcan_blinker_settings is not None else False)
+      can_sends.extend(self.bcan_blinker.update(CC, CS, enabled, now_nanos * 1e-9))
+      # carstate reads this next frame to keep a quick stalk tap's intent alive while the lamp is held
+      CS.bcan_holding_side = self.bcan_blinker.holding_side if enabled else None
 
     if self.accord_mvl_stock is not None:
       can_sends.extend(self.accord_mvl_stock.update(self.packer, self.CAN, self.CP, CC, CS, self.frame))

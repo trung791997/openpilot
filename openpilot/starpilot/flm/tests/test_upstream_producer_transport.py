@@ -9,8 +9,8 @@ from openpilot.starpilot.flm import producer_clock_equivalence as clock
 
 
 APPROVED = {
-  # Night Star port: our modeld.py (camera source, Honda EPS delay schedule, lateral source); same frame clock path
-  'selfdrive/modeld/modeld.py': 'd9305b2634744a7fc4f544276fceacaf7c8b05aafb6fcc73169e5d395998dfdd',
+  # Night Star port: our modeld.py (merged bob-unify-car + Honda-ATM-Angle-Testing 2026-12-03); same frame clock path
+  'selfdrive/modeld/modeld.py': '765405db9265252494e0b7299659916705b0f0e31fb7c91426e7c0f79441912d',
   'visionipc/visionipc_py.cc': '6c131c4f5eccb9f822f1aaae63733f26b1427c52340b61c9cdaf6cd4aee2f89d',
   'visionipc/visionipc_server.cc': 'a4325a5171eacb931eb271d06a992d2f27216040df113d92099f62cdfa67d81a',
   'visionipc/visionipc_client.cc': 'd142cd60eedabfc581e9770fcd6f0ca81b762ba9dbc608b54dd20a27a317a52d',

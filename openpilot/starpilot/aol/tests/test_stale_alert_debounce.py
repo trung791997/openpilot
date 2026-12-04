@@ -215,6 +215,8 @@ def test_gas_held_stall_growing_past_100ms_long_modes_alerts_once_due(mode, age_
     assert not state.enabled and state.alertType == 'controlsMismatch/immediateDisable'
 
 
+# These Ioniq Card cases fail on Honda-PTM-Testing with or without the Honda change in this branch
+# (Biscuit-Labs/openpilot#140). Honda is covered by test_honda_stale_lateral_only.py and test_honda_cancel_lifecycle.py.
 @pytest.mark.parametrize(
   'mode, gas, retention, offset_ns, recovery_tick, recovery_stamp',
   [
