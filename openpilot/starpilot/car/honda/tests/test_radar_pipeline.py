@@ -124,7 +124,7 @@ def _dedup_radar(tracks, camera, probability=0.99):
 
 
 def test_dedup_same_track_in_both_slots_publishes_leadtwo_as_no_lead():
-  one, two = _dedup_radar([(1, 30.0)], camera=(30.0, 30.0))  # both camera leads match the one radar track
+  one, two = _dedup_radar([(1, 30.0)], camera=(30.0, 30.0))  # both camera leads match the one camera-bank track
   assert one.present and one.radar and one.radarTrackId == 1
   assert not two.present
 
@@ -138,6 +138,6 @@ def test_dedup_different_tracks_leave_leadtwo_unchanged():
 def test_dedup_without_leadone_leaves_leadtwo_unchanged():
   one, two = _dedup_radar([], camera=(30.0, 60.0), probability=0.0)  # no lead in either slot
   assert not one.present and not two.present
-  one, two = _dedup_radar([], camera=(30.0, 60.0))  # vision-only leads: no radar track to duplicate
+  one, two = _dedup_radar([], camera=(30.0, 60.0))  # vision-only leads: no camera-bank track to duplicate
   assert one.present and not one.radar
   assert two.present and not two.radar

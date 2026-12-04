@@ -1,22 +1,22 @@
-"""Bosch-A: start braking earlier, and gentler, when a confident camera sees the radar lead slower than the radar does.
+"""Bosch-A: start braking earlier, and gentler, when a confident camera sees the camera-bank lead slower than the radar does.
 
 Peter's labels on seven hard brakes (2026-10-28, qcamera video): six were real cars that braked late, then hard. On the
 car's own logs (Job, radarState / modelV2 / longitudinalPlan) the camera lead saw the slowdown first every time:
   2f8 T1365.04: radar had the lead from 129 m, but vRel read -2..-3 while the model lead's speed fell 19.5 -> 11.9 m/s
     at 88 m; radar vRel only reached -7.8 at T-1 (64 m). Plan -3.50.
-  309 T446.66: the lead moved right and revealed a stopped car; radar track 45 read vRel -3.0 at 60 m while the model
+  309 T446.66: the lead moved right and revealed a stopped car; camera-bank track 45 read vRel -3.0 at 60 m while the model
     lead read 3-6.5 m/s; vRel reached -10 only at T+0.5. Plan -3.45.
   2f8 T266.33/268.64: a car merging in and stopping; the model lead's speed fell 18 -> 2.8 m/s before radar vRel did.
     Plan -3.28.
-  The planner follows the radar lead, so its brake starts when the radar's speed catches up, 1.5-3 s late.
+  The planner follows the camera-bank lead, so its brake starts when the radar's speed catches up, 1.5-3 s late.
 
-So while a confident camera lead sits at the radar lead's range and reads it at least CAM_SLOW_DV slower for
+So while a confident camera lead sits at the camera-bank lead's range and reads it at least CAM_SLOW_DV slower for
 CAM_SLOW_HOLD_S, the published vLead/vLeadK/vRel move a weight w toward the camera speed, by at most CAM_SLOW_DV_MAX.
 w ramps in at CAM_SLOW_RAMP_IN per second and out at CAM_SLOW_RAMP_OUT, so the change itself is no step.
 It only ever makes the lead slower (more braking, sooner), never faster. dRel, aLeadK and the point are untouched
 (D-041/D-042). Under CAM_SLOW_MIN_D the radar's own speed is trusted as is.
 
-The opposite direction (radar slower than the camera, D-048 gate item 1) was shelved: far young radar tracks read
+The opposite direction (radar slower than the camera, D-048 gate item 1) was shelved: far young camera-bank tracks read
 slower than the camera on 22.8 % of frames. This side's false-trigger cost, a camera speed that reads a steady lead
 too slow, is an early gentle slowdown; how often that happens is measured in replay before this ships.
 """

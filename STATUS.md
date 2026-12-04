@@ -2,6 +2,11 @@
 
 Started fresh on 2026-11-06 at `ea4c879de8`.
 
+## Naming (2026-12-03)
+- **Camera bank**: the CAN object list 0x280-0x2FF on bus 2, sent by the Honda windshield camera (about 14.9 Hz). It is published as `radarTracks` (the message name is kept); on Bosch-A, `radarTracks`, "bank points" and the "red dots" are camera data.
+- **Radar tracks / radar targets**: the radar's RF tracker Array B read over XCP by `xcpd`, published as `xcpRadar`. The radar on bus 0 itself sends only status frames 0x400/0x410/0x420/0x440.
+- Older entries (STATUS, DECISIONS, archives) say "radar point/lead/track" for camera-bank data; they are not rewritten.
+
 ## Verified
 - 2026-10-24: Civic brake-onset relief is back in (smaller gaps accepted for smoother brakes). Evidence: commit a553e4157. Level: replay.
 - 2026-10-24: Civic stop-and-go brake cycling is fixed — the brake no longer rapidly switches on and off, and the gas no longer surges right after the brake releases (`CivicBrakeEdge`). Evidence: route 1f replay; commits 5b7c73e20, 2af60a652. Level: replay.

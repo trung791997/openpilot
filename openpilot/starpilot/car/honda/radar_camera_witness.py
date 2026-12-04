@@ -1,4 +1,4 @@
-"""Bosch-A camera witness: one rule that moves a published radar lead toward the camera (model) lead.
+"""Bosch-A camera witness: one rule that moves a published camera-bank lead toward the camera (model) lead.
 
 Two stages per lead index. Stage 1 (blend): the reversal and weak tells give a weight and `_blend` moves the raw lead
 toward the camera lead. Stage 2 (cap): the cap tell reads the stage-1 lead and adds a rate-limited correction on top of it.
@@ -16,7 +16,7 @@ reversal and weak tells already moved, and the reversal weight drops at once whe
 === Tell `weak`: unconfirmed and contradicted, or passed (was radar_lead_bound) ===
 Two far false brake taps behind a lead that was not slowing (2026-10-26 drive), each with its own tell:
 
-Route 34 (11c8fa231c0499ed/00000034--010fbd6343) T479, 16 m/s: radar track 55 swept in from 88 m to 52 m in 3 s
+Route 34 (11c8fa231c0499ed/00000034--010fbd6343) T479, 16 m/s: camera-bank track 55 swept in from 88 m to 52 m in 3 s
 (range falling 15-17 m/s around the tap) while its vRel read -8 to -10.6, and became lead0 through the strict gate at
 62-76 m with aLeadK already at the -3 clamp; the plan went to -1.91. The model lead held 61-66 m at 13-14 m/s with
 a ~ 0, and its own range fell only 1-2 m/s. The track's F0 STATUS nibble read 9 (not confirmed) until +1.48 s.
@@ -25,13 +25,13 @@ STATUS 9 alone is not a tell: Job's census over the post-rebase routes found it 
 39 of 747 brakes, and on his stills 3 of the 14 STATUS-9 brakes on routes 0c-368 were real (2ed T338.6 a truck,
 368 T657.1 stopped traffic, 0c T342.7) and 2 more lean real. A STATUS-only weight would have softened all five. What
 route 34 has and they don't is the camera's range contradicting the radar's closing: from 0 to +0.7 s, over the last
-1.5 s, the model lead's range fell 8.8-9.9 m/s slower than the radar lead's vRel said and slower than the track's own
+1.5 s, the model lead's range fell 8.8-9.9 m/s slower than the camera-bank lead's vRel said and slower than the track's own
 range fell, while the model lead's range slope stayed within 3 m/s of its own closing speed. In 2ed T338.6 the camera
 saw the truck late and the gap peaked at 5.8 m/s; in the other four it stayed under 1, and in the four real far
 brakes (2f T736, 10 T188, 32 T1248, 0f T2190) at 0 even with STATUS taken as 9. A model lead whose range slope and
 closing speed disagree by more than CAMERA_SELF_TOL (it jumped to another car: 25.6 m/s in 368 T657.1) is no witness.
 
-Route 37 (00000037--34e868f7ba) T903, 30 m/s: an SUV 45-50 m ahead moving out to the right. Radar track 32 (STATUS 7,
+Route 37 (00000037--34e868f7ba) T903, 30 m/s: an SUV 45-50 m ahead moving out to the right. Camera-bank track 32 (STATUS 7,
 old) dipped vLead 28.7 -> 24.8 (aLeadK -2.9) and went back to 31; the model lead held v 29, a 0 and moved on to the
 next car at 61-71 m. Track 32 kept lead0 only through the relaxed gate: from +0.03 s, the start of the tap (plan
 -0.29 -> -1.84), its range was more than the strict window (0.25 x range, at least 5 m) short of the model lead's.
@@ -40,21 +40,21 @@ That range gap alone is not a tell. On the same drive (T273-278) a pickup slowin
 while the model lead had moved on to 110 m: the gap reached the window's edge and the plan went to -2.21 for a
 real slowdown. There the model lead was itself closing at 11.7 m/s. In the four real far brakes it closed at 4.5 m/s
 or more (median 9-13) and the gap stayed under 0.65 of the window; at route 37 T903 it closed at -0.2 to +1.5 m/s. So
-the gap counts only while the model lead is past the radar lead and calls for no braking (camera_passed_ratio). On
+the gap counts only while the model lead is past the camera-bank lead and calls for no braking (camera_passed_ratio). On
 route 37 none of the six real slowdowns on the stills then gets any weight at its brake; T323, an SUV turning right at
 an intersection (ambiguous on the stills), gets at most 0.27 around its -1.12 (log emulation, not a replay).
 
-So while a published radar lead is unconfirmed and its closing contradicted as above, its vLead/vLeadK/vRel and
+So while a published camera-bank lead is unconfirmed and its closing contradicted as above, its vLead/vLeadK/vRel and
 aLeadK are moved all the way to the model lead's, and while the model lead has moved on past it, 0.6 of the way
 (all the way once it is 1.5 windows past: b1 seg14, see DISTANCE_FAR_START), by
 the shared blend (see "Shared veto, slew and blend" below; before the unification it was the curve-brake bound's blend,
 radar_reversal_bound.ReversalBound.apply, floor_weights): only toward the less severe side, only with the
-model lead as a credible witness, never when the radar lead is urgent, dRel never moved, the point always published
-(D-041/D-042). Neither tell reads the radar lead's dynamics alone: the mismatch, cut-out and onset rules (PROGRESS-7.0
+model lead as a credible witness, never when the camera-bank lead is urgent, dRel never moved, the point always published
+(D-041/D-042). Neither tell reads the camera-bank lead's dynamics alone: the mismatch, cut-out and onset rules (PROGRESS-7.0
 entry 8) did, and also fired on real slowdowns.
 
 The weight is per lead index and rate limited so that a tell coming and going does not step the published lead
-(D-042): a new radar track takes its tell's weight at once, an established one rises over RISE_S and releases over
+(D-042): a new camera-bank track takes its tell's weight at once, an established one rises over RISE_S and releases over
 RELEASE_S. (That slew is now the shared one, applied to every tell.)
 
 Job's open-loop replay of the logged radarTracks through the full radard and the 7.0 planner (rebuilt replay; its
@@ -66,12 +66,12 @@ turn-offs) keep their minimum within 0.04 and their onset. Replay evidence only,
 
 === Tell `reversal`: accel reversal latch (was radar_reversal_bound) ===
 Route 30 (11c8fa231c0499ed/00000030--70508f00bd) T1420-1425, a two-lane S-curve with guardrails both sides and the
-lead 4-6 m off-centre: radar track 60 kept its ID while its range swung 45 -> 54 -> 39 m and vLead 22 -> 27.6 -> 15.7
+lead 4-6 m off-centre: camera-bank track 60 kept its ID while its range swung 45 -> 54 -> 39 m and vLead 22 -> 27.6 -> 15.7
 in about 4 s. The model lead held 47-52 m at 21-22 m/s with a ~ 0, and on the stills the lead does not close.
 Published aLeadK went +4.0 to -3.0 (the clamp) in 1 s; the negative half took the plan (lead0) to aTarget -2.87.
 
 A real car does not go from accelerating above +2 m/s^2 to braking below -2 m/s^2 inside 1.5 s. Under that rule the
-model lead had 0 hits on 18 radar routes (0d-20, 25, 27, 2a, 2b, 2c, 2e, 2f, 30, 31, 32), while radar leads had 18.
+model lead had 0 hits on 18 radar routes (0d-20, 25, 27, 2a, 2b, 2c, 2e, 2f, 30, 31, 32), while camera-bank leads had 18.
 Only route 30's hit had lead0 braking the plan below -1.0 in the next 4 s. Of the 58 engaged lead0 brakes below
 -1.5 on those routes, none had a same-track reversal in the 4 s before it (log level, limited road evidence; one
 positive event, on one road).
@@ -80,7 +80,7 @@ So for LATCH_S after such a reversal the published lead's vLead/vLeadK/vRel and 
 toward the model lead, only when the model lead is the less severe, and only while the model lead is a credible
 witness. dRel is never moved and the point is always published (D-041/D-042). The radar's own geometry bypasses the
 bound when it is urgent (range or TTC short), so a real close-in brake keeps full authority. A false trigger costs
-nothing unless the radar lead is braking the plan inside the latch.
+nothing unless the camera-bank lead is braking the plan inside the latch.
 Estimated effect on route 30 (regression on that route's lead0 rows, not a planner replay): -2.87 -> about -1.3.
 
 A lead is blended once, at the largest weight among the tells (see below), under the same witness and urgency rules.
@@ -89,7 +89,7 @@ stepping in and out (static; not replayed yet).
 
 === Tell `cap`: far lead closing faster than a confident camera lead (was radar_camera_cap) ===
 Far phantom brakes left after the weak-lead and reversal bounds (2026-11-08, Bob, replay at 93b5b5c9d7, Peter's stills):
-  000000b0 seg17 ~17:05-17:13: radar track 53 at 60-80 m read vRel well below the model lead, which held its range
+  000000b0 seg17 ~17:05-17:13: camera-bank track 53 at 60-80 m read vRel well below the model lead, which held its range
     (range slope within CAMERA_SELF_TOL of its own closing speed, a > -0.5). Phantom on the stills. The radar's own
     range slope agreed with its doppler at onset (-4.4..-5.4 vs -4.9), so no radar-only tell separates it: the
     contradiction bound (the weak tell above) needs STATUS 9 and the camera-passed tell needs the camera past the radar.
@@ -97,7 +97,7 @@ Far phantom brakes left after the weak-lead and reversal bounds (2026-11-08, Bob
 Gating on where the camera lead sits against the radar's (at or past it, or no more than 5 m past) was tried in
 replay and dropped: route 71 (gap/dRel 0.15-0.32) and b0 17:13 (up to 0.17) overlap, and either gate lost one of them.
 
-So while a radar lead is at least CAP_MIN_D away, a camera lead with filtered prob >= CAP_PROB sits within
+So while a camera-bank lead is at least CAP_MIN_D away, a camera lead with filtered prob >= CAP_PROB sits within
 CAP_RANGE_FRAC of its range, its range slope matches its own closing speed within CAMERA_SELF_TOL, it slows no harder
 than CAMERA_DECEL_MIN, and it closes more than CAP_GAP_MIN slower than the radar's vRel, the published vLead/vLeadK/vRel
 are raised to the camera's closing speed. Only ever less braking, toward a camera that calls for none; never past the
@@ -166,7 +166,7 @@ CAMERA_PROB_MIN = 0.5        # model lead ranges below this prob are left out of
 DISTANCE_RATIO_START = 0.75  # real far brakes stayed under 0.65; route 37 crossed 0.77 -> 1.02 at the tap's start
 DISTANCE_RATIO_FULL = 1.0    # the strict gate's edge
 DISTANCE_W = 0.6
-# Clearly past: b1 seg14 47.0-48.4 s (night, our lane empty to the far tail lights on the stills), radar track 4 in our
+# Clearly past: b1 seg14 47.0-48.4 s (night, our lane empty to the far tail lights on the stills), camera-bank track 4 in our
 # path closing 12 m/s from 85 to 57 m while the model lead held ~110 m at our speed: ratio 1.5-1.9, and 0.6 left -1.06.
 # Route 37 T323 (ambiguous, the reason 1.0 was turned down) peaks at ~0.86 (0.27 weight), so it never reaches this ramp.
 DISTANCE_FAR_START = 1.25
@@ -224,7 +224,7 @@ def urgent(lead: dict[str, Any], v_rel: float | None = None) -> bool:
 
 
 def camera_passed_ratio(d_rel: float, camera_d_rel: float, camera_closing: float, camera_a: float) -> float:
-  """How far the model lead is past the radar lead, as a fraction of radard's strict distance window (0.25 x range, at
+  """How far the model lead is past the camera-bank lead, as a fraction of radard's strict distance window (0.25 x range, at
   least 5 m; 1.0 = its edge). 0 unless the model lead is past it and calls for no braking: closing at most
   CAMERA_CLOSING_MAX and slowing no harder than CAMERA_DECEL_MIN. camera_d_rel is from the radar, like d_rel."""
   if camera_d_rel <= d_rel or camera_closing > CAMERA_CLOSING_MAX or camera_a < CAMERA_DECEL_MIN:
@@ -245,7 +245,7 @@ def range_slope(samples) -> float:
 
 def camera_contradiction(v_rel: float, radar_slope: float, camera_slope: float, camera_closing: float,
                          camera_a: float) -> float:
-  """How much faster (m/s) the radar lead closes than the model lead's range does: the smaller of what its vRel and
+  """How much faster (m/s) the camera-bank lead closes than the model lead's range does: the smaller of what its vRel and
   its own range slope claim beyond the camera's range slope. 0 unless the model lead is a credible witness that calls
   for no braking: its range slope matches its own closing speed within CAMERA_SELF_TOL and it slows no harder than
   CAMERA_DECEL_MIN. NaN slopes (too little history) give 0."""
@@ -269,7 +269,7 @@ def tell_weight(object_status: int, distance_ratio: float, contradiction: float 
 
 
 def cap_gap(lead: dict[str, Any], model_lead, camera_ranges, model_v_ego: float, lead_prob: float) -> float:
-  """The cap tell's conditions: camera closing speed minus the radar lead's vRel (m/s) when every condition holds
+  """The cap tell's conditions: camera closing speed minus the camera-bank lead's vRel (m/s) when every condition holds
   (filtered prob >= CAP_PROB, dRel >= CAP_MIN_D, camera range within CAP_RANGE_FRAC of dRel, a range slope within
   CAMERA_SELF_TOL of the camera's own closing speed, a >= CAMERA_DECEL_MIN), else -inf."""
   d_rel = float(lead['dRel'])

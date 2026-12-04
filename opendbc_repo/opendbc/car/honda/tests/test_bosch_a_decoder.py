@@ -379,9 +379,9 @@ class TestRangeAzimuth:
     """raw 0 / 1728 are saturation rails, and a rail must still be published as a bound.
 
     A stationary car approached above 12.0 m/s rails on EVERY sweep, so treating a rail as "no
-    measurement" made the coast permanent, outlive BOSCH_A_STALE_S and delete the radar point.
+    measurement" made the coast permanent, outlive BOSCH_A_STALE_S and delete the camera-bank point.
     Measured on route 000001f9 at 29:52: 88 of 88 active frames railed on two stopped cars, the
-    radar lead was dropped, and the planner commanded 0.00 while closing at 76 m with a 6.6 s TTC.
+    camera-bank lead was dropped, and the planner commanded 0.00 while closing at 76 m with a 6.6 s TTC.
     Publishing -12.0 understates the closing rate but still brakes; deleting the object does not.
     """
     assert _bosch_a_direct_vrel(BOSCH_A_DIRECT_VREL_MIN_RAW) == pytest.approx(-12.0)

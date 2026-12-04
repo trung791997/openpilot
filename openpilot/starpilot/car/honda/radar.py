@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 _LEAD_ACCEL_TAU = 0.6
 # Bosch-A lead-accel extrapolation bounds (2026-10-22). This Track is only built by BoschALeadPolicy, so both are
-# Bosch-A only; the generic radard Track is untouched. The MPC extrapolates a radar lead as
+# Bosch-A only; the generic radard Track is untouched. The MPC extrapolates a camera-bank lead as
 # aLeadK * exp(-aLeadTau * t^2 / 2). A hard-braking lead decays aLeadTau toward 0 (update(0.0) below) while the KF
 # accel can run past -3 m/s^2 on a rail/rejoin vLead step, so the MPC held a large phantom decel over the whole
 # horizon. Evidence (replay only, no road validation): window (a) 206-208.2 s of the investigated route, MPC obstacle
@@ -43,7 +43,7 @@ HONDA_BOSCH_A_GROSS_DISTANCE_M = 25.0
 # In-path radar keep (route 11c8fa231c0499ed/0000009e--9704dd1da2 seg 24, replay of radard at fd3b0ec99d by Job,
 # 2026-11-06; level: replay / limited road evidence). Track 39 (dRel 28.1, yRel -0.86, vRel -7.9, cnt 342) was a real
 # in-path closing lead; the model lead's x jumped 33 -> 50.6 m and the relaxed match in match_vision_to_track failed
-# on the gap alone, so the preferred track was dropped and aLeadK flipped -3.0 -> +0.33. Deleting a real radar lead
+# on the gap alone, so the preferred track was dropped and aLeadK flipped -3.0 -> +0.33. Deleting a real camera-bank lead
 # is worse than publishing a degraded one (repo rule), so when the relaxed vision match fails, a preferred track
 # that is still in lane, still closer than the vision lead, and still closing is kept rather than dropped. Release
 # is normal: when the track leaves lane, stops closing, or disappears, the old path runs.

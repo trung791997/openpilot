@@ -1,6 +1,6 @@
 """In-path radar keep (route 11c8fa231c0499ed/0000009e--9704dd1da2 seg 24, replay evidence, 2026-11-06).
 
-A real in-path radar lead (track 39: dRel 28.1, yRel -0.86, vRel -7.9, cnt 342) was dropped when the model
+A real in-path camera-bank lead (track 39: dRel 28.1, yRel -0.86, vRel -7.9, cnt 342) was dropped when the model
 lead's x jumped 33 -> 50.6 m: the strict and relaxed vision matches in match_vision_to_track both failed on
 the distance gap alone, so get_lead fell through to the vision-only lead and aLeadK flipped -3.0 -> +0.33.
 These tests cover the keep rule added to match_vision_to_track (and the gross-distance staleness exemption

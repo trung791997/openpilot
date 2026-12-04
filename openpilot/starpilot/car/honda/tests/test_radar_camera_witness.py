@@ -1,7 +1,7 @@
 """Camera witness (static): the three tells (reversal latch, weak lead, camera cap), their shared veto, slew and blend, and
 the STATUS carrier. Ported from test_radar_reversal_bound, test_radar_camera_cap and test_radar_lead_bound. Shapes: route 30
 T1420-1425 (track 60, reversal), route 34 T479 (STATUS 9 and a contradicting camera range), 2ed T338.6 (a real truck the
-camera saw late), route 37 T903 (the model lead moved on past the radar lead), b0 seg17 track 53 (cap: radar 70 m closing at
+camera saw late), route 37 T903 (the model lead moved on past the camera-bank lead), b0 seg17 track 53 (cap: radar 70 m closing at
 5 m/s, the camera lead at the same range holding it, closing ~0.5 m/s, a 0, range slope matching)."""
 import math
 import random
@@ -250,7 +250,7 @@ def test_cap_lifts_aleadk_never_lowers():
   assert out['aLeadK'] == pytest.approx(0.0)
   out = crun(CameraWitness(), 20, model=cap_vision(a=-0.3))
   assert out['aLeadK'] == pytest.approx(-0.3)
-  out = crun(CameraWitness(), 20, lead=cap_lead(a=0.5))   # radar lead already accelerating harder: untouched
+  out = crun(CameraWitness(), 20, lead=cap_lead(a=0.5))   # camera-bank lead already accelerating harder: untouched
   assert out['aLeadK'] == 0.5
 
 
@@ -422,7 +422,7 @@ def test_tell_weight():
   assert tell_weight(7, 0.86) == pytest.approx(0.264, abs=0.01)  # route 37 T323 (ambiguous) at its peak: unchanged
   assert tell_weight(7, 1.25) == DISTANCE_W
   assert tell_weight(7, 1.375) == pytest.approx((DISTANCE_W + DISTANCE_FAR_W) / 2)
-  assert tell_weight(7, 1.5) == DISTANCE_FAR_W  # b1 seg14 track 4, the model lead ~110 m past a 57-85 m radar point
+  assert tell_weight(7, 1.5) == DISTANCE_FAR_W  # b1 seg14 track 4, the model lead ~110 m past a 57-85 m camera-bank point
   assert tell_weight(7, 1.9) == DISTANCE_FAR_W
 
 
@@ -463,7 +463,7 @@ def test_camera_passed_ratio():
   assert camera_passed_ratio(81.7, 108.8, 11.7, -0.3) == 0.0
   assert camera_passed_ratio(45.0, 62.0, CAMERA_CLOSING_MAX + 0.1, 0.0) == 0.0  # the model lead calls for braking
   assert camera_passed_ratio(45.0, 62.0, 0.5, CAMERA_DECEL_MIN - 0.1) == 0.0
-  assert camera_passed_ratio(36.0, 27.5, 0.0, 0.0) == 0.0  # the model lead is nearer than the radar lead
+  assert camera_passed_ratio(36.0, 27.5, 0.0, 0.0) == 0.0  # the model lead is nearer than the camera-bank lead
   assert camera_passed_ratio(16.0, 18.0, 0.0, 0.0) == pytest.approx(0.4)  # the 5 m floor
 
 
