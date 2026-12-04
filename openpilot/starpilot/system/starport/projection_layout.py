@@ -6,7 +6,8 @@ from pathlib import Path
 
 from openpilot.starpilot.system.starport.identity import DATA_DIR
 from openpilot.starpilot.system.starport.display_profile import screen_geometry
-from openpilot.starpilot.ui.onroad_customization import (CEM_GAUGE_WIDGET, CLOCK_WIDGET, JETLINK_WIDGET, MODE_WIDGET,
+from openpilot.starpilot.ui.onroad_customization import (CEM_GAUGE_WIDGET, CLOCK_WIDGET, JETLINK_WIDGET, MODE_WIDGET, SIGNAL_OPACITY, SIGNAL_WIDGET,
+                                                         SIGNAL_SCALE_RANGE, SIGNAL_SIZES, signal_size, valid_signal_scale,
                                                          STOPPED_TIMER_WIDGET, WEATHER_WIDGET, CEM_GAUGE_FRAME, CEM_GAUGE_INSET, MAP_MIN_SIZE, NAV_CARD_SIZE,
                                                          SPEED_ALIGNMENTS, customization_metadata, validate_map_box, validate_widget_order)
 from openpilot.starpilot.ui.onroad_stopped_timer import timer_size
@@ -43,10 +44,10 @@ COLUMN_TOP_Y = 75
 SPEED_CARD_Y = 207
 CEM_GAUGE_COLUMN_Y = 676
 JETLINK_OPACITY = (0, 100, 85)
-CARD_WIDGETS = {NOW_PLAYING_WIDGET: NOW_PLAYING_OPACITY, JETLINK_WIDGET: JETLINK_OPACITY}
+CARD_WIDGETS = {NOW_PLAYING_WIDGET: NOW_PLAYING_OPACITY, JETLINK_WIDGET: JETLINK_OPACITY, SIGNAL_WIDGET: SIGNAL_OPACITY}
 # StarPort widgets the comma also draws as real editor sprites; the map stays a sketch.
 SPRITE_WIDGETS = (NAV_CARD, *DISPLAY_WIDGETS, STOPPED_TIMER_WIDGET, NOW_PLAYING_WIDGET, JETLINK_WIDGET, CAR_EXIT)
-PROJECTION_WIDGETS = (NAV_CARD, NAV_MAP, *DISPLAY_WIDGETS, STOPPED_TIMER_WIDGET, NOW_PLAYING_WIDGET, JETLINK_WIDGET, CAR_EXIT, 'following_distance')
+PROJECTION_WIDGETS = (NAV_CARD, NAV_MAP, *DISPLAY_WIDGETS, STOPPED_TIMER_WIDGET, NOW_PLAYING_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, CAR_EXIT, 'following_distance')
 
 
 class ProjectionLayoutSource:
@@ -89,6 +90,7 @@ def layout_metadata_for_viewport(viewport):
   widgets[MODE_WIDGET]['default']['x'] += (width - 1860) / 2
   widgets[CLOCK_WIDGET]['default']['x'] += (width - 1860) / 2
   widgets['steering_wheel']['default']['x'] += width - 1860
+  widgets[SIGNAL_WIDGET]['default']['x'] += width - 1860
   widgets['driver_monitor']['default']['y'] += height - 1080
   widgets['following_distance']['default']['y'] += height - 1080
   x, y, w, h = maximum_footprint(30, 30, width - 60, height - 60, width)
@@ -212,6 +214,8 @@ def default_layout_for_viewport(viewport, display=None):
 
 
 def placement_size(key, widget, placement):
+  if key == SIGNAL_WIDGET:
+    return signal_size(placement)
   if key in DISPLAY_WIDGETS and placement.get('display') == 'icons':
     return FAVORITE_ICON_SIZE, FAVORITE_ICON_SIZE
   if widget.get('resizable'):
@@ -284,6 +288,11 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
       placement.setdefault('opacity', CARD_WIDGETS[key][2])
     if key == NOW_PLAYING_WIDGET and type(placement) is dict:
       placement.setdefault('collapse', False)
+    if key == SIGNAL_WIDGET and type(placement) is dict:
+      placement.setdefault('size', 'ring')
+      placement.setdefault('scale', SIGNAL_SCALE_RANGE[2])
+      placement.setdefault('bluetooth', True)
+      placement.setdefault('wifiName', False)
     # Both cards grew (now playing 520x96 to 640x264, One UI 9's media card; the speed card to the car screen's
     # own 346x460); keep a saved spot by sliding it back on screen.
     if key in (NOW_PLAYING_WIDGET, 'cruise_limits') and type(placement) is dict and (key == NOW_PLAYING_WIDGET or value['version'] >= 5):
@@ -310,6 +319,7 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
               ({'opacity', 'background'} if key in ACTION_WIDGETS else set()) |
               ({'opacity'} if key == 'cruise_limits' or key in CARD_WIDGETS else set()) |
               ({'collapse'} if key == NOW_PLAYING_WIDGET else set()) |
+              ({'size', 'scale', 'bluetooth', 'wifiName'} if key == SIGNAL_WIDGET else set()) |
               ({'width', 'height', 'opacity'} if key == NAV_MAP else set()))
     if type(placement) is not dict or set(placement) != fields or type(placement['enabled']) is not bool:
       raise ValueError('Invalid projection widget')
@@ -325,6 +335,14 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
     if key in CARD_WIDGETS and (type(placement['opacity']) is not int or
                                 not CARD_WIDGETS[key][0] <= placement['opacity'] <= CARD_WIDGETS[key][1]):
       raise ValueError('Invalid card opacity')
+    if key == SIGNAL_WIDGET and (type(placement['size']) is not str or placement['size'] not in SIGNAL_SIZES):
+      raise ValueError('Invalid signal style')
+    if key == SIGNAL_WIDGET and not valid_signal_scale(placement):
+      raise ValueError('Invalid signal scale')
+    if key == SIGNAL_WIDGET and type(placement['bluetooth']) is not bool:
+      raise ValueError('Invalid signal bluetooth setting')
+    if key == SIGNAL_WIDGET and type(placement['wifiName']) is not bool:
+      raise ValueError('Invalid signal Wi-Fi name setting')
     if key == NOW_PLAYING_WIDGET and type(placement['collapse']) is not bool:
       raise ValueError('Invalid now playing collapse setting')
     if key == CAR_EXIT and placement['opacity'] < CAR_EXIT_MIN_OPACITY:
@@ -353,6 +371,11 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
         type(placement[axis]) in (int, float) and math.isfinite(placement[axis]) and
         bounds[axis] <= placement[axis] <= bounds[axis] + bounds[extent] - dimension
         for (axis, extent), dimension in zip((('x', 'width'), ('y', 'height')), pair, strict=True))), dimensions)
+    if key == SIGNAL_WIDGET:
+      # A larger scale may overhang a saved spot; pull it back in.
+      for (axis, extent), dimension in zip((('x', 'width'), ('y', 'height')), dimensions, strict=True):
+        if type(placement[axis]) in (int, float) and math.isfinite(placement[axis]):
+          placement[axis] = min(placement[axis], bounds[axis] + bounds[extent] - dimension)
     for (axis, extent), dimension in zip((('x', 'width'), ('y', 'height')), dimensions, strict=True):
       number = placement[axis]
       if (type(number) not in (int, float) or not math.isfinite(number) or
