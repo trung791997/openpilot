@@ -388,7 +388,7 @@ class RadarD:
                             monitor=self.adjacent_rail_monitor, lead_track_id=lead_track_id)
           for left in (True, False))
 
-    # leadTwo on leadOne's radar track bypasses the leadOne-only bounds (bound_implausible_drop); publish it as no-lead
+    # leadTwo on leadOne's camera-bank track bypasses the leadOne-only bounds (bound_implausible_drop); publish it as no-lead
     # (a2 s50 t3025.7 track 24: aT min -3.50 -> -1.86). Placed last so the adjacent labels still see both slots.
     if self.honda_bosch_a is not None and len(leads_v3) > 1:
       lead_one, lead_two = self.radar_state.leadOne, self.radar_state.leadTwo
@@ -452,7 +452,7 @@ def main() -> None:
   honda_bosch_a_xcp = honda_bosch_a and xcp_assist_enabled(params, CP)
 
   # *** setup messaging
-  # Honda Bosch-A: card's starpilotCarState carries the radar points' F0 STATUS (radar_point_status); not a validity input
+  # Honda Bosch-A: card's starpilotCarState carries the camera-bank points' F0 STATUS (radar_point_status); not a validity input
   status_carrier = ['starpilotCarState'] if honda_bosch_a else []
   optional_services = list(status_carrier)
   if honda_bosch_a_xcp:

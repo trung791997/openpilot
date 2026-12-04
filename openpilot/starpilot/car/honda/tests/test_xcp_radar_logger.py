@@ -306,7 +306,7 @@ def test_ui_shm_snapshot_filters_roadside_stationary_clutter_and_unlinks(tmp_pat
   ]
   logger._write_ui_snapshot(5_000_000_000, 15.0, targets)
   data = json.loads(shm_path.read_text())
-  # [d, y, age_kin_s, age_lat_s, id]; id is -1 here: these targets carry neither a radar track id nor a slot
+  # [d, y, age_kin_s, age_lat_s, id]; id is -1 here: these targets carry neither a camera-bank track id nor a slot
   assert data == {"mono_ns": 5_000_000_000, "points": [[15.0, 0.5, 0.0, 0.0, -1], [44.9, -3.1, 0.05, 0.1, -1]]}
   logger.close()
   assert not shm_path.exists()

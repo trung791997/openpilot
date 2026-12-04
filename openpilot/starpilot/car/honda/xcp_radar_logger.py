@@ -2032,7 +2032,7 @@ class XcpRadarLogger:
   @staticmethod
   def _ui_points(now_ns: int, v_ego: float, targets: list[dict], cap_ns: int = UI_EXTRAP_CAP_NS) -> list[list[float]]:
     """UI dots as [d, y, age_kin_s, age_lat_s, id]; d and y are extrapolated to now_ns by vRel/vyRel (age capped at
-    cap_ns). id is the radar track id of the slot (the slot number when the track id is unknown). Display only."""
+    cap_ns). id is the camera-bank track id of the slot (the slot number when the track id is unknown). Display only."""
     points: list[list[float]] = []
     for t in targets:
       if t.get("lat_updated_ns", 1) <= 0 or t.get("ghost", False) or t.get("age", 99) < 3:

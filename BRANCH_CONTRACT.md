@@ -3,6 +3,11 @@
 Working contract for every agent on this branch (Claude Code, Cursor, Codex, any account).
 This branch started its own docs on 2026-11-06. They are not copied from any other branch.
 
+## Naming (2026-12-03)
+- **Camera bank**: the CAN object list 0x280-0x2FF on bus 2, sent by the Honda windshield camera (about 14.9 Hz). It is published as `radarTracks` (the message name is kept); on Bosch-A, `radarTracks`, "bank points" and the "red dots" are camera data.
+- **Radar tracks / radar targets**: the radar's RF tracker Array B read over XCP by `xcpd`, published as `xcpRadar`. The radar on bus 0 itself sends only status frames 0x400/0x410/0x420/0x440.
+- Older entries (STATUS, DECISIONS, archives) say "radar point/lead/track" for camera-bank data; they are not rewritten.
+
 ## 1. What this branch is
 `night-star7-vasm-jetson` is a branch Peter's car runs. Changes here can reach a car that gets driven.
 
