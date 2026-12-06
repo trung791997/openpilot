@@ -721,6 +721,8 @@ class ProjectionSession(Session):
     self.frames_sent = 0
     self.focus_epoch = 0
     self.max_ack_seconds = 0.0
+    self.first_ack_seconds: float | None = None  # diagnostics only: send-to-ack latency of the first / latest acknowledged frame
+    self.last_ack_seconds: float | None = None
     self.config_ack_slack = 0  # codec-config messages a head unit may acknowledge like frames
     self.epoch_acked = 0
     self.video_confirmed = False
@@ -1139,7 +1141,11 @@ class ProjectionSession(Session):
       raise ValueError(f"Invalid video acknowledgement session={sid} count={count} pending={self.unacked}")
     now = time.monotonic()
     for _ in range(count):
-      self.max_ack_seconds = max(self.max_ack_seconds, now - self.pending.popleft())
+      latency = now - self.pending.popleft()
+      self.max_ack_seconds = max(self.max_ack_seconds, latency)
+      self.last_ack_seconds = latency
+      if self.first_ack_seconds is None:
+        self.first_ack_seconds = latency
     self.unacked -= count
     self.acked += count
     self.epoch_acked += count
@@ -1242,6 +1248,24 @@ class ProjectionSession(Session):
       if channel == 0 and kind == MSG_PING_REQUEST:
         self.send(0, MSG_PING_RESPONSE, field(1, one(parse_fields(data), 1, 0)))
     raise TimeoutError("Head unit did not acknowledge shutdown")
+
+  def diag(self) -> dict:
+    """Failure diagnostics for attempt_failed. Observation only; never raises."""
+    def ms(seconds):
+      return None if seconds is None else round(seconds * 1000)
+    try:
+      now = time.monotonic()
+      try:
+        load1 = round(os.getloadavg()[0], 2)
+      except Exception:
+        load1 = None
+      focus_from = self.focus_requested_at
+      return {"ack_ms": ms(now - self.pending[0]) if self.pending else None, "last_ack_ms": ms(self.last_ack_seconds),
+              "first_ack_ms": ms(self.first_ack_seconds), "frames_sent": self.frames_sent, "frames_acked": self.acked,
+              "focus_ms": ms(self.focus_granted_at - focus_from) if self.focus_granted_at is not None and focus_from is not None else None,
+              "load1": load1}
+    except Exception:
+      return {}
 
   def stats(self) -> dict:
     return {"frames_sent": self.frames_sent, "frames_acked": self.acked, "pending": self.unacked,

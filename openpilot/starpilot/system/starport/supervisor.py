@@ -1547,6 +1547,7 @@ class Supervisor:
         peer_stopped = False
         reach = reachability.OTHER  # set by a failed attempt; a clean end or a car-ended session keeps the standard wait
         self._attempt_frames = 0
+        self._diag_session = None
         self._set(handshake_step="")
         self.log("attempt_start")
         try:
@@ -1574,7 +1575,7 @@ class Supervisor:
             self._hangups += 1
             self._set(hangups=self._hangups)
           self.log("attempt_failed", stage=stage, error=message, kind=type(error).__name__, where=_where(error), reach=reach,
-                   frames=self._attempt_frames, hung_up=hung_up, hangups=self._hangups)
+                   frames=self._attempt_frames, hung_up=hung_up, hangups=self._hangups, **self._session_diag())
           if isinstance(error, SharedRadioStall):
             reconnect_notice.write(reconnect_notice.SHARED_RADIO_TEXT)
             self.log.capture_stall()
@@ -2082,11 +2083,18 @@ class Supervisor:
     self.log("companion_car_connected", address=car, source="head_unit")
     session.phone_link_ready = True
 
+  def _session_diag(self) -> dict:
+    try:
+      return self._diag_session.diag() if getattr(self, "_diag_session", None) is not None else {}
+    except Exception:
+      return {}
+
   def _project(self, result, lease, ident, connect=None, fragment_acks: bool = False) -> None:
     config = self.config
     sock = connect() if connect is not None else self._connect_tcp(result, lease)
     ca = ident.root if config.get("verify_head_unit", False) else None
     session = ProjectionSession(sock, ident.cert, ident.key, self.log, ca)
+    self._diag_session = session
     session.fragment_acks = fragment_acks
     tuning = car_profiles.tuning(config)
     session.max_window = tuning["max_window"]
