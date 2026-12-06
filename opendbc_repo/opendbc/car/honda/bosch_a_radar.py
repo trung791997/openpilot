@@ -1,4 +1,4 @@
-"""Honda Bosch-A object bank decoder (Civic Bosch, CR-V 5G), ported from Trung's (trung791997) ns-bosch-radar-testing
+"""Honda Bosch-A camera object bank decoder (Civic Bosch, CR-V 5G), ported from Trung's (trung791997) ns-bosch-radar-testing
 @ 216050fd98 (2026-10-17) onto 7.0's BoschARadar.
 
 What changed from 7.0's decoder: firmware range scale 1/16 m with the per-car ROM offset (was 0.05712 and -3.0), U11
@@ -23,7 +23,7 @@ from opendbc.car.honda.values import CAR, DBC, HondaFlags
 from opendbc.car.interfaces import RadarInterfaceBase
 
 # ============================================================================
-# Honda Bosch-A 16-slot object bank
+# Honda Bosch-A 16-slot camera object bank (0x280-0x2FF, bus 2, sent by the windshield camera, not the radar)
 # ============================================================================
 # 16 CAN-visible object slots. Each slot has 4 main frames (f0..f3, one CAN ID each -- NOT sub-frames
 # muxed onto a shared ID) plus one synchronized auxiliary 5th frame. This supersedes any prior model of
@@ -138,7 +138,7 @@ BOSCH_A_LIFE_INVALID = 0xFFF
 # every time -- so the range history was cleared every sweep, no point ever matured, and the object
 # was published exactly 0 times. Its last published geometry was dRel 38.9 m, yRel -0.1 m: the lead
 # we were following. The device's own recording agrees -- liveTracks carries id 37 in 894/894 frames
-# of segment 8 and 569/893 of segment 9, then 0 in segments 10-12, and the radar lead goes from
+# of segment 8 and 569/893 of segment 9, then 0 in segments 10-12, and the camera-bank lead goes from
 # 1200/1200 frames to 0/1200 across that boundary. Track 34 did the same at an age of 137.5 s.
 #
 # A saturated counter cannot testify either way about identity, and per D-041/D-042 the safe
@@ -196,9 +196,9 @@ BOSCH_A_DIRECT_VREL_SCALE_MPS = 1.0 / BOSCH_A_DIRECT_VREL_COUNTS_PER_MPS
 #
 # This was briefly treated as "no measurement" and routed to the coast path. That was a safety
 # regression, because a stationary car approached above 12.0 m/s (27 mph; 13.5 / 30 mph at 1/64) rails on
-# EVERY sweep -- so the coast never ended, it outlived BOSCH_A_STALE_S, and the radar point was
+# EVERY sweep -- so the coast never ended, it outlived BOSCH_A_STALE_S, and the camera-bank point was
 # deleted. Measured on route 000001f9 at 29:52: two stopped cars, 88 of 88 active frames on the low
-# rail with healthy u10 (78-94), range closing smoothly at -19.4 m/s. The radar lead was dropped,
+# rail with healthy u10 (78-94), range closing smoothly at -19.4 m/s. The camera-bank lead was dropped,
 # radard fell back to the vision lead which reported only -11.4 m/s, and the planner commanded 0.00
 # while closing on stopped traffic at 76 m with a 6.6 s TTC. The driver had to intervene.
 #
@@ -406,7 +406,7 @@ BOSCH_A_REANCHOR_MAX_RMS_M = 1.0
 # ways. So a point re-anchored only because of this rule is published with RadarPoint.recovered, and radard uses it only
 # while the camera and its own range slope agree (RECOVERED_CAM_GATE). Without this rule the point would not exist at all,
 # so an unconfirmed recovered point is the old picture. 0.15 is the one value replayed closed-loop (6 routes: 2f5 +34 s
-# radar lead, no extra brake dip; one genuine slowdown 2f5 16:44.5 crossed -1.0 0.6 s later).
+# camera-bank lead, no extra brake dip; one genuine slowdown 2f5 16:44.5 crossed -1.0 0.6 s later).
 # Night Star port: 0 (off). The relaxed window is safe only behind radard's RECOVERED_CAM_GATE, which 7.0 lacks, and
 # 7.0's RadarPoint has no `recovered` flag to carry; 0 keeps the shipped strict D-057 rule.
 BOSCH_A_REANCHOR_RECOVER_SIGMA_FRAC = 0.0
@@ -796,6 +796,7 @@ class BoschARadar(RadarInterfaceBase):
         self._bosch_a_retire_track(track_id)
 
   def _update_bosch_a(self, updated_messages):
+    # On Bosch-A, radarTracks carries the Honda camera's object bank (0x280-0x2FF, bus 2), not radar; real radar is xcpRadar (XCP Array B).
     ret = structs.RadarData()
     if not self.rcp.can_valid:
       ret.errors.canError = True
@@ -978,7 +979,7 @@ class BoschARadar(RadarInterfaceBase):
       # Sign: AZIMUTH_RAW > center (positive azimuth_rad) is a LEFT-of-center detection in car frame's
       # y axis (left is positive), matching the Nidec RadarPoint.yRel contract. Confirmed against real
       # captures 2026-08-22: a stationary cluster of queued vehicles visible on the left in the road
-      # camera was rendering on the right in both the Qt and raylib radar-track overlays with the
+      # camera was rendering on the right in both the Qt and raylib camera-bank-track overlays with the
       # previously-flipped sign.
       lateral_projection = math.tan if BOSCH_A_USE_TAN_LATERAL_PROJECTION else math.sin
       yRel = dRel * lateral_projection(azimuth_rad)

@@ -63,6 +63,7 @@ from openpilot.starpilot.conditional_mode.status import settings_fingerprint
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.nostalgia import LONGITUDINAL_ONLY_EVENTS, aol_no_entry, paddle_cancel, physical_cancel, saved_enabled as nostalgia_saved_enabled
 from openpilot.starpilot.lateral.low_speed_advisory import LowSpeedAdvisory, advisory_eligible
+from openpilot.starpilot.lateral.lane_change_abort_alerts import lane_change_abort_alert
 from openpilot.starpilot.lateral.lane_change_status_wire import alert_wording, decode as decode_lane_status, fresh_for_model, \
   turn_alert_direction
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
@@ -94,9 +95,8 @@ HKG_ANGLE_LIMIT_WARNING_NS = 200_000_000
 
 
 def suppress_steer_saturated_alert(CP) -> bool:
-  # a modified-EPS Honda reaches full authority routinely, so "steer saturated" is noise there. A future clean
-  # branch may restore openpilot's alert behavior.
-  return CP.brand == "honda" and bool(CP.flags & HondaFlags.EPS_MODIFIED)
+  # an angle-mode Honda reaches full authority routinely, so "steer saturated" is noise there. Stock torque mode keeps the alert.
+  return CP.brand == "honda" and bool(CP.flags & HondaFlags.MEPS_ANGLE_MODE)
 
 
 class SelfdriveD:
@@ -1173,13 +1173,26 @@ class SelfdriveD:
     from openpilot.starpilot.audio.blindspot_alert import ALERT_TYPE as BSM_ALERT, blindspot_alert
     loud, without_lateral = getattr(self, 'blindspot_alert_settings', (False, False))
     blindspot = blindspot_alert(CS, self.sm, loud=loud, without_lateral=without_lateral,
-                                lane_change_blocked=EventName.laneChangeBlocked in self.events.names, now_ns=now_ns)
+                                lane_change_blocked=EventName.laneChangeBlocked in self.events.names, now_ns=now_ns,
+                                car_ns=getattr(self, 'aol_car_state_log_ns', 0),
+                                car_valid=getattr(self, 'conditional_car_state_valid', False))
     if blindspot is not None:
       alerts = [alert for alert in alerts if alert.alert_type != 'laneChangeBlocked/warning']
       self.AM.alerts.pop('laneChangeBlocked/warning', None)
       alerts.append(blindspot)
     else:
       self.AM.alerts.pop(BSM_ALERT, None)
+    # modeld's own blindspot-abort status; the wire's valid_until bounds both warnings.
+    abort_alert = None
+    seen = getattr(self.sm, 'seen', None)  # a stand-in sm in a test has no per-service state: no abort alert then
+    try:
+      if (seen is not None and seen['laneChangeAssistWire'] and
+          self.sm.alive['laneChangeAssistWire'] and self.sm.valid['laneChangeAssistWire']):
+        abort_alert = lane_change_abort_alert(decode_lane_status(self.sm['laneChangeAssistWire']), now_ns)
+    except KeyError:
+      abort_alert = None
+    if abort_alert is not None:
+      alerts.append(abort_alert)
     switchback = bool(self.switchback_capable and self.sm.seen['slcState'] and self.sm.alive['slcState'] and
                       self.sm.valid['slcState'] and self.sm['carControl'].latActive and
                       self.switchback_status.sample_state(self.sm['slcState'], drive_id=drive, now_ns=now_ns,
@@ -1365,7 +1378,7 @@ class SelfdriveD:
 
     Route 000000cc--31744ab7a6 (segs 5/18): a one-tick selfdrived stall ended in a red controlsMismatch
     with no log naming which of the critical sites fired. `ages` is a callable returning {name: ns};
-    it is evaluated inside the guard so a missing attribute can never change behaviour. Logged in ms,
+    it is evaluated inside the guard so a missing attribute can never change behavior. Logged in ms,
     at most one event per branch per second so a persistent fault cannot flood swaglog.
     """
     try:
@@ -1380,6 +1393,33 @@ class SelfdriveD:
                      fault_reason=str(getattr(self, 'aol_fault_reason', '')), **fields)
     except Exception:
       pass
+  def standing_lateral_only_users(self, CS, previous, was_enabled):
+    """Every USER_DISABLE event is the standing stock-longitudinal role of an established Honda LAT-only owner.
+
+    With stock ACC off and AOL steering, cruiseDisabled is present on every frame and
+    pedalPressed on every frame the brake is held. Neither is a new request to stop
+    steering, so neither may turn a single late carState into controlsMismatch
+    (route 0000005e--8e1710e613 segments 80 and 89). A held pedal must already be present: its edge blocks.
+    A cancel press ends stock ACC and leaves lateral on the AOL latch, so the cancel and the cruise-off it
+    causes never block either (route 0000006a--f4e5868a42 segment 193: cancel inside a 37 ms SelfdriveD step)."""
+    if self.CP.brand != 'honda':
+      return False
+    from openpilot.starpilot.aol.transport_pause import stock_lateral_user_event
+    stock_user = stock_lateral_user_event(self.CP)
+    users = [event for event in self.events.to_msg() if event.userDisable]
+    if (stock_user is None or not users or self.active or previous is None or
+        previous.longitudinal_active or previous.desired_longitudinal or
+        not (previous.lateral_active or previous.desired_lateral) or not previous.native_acknowledged or
+        any(event.softDisable or event.immediateDisable for event in users)):
+      return False
+    standing = [event for event in users if event.name != EventName.buttonCancel]
+    if not standing:
+      return True
+    if was_enabled or CS.cruiseState.enabled:
+      return False
+    held_brake = bool((CS.brakePressed or CS.regenBraking) and (self.CS_prev.brakePressed or self.CS_prev.regenBraking))
+    return all(event.name == stock_user or held_brake and event.name == EventName.pedalPressed and
+               event.name in self.events_prev for event in standing)
 
   def _expire_axis_source(self, CS, now_ns):
     if REPLAY or not self.aol_replay or not self.axis_transport_required:
@@ -1449,7 +1489,8 @@ class SelfdriveD:
         getattr(self, 'aol_fault_reason', 'none') in ('none', 'availabilityPause') and
         not self.aol_authority_lost and not self.events.contains(ET.IMMEDIATE_DISABLE) and
         (not self.events.contains(ET.SOFT_DISABLE) or availability_only(self.events.to_msg())) and
-        not self.events.contains(ET.USER_DISABLE)):
+        (not self.events.contains(ET.USER_DISABLE) or
+         not self.aol_stale_source_alert_due(source_ns, now_ns) and self.standing_lateral_only_users(CS, previous, was_enabled))):
       if not self.aol_stale_source_alert_due(source_ns, now_ns):
         # Grace-window choice: pause the commands, hold the engagement, no alert.
         # Route 0000008e--55bbb6ccb6 segment 13 (13.9 min): one carState 29 ms
@@ -1462,6 +1503,11 @@ class SelfdriveD:
         self.aol_stale_alert_deferred = True
         self.aol_fault_reason = 'availabilityPause'
         self.aol_publication_retained_intent = intent
+        if (self.CP.brand == 'honda' and not was_enabled and previous.desired_lateral and previous.native_acknowledged and
+            not previous.desired_longitudinal and not previous.longitudinal_active):
+          # Card keeps its latch through a typed pause only while the axis still says
+          # LAT is wanted and acknowledged; neither field commands any output.
+          self.aol_axis_decision = AxisDecision(desired_lateral=True, native_acknowledged=True)
         return
       self.events.add(EventName.commIssue)
       native = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_session_id)
@@ -1590,6 +1636,9 @@ class SelfdriveD:
           for sample, valid in getattr(self, 'car_state_samples', ())))
       user_disable = any(event.userDisable and event.name != EventName.pedalPressed and not
         (stock_already_off and event.name == EventName.pcmDisable) for event in self.events.to_msg())
+    if user_disable and fresh_successor and self.standing_lateral_only_users(CS, decision, self.enabled):
+      # Our own late step let the lease lapse; the fresh source below still has to prove native LAT.
+      user_disable = False
     if fresh_successor and not user_disable:
       native = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_session_id)
       prior_native = getattr(self, 'aol_published_input_native', None)
@@ -1742,6 +1791,11 @@ class SelfdriveD:
       if not axis_deferred:
         self.aol_sequence = next_sequence
         self.pm.send('aolAxisState', axis_msg)
+        # Route f4: remember when this lease lapsed before its successor, for honda_native_lateral_grant_lost.
+        prev_lease = getattr(self, 'aol_last_axis_lease', None)
+        if prev_lease is not None and now_ns > prev_lease[1]:
+          self.aol_axis_lease_lapse = (prev_lease[1], now_ns, prev_lease[0])
+        self.aol_last_axis_lease = (now_ns, now_ns + 30_000_000)
         # Bind critical history to the actual completed axis publication. The
         # working decision can change again during later source-expiry checks.
         self.aol_published_fault_proof = ((str(axis.sessionId), str(axis.faultReason),
@@ -1886,17 +1940,24 @@ class SelfdriveD:
     from openpilot.starpilot.car.gm.aol import physical_cancel_lateral_allowed, stock_ascm_independent_lateral, cc_independent_lateral_below_engage
     from openpilot.starpilot.car.hyundai.aol import physical_cancel_lateral_allowed as hkg_cancel_lateral_allowed
     from openpilot.starpilot.car.mazda.aol import physical_cancel_lateral_allowed as mazda_cancel_lateral_allowed
+    from openpilot.starpilot.car.honda.aol import (below_engage_lateral_allowed as honda_below_engage_lateral_allowed,
+                                                   physical_cancel_lateral_allowed as honda_cancel_lateral_allowed)
     from openpilot.starpilot.car.ford.aol import physical_cancel_lateral_allowed as ford_cancel_lateral_allowed
-    from openpilot.starpilot.car.honda.aol import physical_cancel_lateral_allowed as honda_cancel_lateral_allowed
     from openpilot.starpilot.car.subaru.aol import sng_standstill_lateral_inhibit
+    from openpilot.starpilot.car.hyundai.aol import raw_longitudinal_withdrawal
     from openpilot.starpilot.aol.dm import lateral_event_context
     from openpilot.starpilot.car.toyota.legacy_lateral import below_engage_lateral_allowed as toyota_below_engage_lateral_allowed
     retained_dm_lateral, lateral_events = lateral_event_context(self, CS, intent, native, now_ns, ordinary_lag)
     reverse_pause = known_reverse_pause(CS, getattr(self, 'car_state_samples', ()))
     if reverse_pause:
       lateral_events = [event for event in lateral_events if event not in (EventName.wrongGear, EventName.reverseGear)]
+    below_entry_speed = EventName.belowEngageSpeed in lateral_events
+    honda_below_entry_speed = below_entry_speed and honda_below_engage_lateral_allowed(
+      self.CP, CS, intent, previously_active=getattr(self, 'aol_ever_active', False))
     return decide_axes(
       standard_lateral=self.active, standard_longitudinal=bool(self.enabled and self.CP.openpilotLongitudinalControl and
+        not honda_below_entry_speed and
+        not raw_longitudinal_withdrawal(self.CP, CS, self.sm, native, session=self.aol_session_id, now_ns=now_ns) and
         not any(event in LONGITUDINAL_ONLY_EVENTS for event in self.events.names) and
         not any(sample.seatbeltUnlatched or sample.doorOpen for sample, _ in getattr(self, 'car_state_samples', ()))),
       intent=intent, native=native, car_state=CS, initialized=self.initialized,
@@ -1924,7 +1985,7 @@ class SelfdriveD:
                                source_ns=getattr(self, 'aol_car_state_log_ns', 0), now_ns=now_ns,
                                axis_session_id=getattr(self, 'aol_session_id', '')),
                            cruise_main_required=getattr(self, 'aol_cruise_main_required', True),
-                           allow_below_engage_speed=bool((is_volt_ascm_longitudinal(self.CP) or
+                           allow_below_engage_speed=honda_below_entry_speed or bool((is_volt_ascm_longitudinal(self.CP) or
                                                         stock_ascm_independent_lateral(self.CP) or
                                                         cc_independent_lateral_below_engage(self.CP, intent,
                                                           enabled=self.enabled, active=self.active)) and
@@ -2046,31 +2107,24 @@ class SelfdriveD:
                 not native.pandaInventory[owners[0]].controlsAllowed and
                 not self.sm['pandaStates'][owners[0]].controlsAllowed)
 
-  def honda_long_withdrawal_pending(self, CS, native, previous, requested, *, now_ns):
-    """Give a Honda LONG-only native withdrawal one card cycle for its driver edge.
+  def honda_native_withdrawn_by_lease_lapse(self, native, now_ns):
+    """True when this native snapshot was taken while selfdrived's own last axis lease had lapsed.
 
-    Route 000000d2--7ea616abbb seg 15 (limited road evidence, one event): the panda saw the
-    wheel CANCEL on CAN and withdrew LONG at 4073.893; carState carried the press 17 ms later
-    and buttonCancel (USER_DISABLE) one step after that. In between, LONG-off with no driver
-    edge was classed lost_permission -> Controls Mismatch. Same race as HONDA_BRAKE_PENDING_NS
-    (route 000000ac seg 14, brake switch) and the same 30 ms bound. Only the critical
-    classification waits: the native mask already blocks LONG, LAT must still be granted, and
-    the stamp is sticky, so one withdrawal gets at most 30 ms and windows never chain. If no
-    pedal/cancel edge arrives in that time, lost_permission fires exactly as before.
+    pandad withdraws both requests when the 30 ms axis lease lapses (AolAxisNegotiator::prepare, aol_protocol.h).
+    Route 000000f4 seg 5 and seg 16 (limited road evidence): axis publications 53 ms and 44.5 ms apart, the 100 ms
+    safety wire sampled inside the gap showed requested=False/allowed=False, and that was classed as a lost grant
+    (authority_lost -> controlsMismatch). It is the host's own lapse, so it is not a lost grant. Bounded: the
+    gap from the last published axis to the next must stay within AOL_STALE_ALERT_NS; a native snapshot taken
+    after the next axis, or any longer gap, is classified exactly as before.
     """
-    from openpilot.starpilot.aol.transport_pause import HONDA_BRAKE_PENDING_NS
-    if native is not None and (native.longitudinalAllowed or not native.requestedLongitudinal):
-      self.aol_honda_long_pending_ns = 0
-    if (native is None or not honda_aol_qualified(self.CP, marked_only=True) or
-        not previous.lateral_active or not previous.longitudinal_active or
-        not requested.desired_longitudinal or not native.requestedLongitudinal or native.longitudinalAllowed or
-        not native.requestedLateral or not native.lateralAllowed or
-        CS.accFaulted or not CS.canValid or CS.canTimeout or
-        any(self.events.contains(kind) for kind in (ET.IMMEDIATE_DISABLE, ET.SOFT_DISABLE))):
-      return False
-    pending_ns = getattr(self, 'aol_honda_long_pending_ns', 0) or now_ns
-    self.aol_honda_long_pending_ns = pending_ns
-    return 0 <= now_ns - pending_ns <= HONDA_BRAKE_PENDING_NS
+    lease = getattr(self, 'aol_last_axis_lease', None)
+    window = None
+    if lease is not None and now_ns > lease[1]:
+      window = (lease[1], now_ns, lease[0])  # lapsed, no successor published yet
+    else:
+      window = getattr(self, 'aol_axis_lease_lapse', None)
+    return bool(window is not None and window[0] < native.observedMonoTime <= window[1] and
+                window[1] - window[2] <= AOL_STALE_ALERT_NS)
 
   def honda_native_lateral_grant_lost(self, CS, native, previous, requested, *, source_current, previous_intent, intent, now_ns):
     """An established host LAT request lost its native grant, not a cold wait."""
@@ -2084,6 +2138,7 @@ class SelfdriveD:
         now_ns - previous_intent.carStateLogMonoTime > INTENT_MAX_AGE_NS or
         native.requestedLateral or native.lateralAllowed or
         prior is None or not prior.requestedLateral or not prior.lateralAllowed or
+        self.honda_native_withdrawn_by_lease_lapse(native, now_ns) or
         getattr(self, 'aol_fault_reason', 'none') != 'none' or
         pause.active or getattr(getattr(self, 'aol_availability_pause', None), 'active', False) or
         CS.brakePressed or CS.regenBraking or CS.gasPressed or CS.steeringPressed or
@@ -2212,13 +2267,12 @@ class SelfdriveD:
       stopped_lateral_withdrawal = bool(source_current and requested.desired_lateral and
         expected_stopped_lateral_denial(self.CP, CS, native, sm=self.sm,
           axis_session_id=self.aol_session_id, now_ns=now_ns))
-      honda_long_pending = self.honda_long_withdrawal_pending(CS, native, previous, requested, now_ns=now_ns)
       lost_permission = bool(lost_honda_lateral_grant or native is not None and not driver_override and (
         previous.lateral_active and requested.desired_lateral and native.requestedLateral and
         not native.lateralAllowed and not stopped_lateral_withdrawal and
         not CS.steeringPressed and not self.events.contains(ET.OVERRIDE_LATERAL) or
         previous.longitudinal_active and requested.desired_longitudinal and native.requestedLongitudinal and
-        not native.longitudinalAllowed and not ordinary_long_withdrawal and not honda_long_pending and
+        not native.longitudinalAllowed and not ordinary_long_withdrawal and
         not self.events.contains(ET.OVERRIDE_LONGITUDINAL)))
       if not hasattr(self, 'aol_transport_pause'):
         self.aol_transport_pause = TransportPause(self.CP, self.aol_session_id)

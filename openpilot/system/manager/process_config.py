@@ -16,21 +16,27 @@ from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
 
+
 def driverview(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started or params.get_bool("IsDriverViewEnabled")
+
 
 def notcar(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and CP.notCar
 
+
 def iscar(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not CP.notCar
+
 
 def logging(started: bool, params: Params, CP: car.CarParams) -> bool:
   run = (not CP.notCar) or not params.get_bool("DisableLogging")
   return started and run
 
+
 def ublox_available() -> bool:
   return os.path.exists('/dev/ttyHS0') and not os.path.exists('/persist/comma/use-quectel-gps')
+
 
 def ublox(started: bool, params: Params, CP: car.CarParams) -> bool:
   use_ublox = ublox_available()
@@ -38,45 +44,74 @@ def ublox(started: bool, params: Params, CP: car.CarParams) -> bool:
     params.put_bool("UbloxAvailable", use_ublox, block=True)
   return started and use_ublox
 
+
 def joystick(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("JoystickDebugMode")
+
 
 def not_joystick(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not params.get_bool("JoystickDebugMode")
 
+
 def long_maneuver(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("LongitudinalManeuverMode")
+
 
 def lat_maneuver(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("LateralManeuverMode")
 
+
 def not_long_maneuver(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not params.get_bool("LongitudinalManeuverMode")
+
 
 def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()
 
+
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
+
 
 def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started
 
-def reproject(started: bool, params: Params, CP: car.CarParams) -> bool:
-  # The session is chosen as soon as the onroad process graph is evaluated, then latched for the drive, so a
-  # Chestnut that drops for a moment does not flip modeld's camera source underneath it.
+
+_xcpd_latch: bool | None = None
+
+
+def xcpd_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # The param is read once per onroad session, so a mid-drive toggle neither starts xcpd late nor kills it and leaves
+  # the drive with no XCP reads at all.
+  # The CarParams checks stay live: at the first onroad tick manager's carParams is not yet published for this drive.
+  global _xcpd_latch
   if not started:
+    _xcpd_latch = None
     return False
-  from openpilot.selfdrive.modeld.reproject_config import select_reproject_session
-  return select_reproject_session(params)
+  if _xcpd_latch is None:
+    _xcpd_latch = params.get_bool("AlphaHondaXcpDaemon")
+  return _xcpd_latch and _xcpd_car_ok(CP)
+
+
+def _xcpd_car_ok(CP: car.CarParams) -> bool:
+  from opendbc.car.honda.values import HondaFlags
+  return (
+    CP.brand == "honda"
+    and bool(CP.flags & HondaFlags.BOSCH)
+    and not bool(CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD))
+    and not bool(CP.passive)
+  )
+
 
 
 def steering_learning(started: bool, params: Params, CP: car.CarParams) -> bool:
   if not started:
-    return False
+    return True  # Parked route analysis; current preference is checked before any tune write.
   from openpilot.starpilot.lateral.learning_preferences import read_preference
+
   preference = read_preference(params, CP)
   return preference.valid and preference.enabled
+
 
 def vision_slc_development(started: bool, params: Params, CP: car.CarParams) -> bool:
   from openpilot.starpilot.speed_limits.vision.gate import wanted
@@ -85,33 +120,43 @@ def vision_slc_development(started: bool, params: Params, CP: car.CarParams) -> 
 def galaxy_local(started: bool, params: Params, CP: car.CarParams) -> bool:
   return os.getenv("STARPILOT_GALAXY_DISABLE") != "1"
 
+
 def starport_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
   from openpilot.starpilot.system.starport.settings import enabled
+
   return COMMA_HARDWARE and platform.system() == "Linux" and enabled(params)
+
 
 def spotify_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
   from openpilot.starpilot.soloist.paths import enabled
+
   return COMMA_HARDWARE and platform.system() == "Linux" and enabled()
+
 
 def jetlink_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
   if not COMMA_HARDWARE or platform.system() != 'Linux':
     return False
   from openpilot.starpilot.system.jetlink.lifecycle import enabled
+
   return enabled(params)
+
 
 def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("NavigationEnabled")
 
+
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
+
 
 def sentry_motion(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and sentry_enabled(params)
 
+
 def vasm_monitor(started: bool, params: Params, CP: car.CarParams) -> bool:
   model_path = os.getenv("STARPILOT_VASM_MODEL_PATH", str(DEFAULT_MODEL_PATH))
-  return (started and bool(model_path) and os.path.isabs(model_path) and os.path.isfile(model_path) and
-          vasm_enabled(params, development=True))
+  return started and bool(model_path) and os.path.isabs(model_path) and os.path.isfile(model_path) and vasm_enabled(params, development=True)
+
 
 def vasm_or_vision_slc(started: bool, params: Params, CP: car.CarParams) -> bool:
   # The speed-limit sign reader runs as a thread of the V-ASM process: one Python with numpy+cv2 instead of two
@@ -120,6 +165,7 @@ def vasm_or_vision_slc(started: bool, params: Params, CP: car.CarParams) -> bool
 
 def sensord_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started or sentry_motion(started, params, CP)
+
 
 def parked_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and camera_requested()
@@ -132,36 +178,33 @@ def parked_clip(started: bool, params: Params, CP: car.CarParams) -> bool:
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
 
+
 def or_(*fns):
   return lambda *args: operator.or_(*(fn(*args) for fn in fns))
+
 
 def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
 
+
 procs = [
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid"),
-
   NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], logging),
   NativeProcess("encoderd", "openpilot/system/loggerd", ["./encoderd"], only_onroad,
                 restart_on_exit=True, wait_for=("stream_encoderd",)),
   NativeProcess("stream_encoderd", "openpilot/system/loggerd", ["./encoderd", "--stream"], or_(or_(livestream, notcar), parked_clip),
                 wait_for=("encoderd",)),
   PythonProcess("logmessaged", "openpilot.system.logmessaged", always_run),
-
   NativeProcess("camerad", "openpilot/system/camerad", ["./camerad"], or_(or_(driverview, livestream), parked_camera), enabled=not WEBCAM),
   PythonProcess("webcamerad", "openpilot.system.camerad.webcam.camerad", or_(driverview, parked_camera), enabled=WEBCAM),
   PythonProcess("proclogd", "openpilot.system.proclogd", only_onroad, enabled=platform.system() != "Darwin"),
   PythonProcess("journald", "openpilot.system.journald", only_onroad, platform.system() != "Darwin"),
   PythonProcess("micd", "openpilot.system.micd", iscar),
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
-
   ModeldProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
-  PythonProcess("reprojectd", "openpilot.selfdrive.modeld.reprojectd", reproject, enabled=COMMA_HARDWARE),
-  PythonProcess("reprojectcalibd", "openpilot.selfdrive.modeld.reprojectcalibd", reproject, enabled=COMMA_HARDWARE),
   PythonProcess("navd", "openpilot.selfdrive.navigation.navd", navigation),
   PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", navigation),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", driverview, enabled=(WEBCAM or not PC)),
-
   PythonProcess("sensord", "openpilot.system.sensord.sensord", sensord_run, enabled=not PC, restart_on_exit=True),
   PythonProcess("sentry_motion", "openpilot.starpilot.sentry_mode.runtime", sentry_motion, enabled=not PC),
   PythonProcess("vasm_monitor", "openpilot.starpilot.spot_monitor.runtime", vasm_or_vision_slc),
@@ -169,18 +212,32 @@ procs = [
   PythonProcess("navigationd", "openpilot.starpilot.navigation.runtime", always_run),
   PythonProcess("navtilesd", "openpilot.starpilot.navigation.navtilesd", always_run, enabled=platform.system() == "Linux"),
   PythonProcess("galaxy", "openpilot.starpilot.galaxy.managed", galaxy_local),
-  PythonProcess("galaxy_phone", "openpilot.starpilot.galaxy_bluetooth.bootstrap", galaxy_local,
-                enabled=COMMA_HARDWARE and not os.environ.get("OPENPILOT_PREFIX"), restart_on_exit=True),
-  PythonProcess("replay_owner", "openpilot.starpilot.replay.owner", only_offroad,
-                enabled=platform.system() == "Linux", restart_on_exit=True),
-  PythonProcess("galaxy_hotspot", "openpilot.starpilot.galaxy.hotspot_daemon", galaxy_local,
-                enabled=COMMA_HARDWARE and not os.environ.get('OPENPILOT_PREFIX'), restart_on_exit=True),
-  PythonProcess("companion_uplink", "openpilot.starpilot.galaxy.companion_uplink_daemon", galaxy_local,
-                enabled=COMMA_HARDWARE and not os.environ.get('OPENPILOT_PREFIX'), restart_on_exit=True),
-  JetlinkProcess("jetlinkd", "openpilot.starpilot.models.jetlink_adapter", jetlink_enabled, enabled=COMMA_HARDWARE,
-                 restart_on_exit=True),
-  PythonProcess("starportd", "openpilot.starpilot.system.starport.daemon", starport_enabled, enabled=COMMA_HARDWARE,
-                restart_on_exit=True),  # boot can race bluetoothd (NoSuchUnit)
+  PythonProcess(
+    "galaxy_phone",
+    "openpilot.starpilot.galaxy_bluetooth.bootstrap",
+    galaxy_local,
+    enabled=COMMA_HARDWARE and not os.environ.get("OPENPILOT_PREFIX"),
+    restart_on_exit=True,
+  ),
+  PythonProcess("replay_owner", "openpilot.starpilot.replay.owner", only_offroad, enabled=platform.system() == "Linux", restart_on_exit=True),
+  PythonProcess(
+    "galaxy_hotspot",
+    "openpilot.starpilot.galaxy.hotspot_daemon",
+    galaxy_local,
+    enabled=COMMA_HARDWARE and not os.environ.get('OPENPILOT_PREFIX'),
+    restart_on_exit=True,
+  ),
+  PythonProcess(
+    "companion_uplink",
+    "openpilot.starpilot.galaxy.companion_uplink_daemon",
+    galaxy_local,
+    enabled=COMMA_HARDWARE and not os.environ.get('OPENPILOT_PREFIX'),
+    restart_on_exit=True,
+  ),
+  JetlinkProcess("jetlinkd", "openpilot.starpilot.models.jetlink_adapter", jetlink_enabled, enabled=COMMA_HARDWARE, restart_on_exit=True),
+  PythonProcess(
+    "starportd", "openpilot.starpilot.system.starport.daemon", starport_enabled, enabled=COMMA_HARDWARE, restart_on_exit=True
+  ),  # boot can race bluetoothd (NoSuchUnit)
   PythonProcess("spotifyd", "openpilot.starpilot.soloist.supervisor", spotify_enabled, enabled=COMMA_HARDWARE, restart_on_exit=True),
   # Boot can race the audio device; selfdrived blocks engagement while soundd is down.
   PythonProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview, restart_on_exit=True),
@@ -190,11 +247,12 @@ procs = [
   NativeProcess("_pandad", "openpilot/selfdrive/pandad", ["./pandad"], always_run, enabled=False),
   PythonProcess("calibrationd", "openpilot.selfdrive.locationd.calibrationd", only_onroad),
   PythonProcess("torqued", "openpilot.selfdrive.locationd.torqued", only_onroad),
-  PythonProcess("steerlearnerd", "openpilot.starpilot.flm.steerlearnerd", steering_learning, restart_on_exit=True),
+  PythonProcess("steerlearnerd", "openpilot.starpilot.flm.offroad_daemon", steering_learning, restart_on_exit=True),
   PythonProcess("controlsd", "openpilot.selfdrive.controls.controlsd", and_(not_joystick, iscar)),
   PythonProcess("joystickd", "openpilot.tools.joystick.joystickd", or_(joystick, notcar)),
   PythonProcess("selfdrived", "openpilot.selfdrive.selfdrived.selfdrived", only_onroad),
   PythonProcess("card", "openpilot.selfdrive.car.card", only_onroad),
+  PythonProcess("xcpd", "openpilot.starpilot.car.honda.xcpd", xcpd_enabled),
   PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
   PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
@@ -213,7 +271,6 @@ procs = [
   PythonProcess("tombstoned", "openpilot.system.tombstoned", always_run, enabled=not PC),
   PythonProcess("updated", "openpilot.system.updated.updated", only_offroad, enabled=not PC),
   PythonProcess("uploader", "openpilot.system.loggerd.uploader", always_run),
-
   # debug procs
   PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", or_(livestream, notcar)),
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(joystick, iscar)),

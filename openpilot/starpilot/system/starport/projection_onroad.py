@@ -4,12 +4,14 @@ from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+import math
 import time
 
 from openpilot.starpilot.system.starport.identity import EXPIRY_WARNING_DAYS
 from openpilot.starpilot.system.starport.projection_exit import ProjectionExit
 from openpilot.starpilot.system.starport.projection_geometry import FALLBACK_VIEWPORT
 from openpilot.starpilot.system.starport.projection_map_lease import MapLeaseWriter
+from openpilot.starpilot.ui.long_state import LONG_LABELS, icbm_on, lane_style, long_state
 from openpilot.starpilot.ui.radar_points import radar_points_enabled
 
 CERTIFICATE_NOTICE_NS = 10_000_000_000  # how long the expiry heads-up stays at the start of a drive
@@ -21,6 +23,7 @@ DRIVER_MONITOR_HOLD_NS = 350_000_000
 # freed once navigation has been off this long, so a brief gap in the navigation state keeps it.
 MAP_RELEASE_AFTER_NAVIGATION_NS = 10_000_000_000
 STANDBY_LOGO = Path(__file__).parents[3] / 'selfdrive/assets/images/starpilot_logo.png'
+LEAD_PILL_PLACEMENT = 'speed'  # preview switch: 'speed' = centred under the current-speed readout, 'badge' = right of the lead badge
 BUBBLE_REDUNDANT_ALERTS = frozenset(('preLaneChangeLeft', 'preLaneChangeRight', 'laneChange',
                                      'laneChangeBlocked', 'laneChangeBlockedLoud'))
 
@@ -150,12 +153,14 @@ def native_dependencies():
                          font_role=FontRole, profile=Profile, font_directory=default_font_directory,
                          adapter=RuntimeSnapshotAdapter, current_message=current_message, display_message=display_message,
                          shell_mode=ShellMode, pip_renderer=PiPRenderer, read_pip=read_pip, pip_signals=Signals,
+                         pip_warning=PiPWarningSource, read_vasm=read_vasm_preferences, clock_pair_ns=clock_pair_ns,
+                         car_schema=car_schema,
                          pip_rect=Rect, pip_widgets=CAMERA_WIDGETS, placement=placement, widget_size=widget_size,
                          alert=OnroadAlert, alert_size=AlertSize, map_overlay=MapOverlay, map_feed=MapFeed,
                          favorites=ProjectionFavorites, standby_logo=standby_logo, now_playing_feed=ProjectionNowPlayingFeed,
                          now_playing_control=music_control,
                          jetlink_feed=JetlinkStatusFeed, vasm_source=PiPWarningSource,
-                         read_vasm=read_vasm_preferences, clock_pair=clock_pair_ns, car_schema=car_schema)
+                         clock_pair=clock_pair_ns)
 
 
 class ProjectionOnroad:
@@ -203,7 +208,9 @@ class ProjectionOnroad:
       if model_renderer is not None:
         # The lead distance label otherwise asks gui_app for a font this process never loads (crashed 2026-10-24).
         model_renderer.lead_font = self.fonts.font(native.font_role.SEMI_BOLD)
-        model_renderer.lead_chevron_color = native.rl.Color(255, 140, 30, 255)
+        from openpilot.starpilot.ui.lead_display_filter import LeadDisplayFilter
+        model_renderer.lead_info_filter = LeadDisplayFilter()  # smooth the distance / speed numbers
+        model_renderer.lead_bar = True  # upstream straight white bar; lead_chevron_color stays None
       self._resources.callback(self._close_camera)
       self.onroad = self.create_view(native.onroad, self.fonts, camera_layer=self._camera_layer, viewport=viewport)
       self._resources.callback(self._close_onroad)
@@ -239,9 +246,14 @@ class ProjectionOnroad:
       self.pip = None
       self._pip_saved = None
       self._pip_read_ns = None
+      self._vasm_saved = None
+      self.pip_warning = None
       if getattr(native, 'pip_renderer', None) is not None:
         self.pip = native.pip_renderer("bubble")
         self._resources.callback(self.pip.close)
+        if getattr(native, 'pip_warning', None) is not None:
+          self.pip_warning = native.pip_warning()
+          self._resources.callback(self.pip_warning.close)
         self.onroad.pip_layer = self._pip_layer
       self.vasm = native.vasm_source() if getattr(native, 'vasm_source', None) is not None else None
       if self.vasm is not None:
@@ -281,7 +293,7 @@ class ProjectionOnroad:
     """The car screen's own look over the shared view, also used by The Galaxy's layout preview."""
     from openpilot.starpilot.system.starport import projection_theme
     # The shared (shorter) UnifiedSpeedWidget card draws, with its own Accept / Decline controls.
-    view.steering_wheel = projection_theme.AtomBadge()
+    view.steering_wheel = projection_theme.ModeBadge(view.steering_wheel, Path(__file__).parents[3] / 'selfdrive/assets')
     view.extra_overlays = overlay
 
   def _close_camera(self):
@@ -303,7 +315,67 @@ class ProjectionOnroad:
       wheel._texture = None
     self.onroad.close()
 
+  def _draw_lead_pill(self, content, state):
+    """The HUD's lead '<distance>   <speed>' pill, which the camera-only layer skips (selfdrive/ui/onroad/hud_renderer.py)."""
+    model_renderer = getattr(self.camera, 'model_renderer', None)
+    readout = getattr(model_renderer, 'hud_lead', None)
+    self._log_lead_pill(model_renderer, readout)
+    if readout is None:
+      return
+    from openpilot.selfdrive.ui.onroad.hud_renderer import draw_lead_pill
+    semi, bold = self.fonts.font(self.native.font_role.SEMI_BOLD), self.fonts.font(self.native.font_role.BOLD)
+    scale = content.width / 1800
+    anchor = self._theme.badge_anchor(state, content) if LEAD_PILL_PLACEMENT == 'badge' else None
+    if anchor is not None:  # B: right of the lead badge, level with its middle
+      top, bottom = self._theme.badge_extent(content)
+      ink_right = self._theme._anchored_ink(content, anchor)[2]
+      draw_lead_pill(semi, bold, readout, ink_right + 24 * scale, anchor[1] + (bottom - top) / 2, scale * .85, 'left', 'middle', balanced=True)
+    else:  # A: centred on the current-speed number, the same gap under its unit as the unit sits under the number
+      speed = self.onroad.current_speed
+      # ui/onroad.py _large draws the readout in content shifted right by right_shift / 2 (right_shift = content.width - 1800)
+      shifted = self.native.rl.Rectangle(content.x + (content.width - 1800) / 2, content.y, content.width, content.height)
+      center, unit_bottom = speed.below(shifted, state)
+      draw_lead_pill(semi, bold, readout, center, unit_bottom + speed.NUMBER_TO_UNIT, scale, balanced=True)
+
+  def _log_lead_pill(self, model_renderer, readout):
+    """Once per 2 s, why the lead pill is or is not showing. Never raises."""
+    try:
+      now = time.monotonic()
+      if now - getattr(self, '_lead_pill_logged', -1e9) < 2.0:
+        return
+      self._lead_pill_logged = now
+      from openpilot.common.swaglog import cloudlog
+      dbg = getattr(model_renderer, '_lead_dbg', None) or {}
+      cloudlog.info("starport lead_pill readout=%r radarState_valid=%s leadOne_present=%s lead_filter=%r show_lead=%s path_x_len=%s" % (
+        readout, dbg.get('valid'), dbg.get('present'), dbg.get('filter'), dbg.get('show_lead'), dbg.get('path_n')))
+    except Exception:
+      pass
+
+  XCP_MAX_AGE, XCP_MATCH_M = .25, 4.  # s since the last xcpRadar; m between the XCP lead slot and radarState's dRel
+
+  def _xcp_lead_speed(self, d_rel: float) -> float:
+    """The lead's own speed from xcpd's raw radar RAM read, when xcpd is running, fresh, and its lead is the same car
+    radarState follows (op_lead, measured, within XCP_MATCH_M). NaN otherwise, so LeadTrend falls back to vEgo + vRel."""
+    try:
+      if getattr(self, '_xcp_sm', None) is None:
+        import cereal.messaging as messaging
+        self._xcp_sm = messaging.SubMaster(['xcpRadar'])
+      sm = self._xcp_sm
+      sm.update(0)
+      if sm.recv_frame['xcpRadar'] == 0 or time.monotonic() - sm.recv_time['xcpRadar'] > self.XCP_MAX_AGE:
+        return math.nan
+      x = sm['xcpRadar']
+      if x.leadSource != 'op_lead' or not 0 <= x.leadSlot:
+        return math.nan
+      slot = next((t for t in x.targets if t.slot == x.leadSlot), None)
+      if slot is None or not slot.measured or abs(slot.dRelM - d_rel) > self.XCP_MATCH_M:
+        return math.nan
+      return float(x.vEgo + slot.vRelMps)
+    except Exception:
+      return math.nan
+
   def _theme_overlay(self, content, state):
+    # Lead pill removed from the car screen (Peter 2026-12-03: too crowded); the HUD still draws it.
     appearance = getattr(state, 'appearance', None)
     lead_present, lead = False, None
     if appearance is not None and appearance.show_lead_indicator:
@@ -311,10 +383,35 @@ class ProjectionOnroad:
       one = sm['radarState'].leadOne
       lead_present = bool(one.present)
       if lead_present:
-        lead = self._theme.LeadView(float(one.dRel), float(one.vRel), float(one.aLeadK), float(sm['carState'].vEgo))
+        lead = self._theme.LeadView(float(one.dRel), float(one.vRel), float(one.aLeadK), float(sm['carState'].vEgo),
+                                    self._xcp_lead_speed(float(one.dRel)))
     trend = self._lead_trend.update(lead)
+    ui = self.native.ui_state
+    long_label, max_text = self._long_chips(ui, state)
+    self.long_label = long_label
+    # Lane lines show the steering state only: lateral is carControl.latActive (or the armed always-on-lateral latch), and
+    # 'override' means the driver is turning the wheel while lateral is on. state.driver_override_active also fires on gas
+    # pressed under cruise, which greyed the lines while LKAS was on.
+    lateral = bool(state.lateral_active) or state.aol_latched is True
+    try:
+      steering_pressed = bool(ui.sm['carState'].steeringPressed)
+    except (AttributeError, KeyError, TypeError):
+      steering_pressed = False
+    lane = lane_style(lateral, bool(state.cruise_active), lateral and steering_pressed)
     self._theme.overlay(self.fonts, content, state, driving_mode_label(state), lead_present, self._vasm_warning(),
-                        lead=lead, trend=trend, personality=getattr(self.native.ui_state, 'personality', None))
+                        lead=lead, trend=trend, personality=getattr(self.native.ui_state, 'personality', None),
+                        lane_state=lane, long_label=long_label, max_text=max_text)
+
+  def _long_chips(self, ui, state):
+    """('Alpha Long' | 'Stock Long + ICBM' | 'Stock Long' | None, ICBM MAX text or None) for the overlay."""
+    engaged = bool(state.engaged or state.stock_cruise_active)
+    on = icbm_on(ui.CP, ui.params) if ui.CP is not None else False
+    kind = long_state(ui.CP, engaged, on) if ui.CP is not None else None
+    cruise = state.cruise_kph
+    max_text = None
+    if kind == 'icbm' and cruise is not None and 0 < cruise < 255:
+      max_text = str(round(cruise)) if state.metric else str(round(cruise * 0.621371))
+    return LONG_LABELS.get(kind), max_text
 
   def _vasm_warning(self):
     native = self.native
@@ -336,8 +433,13 @@ class ProjectionOnroad:
   def _camera_layer(self, rect, state):
     # The car screen's own lead choices; without them the marker stays off rather than following the comma.
     appearance = getattr(state, 'appearance', None)
-    lead_display = ((appearance.show_lead_indicator, int(appearance.lead_info_mode), appearance.lead_info_metric)
-                    if appearance is not None else (False, 0, None))
+    # The speed/distance pill is on by default here (the comma keeps its own choice): with the marker on, an
+    # info mode of Off still shows the pill. The pill carries both numbers, so the mode only gates it.
+    lead_display = (False, 0, None)
+    if appearance is not None:
+      mode = int(appearance.lead_info_mode)
+      lead_display = (appearance.show_lead_indicator, max(mode, 1) if appearance.show_lead_indicator else mode,
+                      appearance.lead_info_metric)
     self.camera.render_camera_model_layer(rect, camera_view=state.appearance.camera_view,
                                           reverse_driver=state.reverse_driver_camera,
                                           road_style=self._theme.road_style(state.customization['roadColors']['large']), lead_display=lead_display,
@@ -365,14 +467,9 @@ class ProjectionOnroad:
     else:
       self._monitor_pair = None
       self._monitor_pair_ns = None
-    self.native.rl.rl_push_matrix()
-    self.native.rl.rl_translatef(0, self.height - 1080, 0)
-    try:
-      self.monitor.render(state, monitor=monitor, driver=driver,
-                          fresh=monitor is not None and driver is not None,
-                          onroad=ui.is_onroad())
-    finally:
-      self.native.rl.rl_pop_matrix()
+    self.monitor.render(state, monitor=monitor, driver=driver,
+                        fresh=monitor is not None and driver is not None,
+                        onroad=ui.is_onroad(), y_offset=self.height - 1080)
 
   def _ensure_map_feed(self):
     """While a layout places the map: the GPS and route feed only, so the map starts warm when navigation does."""
@@ -485,6 +582,7 @@ class ProjectionOnroad:
     now_ns = time.monotonic_ns()
     if self._pip_read_ns is None or not 0 <= now_ns - self._pip_read_ns < 1_000_000_000:
       self._pip_saved = native.read_pip(native.ui_state.params)
+      self._vasm_saved = native.read_vasm(native.ui_state.params) if self.pip_warning is not None else None
       self._pip_read_ns = now_ns
     saved = self._pip_saved
     # AA can show warnings with the comma preview off; only crops and mirroring are shared.
@@ -497,11 +595,22 @@ class ProjectionOnroad:
     ui = native.ui_state
     # Display freshness: carState is 100 Hz, so the 20 ms control window often lapses within one drawn frame.
     car = native.display_message(ui.sm, 'carState', now_ns, after_frame=ui.started_frame)
+    vasm = self._vasm_saved
+    pair = native.clock_pair_ns() if car is not None and self.pip_warning is not None else None
+    vasm_enabled = (self.pip_warning is not None and car is not None and car.canValid and
+                    car.gearShifter == native.car_schema.CarState.GearShifter.drive and
+                    pair is not None and vasm is not None and vasm.readable and vasm.valid and vasm.preferences.enabled)
+    left_warning, right_warning = (False, False)
+    if self.pip_warning is not None:
+      left_warning, right_warning = self.pip_warning.sample(
+        enabled=vasm_enabled, settings_fingerprint=vasm.fingerprint if vasm_enabled else "",
+        now_mono_ns=pair[0] if pair is not None else 0, now_boot_ns=pair[1] if pair is not None else 0)
     signals = native.pip_signals(car is not None,
                                  bool(car.leftBlinker) if car is not None else False,
                                  bool(car.rightBlinker) if car is not None else False,
                                  bool(car.leftBlindspot) if car is not None else False,
-                                 bool(car.rightBlindspot) if car is not None else False)
+                                 bool(car.rightBlindspot) if car is not None else False,
+                                 left_warning, right_warning)
     placements = {}
     for side, key in zip(('left', 'right'), native.pip_widgets, strict=True):
       position = native.placement(state.customization, 'large', key)
@@ -642,7 +751,9 @@ class ProjectionOnroad:
       self.onroad.render(self._state)
       if self.favorites is not None:
         self.favorites.draw_cancel(self.native.rl, self._state)
-      self.fonts.draw('StarPilot', self.native.font_role.BRAND, 30, self.width - 210, self.height - 90)
+      self._theme.draw_halo_text(self.fonts, 'StarPilot', self.native.font_role.BRAND, 30, self.width - 210, self.height - 90)
+      self._theme.draw_long_label(self.fonts, self.native.font_role.BRAND, self._state, getattr(self, 'long_label', None),
+                            self.width - 210, self.height - 90)
     else:
       self._state = None
       if self.favorites is not None:

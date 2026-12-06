@@ -119,6 +119,7 @@ class AugmentedRoadView(CameraView):
 
     # Draw all UI overlays
     self.model_renderer.render(self._content_rect)
+    self._hud_renderer.lead_readout = self.model_renderer.hud_lead  # this frame's value: the model renders first
     self._hud_renderer.render(self._content_rect)
     self.alert_renderer.render(self._content_rect)
     self.driver_state_renderer.render(self._content_rect)

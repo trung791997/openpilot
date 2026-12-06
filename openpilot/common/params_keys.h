@@ -37,12 +37,14 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SubaruStopStartOff", {PERSISTENT, BOOL, "0"}},
     {"SubaruSNG", {PERSISTENT, BOOL, "0"}},
     {"SubaruRedneckCruise", {PERSISTENT, BOOL, "0"}},
+    {"ICBM", {PERSISTENT, BOOL, "0"}},
     {"VoltSNG", {PERSISTENT, BOOL, "0"}},
     {"GMAutoHold", {PERSISTENT, BOOL, "0"}},
     {"VoltOnePedalMode", {PERSISTENT, BOOL, "0"}},
     {"RadarRecoveryAlert", {PERSISTENT, BOOL, "0"}},
     {"HondaBoschARadar", {PERSISTENT, BOOL, "1"}},
-    {"HondaBoschRadarHook", {PERSISTENT, BOOL, "0"}},
+    {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "0"}},
+    {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"HondaWindFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"FordHandsFreeCluster", {PERSISTENT, BOOL, "0"}},
@@ -233,6 +235,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AlphaLongitudinalEnabled", {PERSISTENT, BOOL}},
     {"ExperimentalMode", {PERSISTENT, BOOL}},
     {"ExperimentalSpeedNudge", {PERSISTENT, BOOL, "1"}},
+    {"SetSpeedAssist", {PERSISTENT, BOOL, "0"}},
     {"FirmwareQueryDone", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, BOOL}},
     {"ForcePowerDown", {PERSISTENT, BOOL}},
     {"GitBranch", {PERSISTENT, STRING}},
@@ -330,6 +333,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HideDMIcon", {PERSISTENT, BOOL, "0"}},
     {"HidePersonalityAlerts", {PERSISTENT, BOOL, "0"}},
     {"ShowSpeedLimits", {PERSISTENT, BOOL, "1"}},
+    {"CabinWhiteBalance", {PERSISTENT, BOOL, "1"}},
+    {"ExperimentalEngage66Mph", {PERSISTENT, BOOL, "1"}},
     {"SLCConfirmation", {PERSISTENT, BOOL, "0"}},
     {"SLCAdvanceSeconds", {PERSISTENT, INT, "0"}},
     {"SLCConfirmationHigher", {PERSISTENT, BOOL, "0"}},
@@ -391,9 +396,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"UptimeOnroad", {PERSISTENT, FLOAT, "0.0"}},
     {"ChestnutActive", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_IGNITION_ON, BOOL}},
     {"ChestnutLoading", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_IGNITION_ON, BOOL}},
-    {"ReprojectRotation", {PERSISTENT, JSON}},  // fitted 3X narrow->wide camera rotation (reprojectcalibd)
-    {"ModelLateralSource", {CLEAR_ON_MANAGER_START | DONT_LOG, STRING}},  // Night Star: modeld's lateral source, see selfdrive/modeld/lateral_source.py
-    {"ReprojectSessionActive", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION | DONT_LOG, BOOL}},
     {"JetlinkMode", {PERSISTENT, INT, "0"}},
     {"JetlinkChargePhone", {PERSISTENT, BOOL, "0"}},
     {"JetlinkModel", {PERSISTENT, JSON}},
@@ -402,34 +404,12 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"Version", {PERSISTENT, STRING}},
 
-    // Honda modified-EPS controller (selfdrive/controls/lib/latcontrol_honda_eps.py)
-    {"HondaEpsAngleRateLimit", {PERSISTENT, INT, "300"}},  // deg/s ceiling on desired wheel-angle slew; 0 disables
-    {"HondaEpsFirmwareVgr", {PERSISTENT, BOOL, "0"}},  // cars without a yaw-fitted rack map: use the EPS firmware A (position) VGR table
-    {"HondaOverrideFadeUpSecs", {PERSISTENT, FLOAT, "0.5"}},  // fixed by design; no settings UI
+    // Honda angle mode (opendbc/car/honda/honda_meps_angle_mode.py, modified_eps.py)
+    {"HondaEpsAngleRateLimit", {PERSISTENT, INT, "170"}},  // deg/s ceiling on desired wheel-angle slew (EPS slew ~170); 0 disables
+    {"HondaMepsAngleMode", {PERSISTENT, BOOL, "1"}},  // modified-EPS angle mode (EPS build 0x15): steer by angle; read at car start. Was HondaClarityAngleMode (migrated once, honda_eps_settings)
+    {"NrdrClarityAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Clarity angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad)
     {"DisableSeatbeltCheck", {PERSISTENT, BOOL, "0"}},  // Night Star: card clears seatbeltUnlatched
-    {"HondaTorqueOutputLowPassFilter", {PERSISTENT, BOOL, "1"}},  // on unless set off (vfn seeded it on at first start)
-    {"HondaTorqueOutputLpfTauHighway", {PERSISTENT, FLOAT, "0.01"}},
-    {"HondaTorqueOutputLpfTauLowSpeed", {PERSISTENT, FLOAT, "0.07"}},
-    {"HondaTorqueOutputLpfTauStandard", {PERSISTENT, FLOAT, "0.05"}},
-    // Honda modified-EPS steering in the car controller and car state (opendbc/car/honda/modified_eps.py)
-    {"HondaDriverOverrideThreshold", {PERSISTENT, INT, "2000"}},  // driver torque for steeringPressed on a modified EPS (stock 1200)
-    {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; no steering torque below this
-    {"HondaOverrideFadeDownSecs", {PERSISTENT, FLOAT, "0.0"}},  // fixed by design; no settings UI
-    {"HondaOverrideTorqueScale", {PERSISTENT, INT, "0"}},  // percent of torque kept while the driver overrides
-    {"HondaDriverAssistDuringOverride", {PERSISTENT, BOOL, "0"}},
-    {"HondaSteerDeltaLimiter", {PERSISTENT, BOOL, "0"}},  // the stock steer rate limit, opt-in on a modified EPS
-    {"HondaSteerDeltaUp", {PERSISTENT, FLOAT, "3.0"}},
-    {"HondaSteerDeltaDown", {PERSISTENT, FLOAT, "3.0"}},
-
-    // Modified-EPS PID fine trim, percent per speed band (selfdrive/controls/lib/latcontrol_honda_modified_pid.py).
-    // The base banding is in interface.py; these stay 100 (I: 20 low / 0 highway) unless trimming.
-    {"LatPScaleLowSpeed", {PERSISTENT, INT, "100"}},
-    {"LatPScaleStandard", {PERSISTENT, INT, "100"}},
-    {"LatPScaleHighway", {PERSISTENT, INT, "100"}},
-    {"LatIScaleLowSpeed", {PERSISTENT, INT, "20"}},
-    {"LatIScaleStandard", {PERSISTENT, INT, "100"}},
-    {"LatIScaleHighway", {PERSISTENT, INT, "0"}},
-    {"LatFScaleLowSpeed", {PERSISTENT, INT, "100"}},
-    {"LatFScaleStandard", {PERSISTENT, INT, "100"}},
-    {"LatFScaleHighway", {PERSISTENT, INT, "100"}},
+    {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
+    // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
+    {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
 };

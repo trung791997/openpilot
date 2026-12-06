@@ -59,6 +59,7 @@ class RadarInterface(RadarInterfaceBase):
     return rr
 
   def _update(self, updated_messages):
+    # Bosch-A: radarTracks carries the Honda camera's object bank (0x280-0x2FF, bus 2), not radar; real radar is xcpRadar (XCP Array B).
     if self.bosch_a is not None:
       return self.bosch_a._update_bosch_a(updated_messages)
     ret = structs.RadarData()

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, tzinfo
+import ctypes
 import hashlib
 import json
 import math
@@ -89,6 +90,15 @@ def _valid_record(value: object) -> bool:
       value['endTime'] < value['startTime'] or value['engagedSeconds'] > value['durationSeconds']):
     return False
   return True
+
+
+def _release_freed_heap() -> None:
+  # Each scan runs on a new thread whose decode work lands in a per-thread glibc arena; freed blocks there are
+  # kept, so galaxy's RSS ratchets over days of uptime (2026-11-29: 264 MB anon after 26 h). Hand them back.
+  try:
+    ctypes.CDLL('libc.so.6').malloc_trim(0)
+  except (OSError, AttributeError):
+    pass
 
 
 def _route_signature(root: Path, route: dict) -> tuple[str, dict]:
@@ -271,6 +281,12 @@ class DriveStatsOwner:
         self._permit_checked_at = now
       return self._permit_cached
 
+  def _run_and_release(self):
+    try:
+      self._run()
+    finally:
+      _release_freed_heap()
+
   def _run(self):
     # Until GPS or NTP sets it after a cold boot, the clock reads the OS build date: analysis would reject the
     # drive's real logged times as future ones and stamp failures with dates that later look a day old.
@@ -440,7 +456,7 @@ class DriveStatsOwner:
       if now < self._next_scan or not self._allowed():
         return
       self._next_scan = now + SCAN_INTERVAL_SECONDS
-      self._worker = threading.Thread(target=self._run, name='galaxy-drive-stats', daemon=True)
+      self._worker = threading.Thread(target=self._run_and_release, name='galaxy-drive-stats', daemon=True)
       self._worker.start()
 
   def start(self):

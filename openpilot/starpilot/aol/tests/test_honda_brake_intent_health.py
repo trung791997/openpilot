@@ -11,7 +11,7 @@ from opendbc.car.honda.values import CAR, HondaFlags
 from openpilot.cereal import log, messaging
 from openpilot.selfdrive.car.card import Car
 from openpilot.starpilot.aol.runtime import decide_axes
-from openpilot.starpilot.aol.transport_pause import HONDA_BRAKE_PENDING_NS, TransportPauseFeedback, independent_lateral_health, _healthy_transport_native
+from openpilot.starpilot.aol.transport_pause import TransportPauseFeedback, independent_lateral_health, _healthy_transport_native
 from openpilot.starpilot.aol.wire import PandaSlot, SafetyState, encode_safety
 
 NOW = 10_000_000_000
@@ -27,7 +27,7 @@ class Peers:
     return getattr(self.messages[name], name)
 
 
-def fixture(*, coherent=False, long_allowed=True, brake=True):
+def fixture(*, coherent=False, long_allowed=True, brake=True, cancel=False):
   fp = gen_empty_fingerprint()
   fp[0][0x1A3] = 8
   cp = CarInterface.get_params(CAR.HONDA_CIVIC_2022, fp, [], True, False, False)
@@ -56,8 +56,10 @@ def fixture(*, coherent=False, long_allowed=True, brake=True):
   a.nativeAcknowledged = True
   events = messaging.new_message('onroadEvents', 0, valid=True, logMonoTime=NOW - 1_000_000)
   sm = Peers([safety.as_reader(), pandas.as_reader(), axis.as_reader(), events.as_reader()])
-  cs = structs.CarState(canValid=True, brakePressed=brake, vEgo=12.5,
+  cs = structs.CarState(canValid=True, brakePressed=brake and not cancel, vEgo=12.5,
                         gearShifter=structs.CarState.GearShifter.drive)
+  if cancel:
+    cs.buttonEvents = [structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.cancel, pressed=True)]
   feedback = TransportPauseFeedback(cp)
   # Unit precondition representing an already observed healthy acknowledged LAT baseline.
   feedback.session = native.axisSessionId
@@ -69,12 +71,14 @@ def fixture(*, coherent=False, long_allowed=True, brake=True):
 
 @pytest.mark.parametrize('coherent', [False, True])
 @pytest.mark.parametrize('long_allowed', [False, True])
-def test_honda_brake_lateral_intent_only_and_long_fail_closed(coherent, long_allowed):
-  cp, cs, sm, native, feedback = fixture(coherent=coherent, long_allowed=long_allowed)
+@pytest.mark.parametrize('cancel', [False, True])
+def test_honda_brake_lateral_intent_only_and_long_fail_closed(coherent, long_allowed, cancel):
+  cp, cs, sm, native, feedback = fixture(coherent=coherent, long_allowed=long_allowed, cancel=cancel)
   assert _healthy_transport_native(sm, cp, cs, 'unit-session', NOW) is None
   assert independent_lateral_health(sm, cp, cs, 'unit-session', NOW) == native
-  assert not feedback.observe(sm, cp, cs, NOW, latched=True, brake_source_ns=NOW - 1000)
-  assert feedback.honda_brake_ns == NOW - 1000
+  assert not feedback.observe(sm, cp, cs, NOW, latched=True, brake_source_ns=0 if cancel else NOW - 1000,
+                              cancel_source_ns=NOW - 1000 if cancel else 0)
+  assert (feedback.honda_cancel_ns if cancel else feedback.honda_brake_ns) == NOW - 1000
   decision = decide_axes(standard_lateral=False, standard_longitudinal=False,
     intent=SimpleNamespace(pauseLateral=False, allowedLatch=True, pauseLongitudinal=False),
     native=native, car_state=cs, initialized=True, model_ready=True, no_entry=False,
@@ -84,34 +88,20 @@ def test_honda_brake_lateral_intent_only_and_long_fail_closed(coherent, long_all
   assert native.validUntilMonoTime == NOW + 180_000_000
 
 
-@pytest.mark.parametrize('mutation', ['no_brake', 'no_source', 'stale_source', 'future_source', 'no_latch',
+@pytest.mark.parametrize('mutation', ['no_source', 'stale_source', 'future_source', 'no_latch',
   'wrong_profile', 'wrong_session', 'serial', 'native_expired', 'no_lat', 'lat_denied',
   'rx_fault', 'heartbeat', 'panda_config', 'axis_fault', 'hard_event', 'stale_axis', 'unacknowledged_long'])
-def test_honda_brake_cannot_borrow_or_renew_authority(mutation):
-  cp, cs, sm, native, feedback = fixture(coherent=True, long_allowed=False)
+@pytest.mark.parametrize('cancel', [False, True])
+def test_honda_brake_cannot_borrow_or_renew_authority(mutation, cancel):
+  cp, cs, sm, native, feedback = fixture(coherent=True, long_allowed=False, cancel=cancel)
   source, now, latched = NOW - 1000, NOW, True
   axis = sm.messages['aolAxisState'].as_builder()
   pandas = sm.messages['pandaStates'].as_builder()
   if mutation == 'no_brake':
-    # Neither a brake press nor a CANCEL: Card must give no source even when the parser's brake bit is fresh,
-    # so transport_pause has nothing to latch on.
     cs.brakePressed = False
-    assert not any(e.type == structs.CarState.ButtonEvent.Type.cancel for e in cs.buttonEvents)
-    card: Any = Car.__new__(Car)
-    card.CP = cp
-    message = 'BRAKE_MODULE' if cp.flags & HondaFlags.BOSCH_ALT_BRAKE else 'POWERTRAIN_DATA'
-    parser = SimpleNamespace(vl={message: {'BRAKE_PRESSED': 1}},
-                             ts_nanos={message: {'BRAKE_PRESSED': NOW + 9_000_000_000}})
-    card.CI = SimpleNamespace(can_parsers={Bus.pt: parser}, CS=SimpleNamespace(brake_switch_active=False))
-    card._aol_can_observation = (cs, NOW - 1000, NOW + 9_000_000_000, NOW + 9_000_001_000)
-    source = card.aol_honda_brake_source(cs, NOW)
-    assert source == 0
+    cs.buttonEvents = []
   if mutation == 'no_source':
     source = 0
-  if mutation in ('no_brake', 'no_source'):
-    # The panda-vs-parser hold (test_honda_brake_pending.py) gives one withdrawal 30ms in total;
-    # with that window already spent, a missing source must still fault immediately.
-    feedback.honda_brake_pending_ns = NOW - HONDA_BRAKE_PENDING_NS - 1
   if mutation == 'stale_source':
     source = NOW - 30_000_001
   if mutation == 'future_source':
@@ -152,27 +142,70 @@ def test_honda_brake_cannot_borrow_or_renew_authority(mutation):
   safety = messaging.new_message('aolSafetyWire', 0, valid=True, logMonoTime=native.observedMonoTime)
   safety.aolSafetyWire = encode_safety(native)
   sm = Peers([safety.as_reader(), pandas.as_reader(), axis.as_reader(), events])
-  assert feedback._honda_brake_lateral_current(sm, cp, cs, sm['aolAxisState'], now,
-                                               latched=latched, brake_source_ns=source) is None
+  hook = feedback._honda_cancel_lateral_current if cancel else feedback._honda_brake_lateral_current
+  assert hook(sm, cp, cs, sm['aolAxisState'], now, latched=latched,
+              **{'cancel_source_ns' if cancel else 'brake_source_ns': source}) is None
   if mutation != 'no_latch':
-    assert feedback.observe(sm, cp, cs, now, latched=latched, brake_source_ns=source)
+    assert feedback.observe(sm, cp, cs, now, latched=latched, brake_source_ns=0 if cancel else source,
+                                               cancel_source_ns=source if cancel else 0)
+  assert (feedback.honda_cancel_ns if cancel else feedback.honda_brake_ns) == 0
+
+
+@pytest.mark.parametrize('case', ['held', 'expired', 'controls_allowed', 'long_allowed', 'later_read'])
+def test_native_first_brake_waits_only_for_the_parsed_edge(case):
+  """00000098 seg29 1742.8 s: the panda's brake reached pandad's native read before Card's CAN batch."""
+  cp, cs, sm, native, feedback = fixture(coherent=True, long_allowed=False, brake=False)
+  now = native.observedMonoTime + 20_000_000
+  if case == 'expired':
+    now = native.observedMonoTime + 30_000_001
+    feedback.healthy_feedback_ns = now - 10_000_000
+  if case in ('controls_allowed', 'long_allowed'):
+    slot = replace(native.pandaInventory[0], controlsAllowed=True)
+    native = replace(native, pandaInventory=(slot,), longitudinalAllowed=case == 'long_allowed')
+    safety = messaging.new_message('aolSafetyWire', 0, valid=True, logMonoTime=native.observedMonoTime)
+    safety.aolSafetyWire = encode_safety(native)
+    sm = Peers([safety.as_reader(), *(sm.messages[n] for n in ('pandaStates', 'aolAxisState', 'onroadEvents'))])
+  if case == 'later_read':   # a later native read cannot restart the wait
+    feedback.honda_native_first_ns = native.observedMonoTime - 30_000_001
+  held = feedback._honda_brake_lateral_current(sm, cp, cs, sm['aolAxisState'], now, latched=True, brake_source_ns=0)
   assert feedback.honda_brake_ns == 0
+  if case == 'held':
+    assert held == native
+    assert feedback.honda_native_first_ns == native.observedMonoTime
+    # The parsed brake edge then anchors the ordinary Honda brake retention.
+    cs.brakePressed = True
+    assert feedback._honda_brake_lateral_current(sm, cp, cs, sm['aolAxisState'], now + 1,
+                                                 latched=True, brake_source_ns=now + 1) == native
+    assert feedback.honda_brake_ns == now + 1
+  elif case == 'later_read':
+    assert held is None
+  else:
+    assert held is None
+    if case != 'long_allowed':
+      assert feedback.observe(sm, cp, cs, now, latched=True)
 
 
-def test_release_and_held_brake_cannot_extend_original_deadline():
-  cp, cs, sm, native, feedback = fixture(long_allowed=False)
+@pytest.mark.parametrize('cancel', [False, True])
+def test_release_and_held_brake_cannot_extend_original_deadline(cancel):
+  cp, cs, sm, native, feedback = fixture(long_allowed=False, cancel=cancel)
   source = NOW - 1000
-  assert not feedback.observe(sm, cp, cs, NOW, latched=True, brake_source_ns=source)
+  assert not feedback.observe(sm, cp, cs, NOW, latched=True, brake_source_ns=0 if cancel else source,
+                              cancel_source_ns=source if cancel else 0)
   cs.brakePressed = False
+  cs.buttonEvents = []
   assert not feedback.observe(sm, cp, cs, NOW + 1, latched=True)
-  assert feedback.honda_brake_ns == source
-  cs.brakePressed = True
-  assert not feedback.observe(sm, cp, cs, NOW + 2, latched=True, brake_source_ns=NOW + 2)
-  assert feedback.honda_brake_ns == source
+  assert (feedback.honda_cancel_ns if cancel else feedback.honda_brake_ns) == source
+  cs.brakePressed = not cancel
+  if cancel:
+    cs.buttonEvents = [structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.cancel, pressed=True)]
+  assert not feedback.observe(sm, cp, cs, NOW + 2, latched=True, brake_source_ns=0 if cancel else NOW + 2,
+                              cancel_source_ns=NOW + 2 if cancel else 0)
+  assert (feedback.honda_cancel_ns if cancel else feedback.honda_brake_ns) == source
   axis = sm['aolAxisState']
-  assert feedback._honda_brake_lateral_current(sm, cp, cs, axis, source + 200_000_001,
-                                              latched=True, brake_source_ns=source + 200_000_001) is None
-  assert feedback.honda_brake_ns == source
+  hook = feedback._honda_cancel_lateral_current if cancel else feedback._honda_brake_lateral_current
+  assert hook(sm, cp, cs, axis, source + 200_000_001, latched=True,
+              **{'cancel_source_ns' if cancel else 'brake_source_ns': source + 200_000_001}) is None
+  assert (feedback.honda_cancel_ns if cancel else feedback.honda_brake_ns) == source
 
 
 def test_card_brake_source_keeps_boot_and_monotonic_clocks_separate():
@@ -293,57 +326,86 @@ def test_sd_honda_unexpected_zero_grant_loss_is_not_cold_or_commanded_pause(muta
   assert not native.lateralAllowed and not native.longitudinalAllowed
 
 
-@pytest.mark.parametrize('mutation', ['none', 'unqualified', 'lat_denied', 'long_allowed', 'not_requested',
-  'cold', 'withdrawn', 'immediate', 'soft', 'acc_fault', 'can_invalid', 'can_timeout', 'no_native'])
-def test_sd_honda_long_withdrawal_waits_one_cycle_for_cancel_edge(mutation, monkeypatch):
-  """000000d2 seg 15: panda LONG-off led carState's CANCEL by 17 ms; hold the critical class <= 30 ms."""
-  from openpilot.selfdrive.selfdrived.events import Events
-  from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
-  from openpilot.starpilot.aol.runtime import AxisDecision
+@pytest.mark.parametrize('mutation', ['none', 'stale', 'future', 'other_state', 'not_cancel', 'released', 'wrong_profile'])
+def test_card_cancel_source_requires_matching_fresh_parsed_can(mutation):
+  cp, cs, _, _, _ = fixture(cancel=True)
+  card: Any = Car.__new__(Car)
+  card.CP = cp
+  stamp = NOW + 9_000_000_000
+  parser = SimpleNamespace(vl={'SCM_BUTTONS': {'CRUISE_BUTTONS': 2}},
+                           ts_nanos={'SCM_BUTTONS': {'CRUISE_BUTTONS': stamp}})
+  card.CI = SimpleNamespace(can_parsers={Bus.pt: parser}, CS=SimpleNamespace())
+  card._aol_can_observation = (cs, NOW - 1000, stamp, stamp + 1000)
+  if mutation == 'stale':
+    parser.ts_nanos['SCM_BUTTONS']['CRUISE_BUTTONS'] -= 30_000_001
+  if mutation == 'future':
+    parser.ts_nanos['SCM_BUTTONS']['CRUISE_BUTTONS'] += 1
+  if mutation == 'other_state':
+    cs = structs.CarState(**cs.to_dict())
+  if mutation == 'not_cancel':
+    parser.vl['SCM_BUTTONS']['CRUISE_BUTTONS'] = 3
+  if mutation == 'released':
+    cs.buttonEvents = [structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.cancel, pressed=False)]
+  if mutation == 'wrong_profile':
+    cp.alternativeExperience = 0
+  assert card.aol_cancel_source(cs, NOW) == (NOW - 1000 if mutation == 'none' else 0)
 
-  cp, cs, sm, prior, _ = fixture(coherent=True, brake=False)
-  native = replace(prior, requestedLateral=True, lateralAllowed=True,
-                   requestedLongitudinal=True, longitudinalAllowed=False)
-  cs.canValid, cs.canTimeout, cs.accFaulted = True, False, False
-  sd: Any = SelfdriveD.__new__(SelfdriveD)
-  sd.CP, sd.sm, sd.events = cp, sm, Events()
-  previous = AxisDecision(lateral_active=True, longitudinal_active=True)
-  requested = AxisDecision(desired_lateral=True, desired_longitudinal=True)
-  if mutation == 'unqualified':
-    import openpilot.selfdrive.selfdrived.selfdrived as sd_module
-    monkeypatch.setattr(sd_module, 'honda_aol_qualified', lambda *args, **kwargs: False)
-  elif mutation == 'lat_denied':
+
+def test_cancel_retains_existing_native_lateral_only_receipt():
+  cp, cs, sm, native, feedback = fixture(coherent=True, long_allowed=False, cancel=True)
+  native = replace(native, requestedLongitudinal=False)
+  safety = messaging.new_message('aolSafetyWire', 0, valid=True, logMonoTime=native.observedMonoTime)
+  safety.aolSafetyWire = encode_safety(native)
+  sm.messages['aolSafetyWire'] = safety.as_reader()
+  assert feedback._honda_cancel_lateral_current(sm, cp, cs, sm['aolAxisState'], NOW,
+    latched=True, cancel_source_ns=NOW - 1000) == native
+  assert feedback.honda_cancel_ns == NOW - 1000
+  assert feedback.honda_brake_ns == 0
+
+
+@pytest.mark.parametrize('mutation', ['none', 'no_latch', 'no_previous', 'lat_denied', 'expired_native',
+  'stale_source', 'session', 'wrong_cp', 'configured_cancel', 'main_off', 'pause', 'eps', 'invalid_can',
+  'no_button', 'protocol', 'inventory'])
+def test_honda_cancel_no_entry_exception_requires_existing_current_lateral(mutation):
+  from openpilot.starpilot.car.honda.aol import physical_cancel_lateral_allowed
+  from openpilot.starpilot.aol.runtime import AxisDecision
+  cp, cs, _, native, _ = fixture(coherent=True, cancel=True)
+  cs.cruiseState.available = True
+  source = NOW - 1000
+  intent = SimpleNamespace(settingsQualified=True, allowedLatch=True, lateralArmed=True, pauseLateral=False,
+    producerSessionId='unit-producer', carStateLogMonoTime=source, observedMonoTime=NOW - 500,
+    validUntilMonoTime=NOW + 199_999_500)
+  settings = SimpleNamespace(enabled=True, cancel_actions=(0, 0, 0))
+  previous = AxisDecision(lateral_active=True, native_acknowledged=True)
+  if mutation == 'no_latch':
+    intent.allowedLatch = False
+  if mutation == 'no_previous':
+    previous = None
+  if mutation == 'lat_denied':
     native = replace(native, lateralAllowed=False)
-  elif mutation == 'long_allowed':
-    native = replace(native, longitudinalAllowed=True)
-  elif mutation == 'not_requested':
-    native = replace(native, requestedLongitudinal=False)
-  elif mutation == 'cold':
-    previous = AxisDecision(lateral_active=True)
-  elif mutation == 'withdrawn':
-    requested = AxisDecision(desired_lateral=True)
-  elif mutation == 'immediate':
-    sd.events.add(log.OnroadEvent.EventName.controlsMismatch)
-  elif mutation == 'soft':
-    sd.events.add(log.OnroadEvent.EventName.overheat)
-  elif mutation == 'acc_fault':
-    cs.accFaulted = True
-  elif mutation == 'can_invalid':
+  if mutation == 'expired_native':
+    native = replace(native, validUntilMonoTime=NOW - 1)
+  if mutation == 'stale_source':
+    intent.carStateLogMonoTime = source = NOW - 30_000_001
+  if mutation == 'session':
+    native = replace(native, axisSessionId='changed-session')
+  if mutation == 'wrong_cp':
+    cp.alternativeExperience = 0
+  if mutation == 'configured_cancel':
+    settings.cancel_actions = (9, 0, 0)
+  if mutation == 'main_off':
+    cs.cruiseState.available = False
+  if mutation == 'pause':
+    intent.pauseLateral = True
+  if mutation == 'eps':
+    cs.steerFaultPermanent = True
+  if mutation == 'invalid_can':
     cs.canValid = False
-  elif mutation == 'can_timeout':
-    cs.canTimeout = True
-  elif mutation == 'no_native':
-    native = None
-  hold = mutation == 'none'
-  pending = sd.honda_long_withdrawal_pending
-  assert pending(cs, native, previous, requested, now_ns=NOW) == hold
-  if not hold:
-    return
-  assert pending(cs, native, previous, requested, now_ns=NOW + HONDA_BRAKE_PENDING_NS)
-  assert not pending(cs, native, previous, requested, now_ns=NOW + HONDA_BRAKE_PENDING_NS + 1)
-  # Sticky: the same withdrawal never reopens a window.
-  assert not pending(cs, native, previous, requested, now_ns=NOW + 10 * HONDA_BRAKE_PENDING_NS)
-  # Only a native LONG grant ends it; a later withdrawal then gets a fresh window.
-  later = NOW + 20 * HONDA_BRAKE_PENDING_NS
-  assert not pending(cs, replace(native, longitudinalAllowed=True), previous, requested, now_ns=later)
-  assert pending(cs, native, previous, requested, now_ns=later + 10_000_000)
+  if mutation == 'no_button':
+    cs.buttonEvents = []
+  if mutation == 'protocol':
+    native = replace(native, protocolVersion=0)
+  if mutation == 'inventory':
+    native = replace(native, pandaInventory=())
+  assert physical_cancel_lateral_allowed(cp, cs, intent, native, settings=settings, previous=previous,
+    source_ns=source, now_ns=NOW, axis_session_id='unit-session') == (mutation == 'none')

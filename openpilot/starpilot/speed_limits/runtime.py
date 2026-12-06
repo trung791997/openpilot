@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.starpilot.gps.source import bearing, select_location
-from openpilot.selfdrive.car.cruise import V_CRUISE_MIN, V_CRUISE_MAX
+from openpilot.selfdrive.car.cruise import V_CRUISE_MIN, V_CRUISE_MAX, min_set_speed_kph
 from openpilot.starpilot.aol.runtime import current_axis
 from openpilot.starpilot.speed_limits import acceptance as acc
 from openpilot.starpilot.speed_limits import action_arbitration as arb
@@ -137,11 +137,12 @@ class Runtime:
   """Own a unique drive session, action ledger and current-frame UI receipt."""
 
   def __init__(self, settings: Settings, *, session_id: str | None = None, vision_enabled: bool = False,
-               vision_control_qualified: bool = False, vision_display_qualified: bool = False, is_metric: bool = False):
+               vision_control_qualified: bool = False, vision_display_qualified: bool = False, is_metric: bool = False, icbm: bool = False):
     if type(is_metric) is not bool:
       raise ValueError('SLC display units must be Boolean')
     self.settings = settings
     self.is_metric = is_metric
+    self.icbm = icbm  # ICBM cars cannot hold a set speed below the Honda dash floor
     self.map_source = MapSource()
     self.sign_first = SignFirst()
     self.sign_first_online = SignFirst()
@@ -600,10 +601,13 @@ class Runtime:
         self.commanded_acceptance = None
       self.commanded_generation = result.state.control_generation
     selected_kph = float(sm['carState'].vCruise)
+    # Card clamps a target to the lowest set speed it can hold (cruise.slc_target_kph). The command keeps the real
+    # limit+offset (physical_actions.command_applicable requires it); only "already set" and the receipt use the clamp.
+    min_set_kph = min_set_speed_kph(self.icbm, self.is_metric)
     if (not _number(target, positive=True) or not _number(selected_kph, positive=True) or
         selected_kph >= 255 or not V_CRUISE_MIN / 3.6 <= target <= V_CRUISE_MAX / 3.6):
       return None
-    if sd.set_speed_matches(target, selected_kph, float(sm['carState'].vCruiseCluster), self.is_metric):
+    if sd.set_speed_matches(target, selected_kph, float(sm['carState'].vCruiseCluster), self.is_metric, min_set_kph):
       if not self._set_speed_ready(sm):
         return None
       self.commanded_acceptance = decision.state.accepted
@@ -629,7 +633,7 @@ class Runtime:
     self.command_expiry_ns = expiry
     self.set_speed_after_ns = max(self.set_speed_after_ns, expiry)
     self.command_expected_mps = selected_kph / 3.6
-    self.command_target_mps = target
+    self.command_target_mps = max(target, min_set_kph / 3.6)
     self.command_card_producer = str(sm['slcDashboardObservation'].producerSessionId)
     command = messaging.new_message('slcCruiseCommand')
     command.valid = True

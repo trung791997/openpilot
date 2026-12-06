@@ -336,7 +336,7 @@ class TestProjectionLayoutRuntime(unittest.TestCase):
     self.assertEqual(lead(layout), (True, LeadInfoMode.DISTANCE, (True, 1, False)), 'AA default is marker on with distance')
     self.assertEqual(lead({**layout, 'leadIndicator': False, 'leadInfo': 'Off'}), (False, LeadInfoMode.OFF, (False, 0, False)), 'off on the car even with the comma on')
     self.assertEqual(lead({**layout, 'leadIndicator': False, 'leadInfo': 'Speed'}), (False, LeadInfoMode.OFF, (False, 0, False)), 'info needs the marker')
-    self.assertEqual(lead({**layout, 'leadIndicator': True, 'leadInfo': 'Off'}), (True, LeadInfoMode.OFF, (True, 0, False)))
+    self.assertEqual(lead({**layout, 'leadIndicator': True, 'leadInfo': 'Off'}), (True, LeadInfoMode.OFF, (True, 1, False)), 'pill on by default on the car')
     self.assertEqual(lead({**layout, 'leadIndicator': True, 'leadInfo': 'Speed'}), (True, LeadInfoMode.SPEED, (True, 2, False)))
     self.assertEqual(lead({**layout, 'leadIndicator': True, 'leadInfo': 'Distance'}), (True, LeadInfoMode.DISTANCE, (True, 1, False)))
 

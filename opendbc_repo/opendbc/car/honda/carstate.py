@@ -4,10 +4,16 @@ from collections import defaultdict
 
 from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
+from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.honda import bosch_radar_hook, pcm_acc
+from opendbc.car.honda import pcm_acc
+from opendbc.car.honda.bcan_blinker import TapHold
+from opendbc.car.honda.angle_profiles import angle_profile
+from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
+from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.hondacan import CanBus
-from opendbc.car.honda.modified_eps import current_settings, modified_eps, steering_pressed_threshold
+from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
+  angle_mode_threshold, modified_eps, steering_pressed_threshold
 from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
                                                  GearShifter, CarControllerParams
@@ -27,6 +33,10 @@ class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
+    self.eps_cal_status = EpsCalStatus(CP)
+    # angle mode on a switch-capable EPS; a profile car (angle_profiles.py) is linear from the start
+    self.linear_angle = LinearAngle(self.eps_cal_status.angle, required=angle_profile(CP) is not None)
+    self.published_angle_deg = 0.0
 
     if CP.transmissionType != TransmissionType.manual:
       self.gearbox_msg = "GEARBOX_AUTO"
@@ -42,18 +52,30 @@ class CarState(CarStateBase):
 
     self.steer_status_values = defaultdict(lambda: "UNKNOWN", can_define.dv["STEER_STATUS"]["STEER_STATUS"])
 
-    # a modified EPS raises the steering-pressed threshold (openpilot attaches modified_eps_settings), and on those
-    # cars the GPS-checked VSA yaw rate fills yawRate. Only there: reading KINEMATICS makes the parser require 0x94,
+    # on an angle-capable (modified) EPS the GPS-checked VSA yaw rate fills yawRate. Only there: reading KINEMATICS makes the parser require 0x94,
     # which is confirmed on the modified-EPS fleet but not on every stock car of the same models.
     self.modified_eps = modified_eps(CP)
-    self.modified_eps_settings = None
+    self.steering_pressed_hysteresis = SteeringPressedHysteresis()
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
 
     self.brake_switch_prev = False
     self.brake_switch_active = False
     self.low_speed_alert = False
-    self.bosch_radar_hook = bosch_radar_hook.active(CP)
-    self.radar_standstill = False
+
+    # B-CAN (body harness) state. The body parser is deliberately not part of canValid,
+    # so a harness dropout only disables blind spot monitoring and B-CAN turn signals
+    self.body_valid = True
+    self.body_valid_prev = True
+    self.hazard_on = False
+    self.bcm_kwp_resp = None
+    self.bcm_kwp_resp_ts = 0
+    self.left_stalk_raw = False
+    self.right_stalk_raw = False
+    if self.CP.flags & HondaFlags.HAS_BSM:
+      # set by the car controller each frame (one frame behind): the side openpilot
+      # holds on the B-CAN lamp, so a quick stalk tap keeps its intent while it is visible
+      self.bcan_holding_side = None
+      self.tap_hold = TapHold()
 
     # Clarity with an interceptor (honda/pcm_acc.py): the controller holds the PCM in ACC while engaged, so
     # cruiseState.enabled keeps reporting it off as before and pcm_acc_active carries the bit. Not while passive.
@@ -63,6 +85,11 @@ class CarState(CarStateBase):
     self.dynamic_v_cruise_units = bool(self.CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_ALT_RADAR | HondaFlags.BOSCH_CANFD))
     self.cruise_setting = 0
     self.scm_ambient_light = 0
+    self.scm_buttons_counter = -1
+    # ICBM outputs, written in-process by starpilot/car/honda/icbm_caller.py
+    self.icbm_send_button = 0
+    self.icbm_counter_sync = False
+    self.icbm_v_target = 0.0
     self.v_cruise_pcm_prev = 0
     self.dashboard_limit = LimitTracker()
 
@@ -89,6 +116,8 @@ class CarState(CarStateBase):
     prev_cruise_setting = self.cruise_setting
     self.cruise_setting = cp.vl["SCM_BUTTONS"]["CRUISE_SETTING"]
     self.cruise_buttons = cp.vl["SCM_BUTTONS"]["CRUISE_BUTTONS"]
+    if "COUNTER" in cp.vl["SCM_BUTTONS"]:
+      self.scm_buttons_counter = int(cp.vl["SCM_BUTTONS"]["COUNTER"])
     if self.CP.carFingerprint == CAR.HONDA_ACCORD_11G:
       self.scm_ambient_light = cp.vl["SCM_BUTTONS"]["AMBIENT_LIGHT_MAYBE"]
 
@@ -137,6 +166,17 @@ class CarState(CarStateBase):
       ret.steerFaultPermanent = False
       ret.steerFaultTemporary = False
 
+    if self.CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW:
+      # the angle-loop EPS's angle is a valid absolute angle only while all three sensor status bits read 1; outside
+      # that the EPS would servo from a false angle, so do not steer
+      sensors = cp.vl["STEERING_SENSORS"]
+      if not all(sensors[f"STEER_SENSOR_STATUS_{i}"] == 1 for i in (1, 2, 3)):
+        ret.steerFaultTemporary = True
+
+    # Clarity mode-switch EPS: don't steer unless the EPS reports the calibration the controller is built for (0x6A4)
+    if self.eps_cal_status.update(cp):
+      ret.steerFaultTemporary = True
+
     # All Honda EPS cut off slightly above standstill, some much higher
     # Don't alert in the near-standstill range, but alert for per-vehicle configured minimums above that
     if CarControllerParams.STEER_GLOBAL_MIN_SPEED < ret.vEgo < (self.CP.minSteerSpeed + 0.5):
@@ -169,9 +209,24 @@ class CarState(CarStateBase):
 
     ret.steeringAngleDeg = cp.vl["STEERING_SENSORS"]["STEER_ANGLE"]
     ret.steeringRateDeg = cp.vl["STEERING_SENSORS"]["STEER_ANGLE_RATE"]
+    # linear-angle EPS (meps/linear_angle.py): openpilot steers in the rack-linear angle; 0x14A stays the display angle
+    self.published_angle_deg = ret.steeringAngleDeg
+    if self.linear_angle.update(cp, self.eps_cal_status.build_id):
+      ret.steerFaultTemporary = True
+    if self.linear_angle.latched:
+      ret.steeringAngleDeg = self.linear_angle.angle_deg
 
+    # instantaneous stalk states, before the hold in update_blinker_from_stalk
+    self.left_stalk_raw = bool(cp.vl["SCM_FEEDBACK"]["LEFT_BLINKER"])
+    self.right_stalk_raw = bool(cp.vl["SCM_FEEDBACK"]["RIGHT_BLINKER"])
     ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_stalk(
       250, cp.vl["SCM_FEEDBACK"]["LEFT_BLINKER"], cp.vl["SCM_FEEDBACK"]["RIGHT_BLINKER"])
+    if self.CP.flags & HondaFlags.HAS_BSM:
+      # a quick stalk tap keeps the lane-change intent for TAP_HOLD_S while the B-CAN
+      # blinker holds the lamp, so the driver has time to nudge
+      ret.leftBlinker, ret.rightBlinker = self.tap_hold.update(
+        ret.leftBlinker, ret.rightBlinker, self.left_stalk_raw, self.right_stalk_raw,
+        self.bcan_holding_side, cp._last_update_nanos * 1e-9)
     ret.brakeHoldActive = cp.vl["VSA_STATUS"]["BRAKE_HOLD_ACTIVE"] == 1
     # some Nidec hybrids (Clarity) report brake hold on a different message; VSA_STATUS stays 0
     if self.CP.flags & HondaFlags.HYBRID_ALT_BRAKEHOLD:
@@ -194,11 +249,15 @@ class CarState(CarStateBase):
       ret.gasPressed = cp.vl["POWERTRAIN_DATA"]["PEDAL_GAS"] > 1.5
 
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
-    if self.modified_eps:
-      steer_threshold = steering_pressed_threshold(self.CP, current_settings(self.modified_eps_settings).override_threshold)
+    if self.modified_eps and self.CP.flags & HondaFlags.MEPS_ANGLE_MODE:
+      # angle mode: the EPS owns the override law, so the press detector (it only reports) runs on fixed levels, up to 5 deg
+      # and 1.28 x from 45 deg. Torque mode (Angle Mode off, no angle build announced) uses the stock threshold below.
+      press_start = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_START_TORQUE), self.published_angle_deg)
+      press_end = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_END_TORQUE), self.published_angle_deg)
+      ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, press_start, press_end)
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
-    ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold
+      ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold
     # VSA yaw sensor. The DBC signal is clockwise-positive; yawRate is left-positive like steeringAngleDeg.
     if self.yaw_rate is not None:
       ret.yawRate = -self.yaw_rate.update(cp.vl["KINEMATICS"]["YAW_RATE"], ret.standstill) * CV.DEG_TO_RAD
@@ -208,7 +267,7 @@ class CarState(CarStateBase):
       if self.CP.flags & HondaFlags.BOSCH_RADARLESS:
         ret.cruiseState.nonAdaptive = cp_cam.vl["ACC_HUD"]["CRUISE_CONTROL_LABEL"] != 0
 
-      if not self.CP.openpilotLongitudinalControl or self.bosch_radar_hook:
+      if not self.CP.openpilotLongitudinalControl:
         # ACC_HUD is on camera bus on radarless cars
         acc_hud = cp_cam.vl["ACC_HUD"] if self.CP.flags & HondaFlags.BOSCH_RADARLESS else cp.vl["ACC_HUD"]
         ret.cruiseState.nonAdaptive = acc_hud["CRUISE_CONTROL_LABEL"] != 0
@@ -243,8 +302,7 @@ class CarState(CarStateBase):
     if self.CP.flags & HondaFlags.BOSCH:
       # TODO: find the radarless AEB_STATUS bit and make sure ACCEL_COMMAND is correct to enable AEB alerts
       if not (self.CP.flags & HondaFlags.BOSCH_RADARLESS):
-        ret.stockAeb = (not self.CP.openpilotLongitudinalControl or self.bosch_radar_hook) and bool(cp.vl["ACC_CONTROL"]["AEB_STATUS"] and cp.vl["ACC_CONTROL"]["ACCEL_COMMAND"] < -1e-5)
-        self.radar_standstill = bool(self.bosch_radar_hook and cp.vl["ACC_CONTROL"]["STANDSTILL"])
+        ret.stockAeb = (not self.CP.openpilotLongitudinalControl) and bool(cp.vl["ACC_CONTROL"]["AEB_STATUS"] and cp.vl["ACC_CONTROL"]["ACCEL_COMMAND"] < -1e-5)
     else:
       # a Nidec hybrid's stock brake is in COMPUTER_BRAKE_HYBRID
       stock_brake_signal = "COMPUTER_BRAKE_HYBRID" if self.CP.flags & HondaFlags.HYBRID else "COMPUTER_BRAKE"
@@ -262,8 +320,27 @@ class CarState(CarStateBase):
     if self.CP.flags & HondaFlags.HAS_BSM:
       # BSM messages are on B-CAN, requires a panda forwarding B-CAN messages to CAN 0
       # more info here: https://github.com/commaai/openpilot/pull/1867
-      ret.leftBlindspot = cp_body.vl["BSM_STATUS_LEFT"]["BSM_ALERT"] == 1
-      ret.rightBlindspot = cp_body.vl["BSM_STATUS_RIGHT"]["BSM_ALERT"] == 1
+      self.body_valid = cp_body.can_valid
+      if self.body_valid_prev and not self.body_valid:
+        carlog.warning("B-CAN body harness not valid; blind spot monitoring and B-CAN turn signals disabled")
+      self.body_valid_prev = self.body_valid
+      if self.body_valid:
+        ret.leftBlindspot = cp_body.vl["BSM_STATUS_LEFT"]["BSM_ALERT"] == 1
+        ret.rightBlindspot = cp_body.vl["BSM_STATUS_RIGHT"]["BSM_ALERT"] == 1
+        self.hazard_on = bool(cp_body.vl["TURN_LAMP_STATUS"]["HAZARD_LAMP"])
+      else:
+        # fail closed: a harness dropout must not report clear blind spots, so lane changes are
+        # blocked as if both sides were occupied until the body messages come back
+        ret.leftBlindspot = True
+        ret.rightBlindspot = True
+      # the BCM KWP reply is event-driven (only after a command), so it is registered with a
+      # nan frequency and a missing reply never times the body parser out
+      resp_ts = cp_body.ts_nanos["BCM_KWP_RESP"]["RESP_CODE"]
+      if resp_ts > self.bcm_kwp_resp_ts:
+        self.bcm_kwp_resp = int(cp_body.vl["BCM_KWP_RESP"]["RESP_CODE"])
+        self.bcm_kwp_resp_ts = resp_ts
+      else:
+        self.bcm_kwp_resp = None
 
     ret.buttonEvents = [
       *create_button_events(self.cruise_buttons, prev_cruise_buttons, BUTTONS_DICT),
@@ -288,6 +365,9 @@ class CarState(CarStateBase):
     pt_messages = [("CAMERA_MESSAGES", math.nan)] if has_tsr and on_pt else []
     if CP.flags & HondaFlags.GAS_INTERCEPTOR:
       pt_messages.append(("GAS_SENSOR", 50))
+    if EpsCalStatus(CP).enabled:
+      pt_messages.append((EPS_CAL_STATUS_MSG, math.nan))   # optional: only switch-capable EPS builds send it
+      pt_messages.append((EPS_LINEAR_ANGLE_MSG, math.nan))  # optional: only linear-angle builds (0x0C on) send it
     parsers = {
       Bus.pt: CANParser(dbc_name, pt_messages, CanBus(CP).pt),
       Bus.cam: CANParser(dbc_name, [("CAMERA_MESSAGES", math.nan)] if has_tsr and not on_pt else [], CanBus(CP).camera),
@@ -296,6 +376,9 @@ class CarState(CarStateBase):
       parsers[Bus.pt].message_states[0x201].ignore_checksum = True
       parsers[Bus.pt].message_states[0x201].ignore_counter = True
     if CP.flags & HondaFlags.HAS_BSM:
-      parsers[Bus.body] = CANParser(DBC[CP.carFingerprint][Bus.body], [], CanBus(CP).radar)
+      # BCM_KWP_RESP is event-driven and TURN_LAMP_STATUS has an unknown rate: nan frequencies keep
+      # them from timing the parser out, so body validity depends only on the periodic BSM messages
+      parsers[Bus.body] = CANParser(DBC[CP.carFingerprint][Bus.body],
+                                    [("BCM_KWP_RESP", math.nan), ("TURN_LAMP_STATUS", math.nan)], CanBus(CP).radar)
 
     return parsers

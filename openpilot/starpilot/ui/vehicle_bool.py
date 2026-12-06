@@ -1,7 +1,6 @@
 """Confirmation text for parked vehicle preferences."""
 
 VEHICLE_BOOL_KEYS = frozenset(("AlphaLongitudinalEnabled", "SubaruAvhStartup", "SubaruStopStartOff", "SubaruSNG", "SubaruRedneckCruise",
-                              "HondaBoschRadarHook",
                               "GMPedalLongitudinal", "DisableOpenpilotLongitudinal", "LongPitch", "VoltSNG", "SNGHack", "GMAutoHold", "VoltOnePedalMode",
                               "TeslaCoopSteering", "TeslaAOLScreenTap", "TeslaAOLDisengageOnBrake",
                               "RemoteStartBootsComma", "HKGRemoteStartBootsComma", "IgnoreIgnitionLine", "TeslaWakeOnCAN"))
@@ -31,9 +30,6 @@ def confirmation_question(request):
     return f"{verb} Subaru stop-and-go assistance after the next startup? Factory ACC retains speed control."
   if request.key == "SubaruRedneckCruise":
     return f"{verb} software cruise after the next startup? Stock ACC keeps pedal control."
-  if request.key == "HondaBoschRadarHook":
-    return (f"{verb} Bosch radar deceleration shaping after the next startup? " +
-            "Openpilot can command braking up to -3.5 m/s^2 through the modified radar while factory ACC retains positive acceleration and AEB.")
   if request.key == "SNGHack":
     return f"{verb} Toyota stop-and-go assistance after the next startup?"
   if request.key == "VoltSNG":
@@ -51,5 +47,5 @@ def confirmation_question(request):
   if request.key == "TeslaAOLScreenTap":
     return f"{verb} three-finger screen taps for Always On Lateral after the next startup? Cruise control stays independent."
   if request.key == "TeslaAOLDisengageOnBrake":
-    return f"{verb} disarming Always On Lateral with the brake after the next startup? This applies to screen-tap steering."
+    return f"{verb} disarming Always On Lateral with the brake after the next startup? This applies with either Tesla harness."
   raise ValueError("Unsupported vehicle preference")

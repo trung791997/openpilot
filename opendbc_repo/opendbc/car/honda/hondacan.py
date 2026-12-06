@@ -1,6 +1,5 @@
 from opendbc.car import CanBusBase
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.honda import bosch_radar_hook
 from opendbc.car.honda.values import HondaFlags, CarControllerParams
 
 # CAN bus layout with relay
@@ -20,7 +19,7 @@ class CanBus(CanBusBase):
       self._pt, self._radar = self.offset + 1, self.offset
       # normally steering commands are sent to radar, which forwards them to powertrain bus
       # when radar is disabled, steering commands are sent directly to powertrain bus
-      self._lkas = self._pt if (CP.openpilotLongitudinalControl and not bosch_radar_hook.active(CP)) else self._radar
+      self._lkas = self._pt if CP.openpilotLongitudinalControl else self._radar
     else:
       self._pt, self._radar, self._lkas = self.offset, self.offset + 1, self.offset
 
@@ -123,21 +122,35 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
   return commands
 
 
-def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control,
-                            bosch_radar_hook=False, op_long_active=False, op_long_mode=0, op_long_accel=0.0):
+def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control, angle_arm=None, v3_byte2=None):
+  if v3_byte2 is not None:
+    return _create_steering_control_v3(packer, CAN, apply_torque, v3_byte2)
   values = {
     "STEER_TORQUE": apply_torque if lkas_active else 0,
     "STEER_TORQUE_REQUEST": lkas_active,
   }
+  if angle_arm is not None:
+    values["STEER_CONTROL_ARM"] = angle_arm
 
   if tja_control:
     values["STEER_DOWN_TO_ZERO"] = lkas_active
 
-  if bosch_radar_hook:
-    values["OP_LONG_ACTIVE"] = int(bool(op_long_active))
-    values["OP_LONG_MODE"] = int(op_long_mode)
-    values["OP_LONG_ACCEL"] = float(op_long_accel) if op_long_active else 0.0
+  return packer.make_can_msg("STEERING_CONTROL", CAN.lkas, values)
 
+
+def _create_steering_control_v3(packer, CAN, target, b2):
+  """Modified-EPS protocol v3 (meps/protocol.py): byte 2 carries the angle marker (bits 3:2 = 3, request 0) as DRIVE
+  (0x4C), or STANDBY (0x0D); bytes 0-1 the angle target (0 for STANDBY); byte 3 and the request bit stay 0. On
+  any EPS firmware without the v3 front end the request bit 0 means no steering."""
+  values = {"STEER_TORQUE": target, "STEER_TORQUE_REQUEST": 0}
+  sigs = packer.dbc.name_to_msg["STEERING_CONTROL"].sigs
+  if "SET_ME_X00" in sigs:                     # Nidec: byte 2 bits 6:0 in one signal
+    values["SET_ME_X00"] = b2 & 0x7F
+  else:                                        # Bosch: bits 3:2, 6, 1 and 0 have their own signals
+    values["STEER_CONTROL_ARM"] = (b2 >> 2) & 0x3
+    values["STEER_CONTROL_ARM_B6"] = (b2 >> 6) & 0x1
+    values["DRIVER_OVERRIDE"] = (b2 >> 1) & 0x1
+    values["ANGLE_STANDBY"] = b2 & 0x1
   return packer.make_can_msg("STEERING_CONTROL", CAN.lkas, values)
 
 
@@ -221,7 +234,7 @@ def create_lkas_hud(packer, bus, CP, hud_control, lat_active, steering_available
     lkas_hud_values['DASHED_LANES'] = steering_available if lanes_outline is None else lanes_outline
     lkas_hud_values['SOLID_LANES'] = lat_active if lanes_active is None else lanes_active
 
-  if CP.flags & HondaFlags.BOSCH_EXT_HUD and not (CP.openpilotLongitudinalControl and not bosch_radar_hook.active(CP)):
+  if CP.flags & HondaFlags.BOSCH_EXT_HUD and not CP.openpilotLongitudinalControl:
     commands.append(packer.make_can_msg('LKAS_HUD_A', bus, lkas_hud_values))
     commands.append(packer.make_can_msg('LKAS_HUD_B', bus, lkas_hud_values))
   else:
@@ -243,7 +256,7 @@ def create_legacy_brake_command(packer, bus):
   return packer.make_can_msg("LEGACY_BRAKE_COMMAND", bus, {})
 
 
-def spam_buttons_command(packer, CAN, button_val, CP, *, cruise_setting=0, ambient_light=None, bus=None):
+def spam_buttons_command(packer, CAN, button_val, CP, *, cruise_setting=0, ambient_light=None, bus=None, counter=None):
   values = {
     'CRUISE_BUTTONS': button_val,
     'CRUISE_SETTING': cruise_setting,
@@ -251,6 +264,8 @@ def spam_buttons_command(packer, CAN, button_val, CP, *, cruise_setting=0, ambie
   # send buttons to camera on radarless (camera does ACC) cars
   if ambient_light is not None:
     values["AMBIENT_LIGHT_MAYBE"] = ambient_light
+  if counter is not None:
+    values['COUNTER'] = counter
   if bus is None:
     bus = CAN.camera if CP.flags & HondaFlags.BOSCH_RADARLESS else CAN.pt
   return packer.make_can_msg("SCM_BUTTONS", bus, values)

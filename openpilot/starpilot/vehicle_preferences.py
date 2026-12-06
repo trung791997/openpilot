@@ -35,7 +35,6 @@ class VehicleStartupPreferences:
   gm_long_pitch: bool = True
   disable_bolt_long: bool = False
   honda_bosch_a_radar: bool = True
-  honda_bosch_radar_hook: bool = field(default=False, kw_only=True)
   tesla_preap_stock: bool = True
   tesla_preap_radar: RadarSettings | None = field(default=None, kw_only=True)
   tesla_preap_pedal: PedalSettings | None = field(default=None, kw_only=True)
@@ -48,6 +47,7 @@ class VehicleStartupPreferences:
   gm_auto_hold: bool = False
   volt_one_pedal: bool = False
   tesla_cooperative: bool = field(default=False, kw_only=True)
+  tesla_aol: bool = field(default=False, kw_only=True)
   tesla_screen: bool = False
   tesla_screen_brake: bool = False
   gm_camera_pedal: bool = True
@@ -107,9 +107,9 @@ class VehicleStartupPreferences:
       assist = assist_readable and assist_raw in (None, b"1")
     except (OSError, TypeError, ValueError):
       assist = False
-    screen = bool(enabled and readable and safe in (None, b"0") and
-                  read_saved(params, 'AlwaysOnLateral', 8) == (b'1', True) and
-                  read_saved(params, 'TeslaAOLScreenTap', 8) == (b'1', True))
+    tesla_aol = bool(enabled and readable and safe in (None, b"0") and
+                     read_saved(params, 'AlwaysOnLateral', 8) == (b'1', True))
+    screen = tesla_aol and read_saved(params, 'TeslaAOLScreenTap', 8) == (b'1', True)
     cooperative = bool(enabled and readable and safe in (None, b"0") and
                        read_saved(params, "TeslaCoopSteering", 8) == (b"1", True))
     screen_brake = read_saved(params, 'TeslaAOLDisengageOnBrake', 8) == (b'1', True)
@@ -122,7 +122,7 @@ class VehicleStartupPreferences:
                subaru_sng=bool(enabled and readable and safe in (None, b"0") and read_saved(params, "SubaruSNG", 8) == (b"1", True)),
                subaru_software_cruise=bool(enabled and readable and safe in (None, b"0") and
                    read_saved(params, "SubaruRedneckCruise", 8) == (b"1", True)), toyota_radar_mode=toyota_radar_mode(params, enabled=enabled),
-               ford_bluepilot=tuple(ford_bluepilot(params, enabled=enabled).items()), tesla_screen=screen,
+               ford_bluepilot=tuple(ford_bluepilot(params, enabled=enabled).items()), tesla_aol=tesla_aol, tesla_screen=screen,
                tesla_screen_brake=screen_brake, tesla_cooperative=cooperative, toyota_auto_hold=toyota,
                toyota_sng=bool(enabled and readable and safe in (None, b"0") and
                                read_saved(params, "SNGHack", 8) == (b"1", True)), jeep_brake_hold=jeep_hold,
@@ -138,8 +138,6 @@ class VehicleStartupPreferences:
                toyota_filter=bool(enabled and not disable_bolt and readable and safe in (None, b"0")),
                turn_assist=bool(enabled and assist and readable and safe in (None, b"0")),
                gm_long_pitch=pitch_enabled, disable_bolt_long=disable_bolt, honda_bosch_a_radar=honda_radar,
-               honda_bosch_radar_hook=bool(enabled and readable and safe in (None, b"0") and
-                                           read_saved(params, "HondaBoschRadarHook", 8) == (b"1", True)),
                tesla_preap_stock=preap_stock, tesla_preap_radar=radar, tesla_preap_pedal=pedal)
 
   def _prepare_honda_radar(self, cp) -> None:
@@ -200,13 +198,11 @@ class VehicleStartupPreferences:
     from opendbc.car.gm.values import apply_gm_auto_hold, apply_volt_one_pedal
     from openpilot.starpilot.car.tesla.preap_preferences import prepare_stock
     prepare_stock(cp, self.tesla_preap_stock, self.tesla_preap_radar, self.tesla_preap_pedal)
-    from opendbc.car.tesla.screen_button import apply_screen_button
-    apply_screen_button(cp, self.tesla_screen, self.tesla_screen_brake)
+    from opendbc.car.tesla.screen_button import apply_modern_aol
+    apply_modern_aol(cp, self.tesla_aol, self.tesla_screen, self.tesla_screen_brake)
     from openpilot.starpilot.car.tesla.coop_preferences import prepare
     prepare(cp, self.tesla_cooperative)
     self._prepare_honda_radar(cp)
-    from opendbc.car.honda.bosch_radar_hook import prepare as prepare_honda_radar_hook
-    prepare_honda_radar_hook(cp, self.honda_bosch_radar_hook)
     from opendbc.car.chrysler.brake_hold import apply_brake_hold
     apply_brake_hold(cp, self.jeep_brake_hold)
     if not self.toyota_filter:
@@ -247,13 +243,11 @@ class VehicleStartupPreferences:
     admitted_hold = is_gm_auto_hold(cp)
     from openpilot.starpilot.car.tesla.preap_preferences import prepare_stock
     prepare_stock(cp, self.tesla_preap_stock, self.tesla_preap_radar, self.tesla_preap_pedal)
-    from opendbc.car.tesla.screen_button import apply_screen_button
-    apply_screen_button(cp, self.tesla_screen, self.tesla_screen_brake)
+    from opendbc.car.tesla.screen_button import apply_modern_aol
+    apply_modern_aol(cp, self.tesla_aol, self.tesla_screen, self.tesla_screen_brake)
     from openpilot.starpilot.car.tesla.coop_preferences import prepare
     prepare(cp, self.tesla_cooperative)
     self._prepare_honda_radar(cp)
-    from opendbc.car.honda.bosch_radar_hook import prepare as prepare_honda_radar_hook
-    prepare_honda_radar_hook(cp, self.honda_bosch_radar_hook)
     from opendbc.car.chrysler.brake_hold import apply_brake_hold
     apply_brake_hold(cp, self.jeep_brake_hold)
     if not self.toyota_filter:

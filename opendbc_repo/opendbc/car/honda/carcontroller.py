@@ -1,20 +1,27 @@
+import math
 import numpy as np
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, rate_limit, make_tester_present_msg, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import hondacan
-from opendbc.car.honda import bosch_radar_hook
+from opendbc.car.honda.angle_profiles import angle_profile
+from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, AngleModeSender, angle_mode
+from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
-from opendbc.car.honda.modified_eps import ModifiedEpsSteering, current_settings, get_eps_modified_steering_pressed, modified_eps  # noqa: F401
+from opendbc.car.honda.bcan_blinker import BcanBlinker
+from opendbc.car.honda.modified_eps import below_min_steer_speed, current_settings
 from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command, qualified as interceptor_qualified
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, qualified as bosch_long_qualified
 from opendbc.car.honda import pcm_acc
 from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, CarControllerParams
 from opendbc.car.interfaces import CarControllerBase
+from opendbc.car.lateral import apply_steer_angle_limits_vm
+from opendbc.car.vehicle_model import VehicleModel
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 LongCtrlState = structs.CarControl.Actuators.LongControlState
+SteerControlType = structs.CarParams.SteerControlType
 
 
 def compute_gb_honda_bosch(accel, speed):
@@ -30,6 +37,28 @@ def compute_gb_honda_nidec(accel, speed):
     creep_brake = (creep_speed - speed) / creep_speed * creep_brake_value
   gb = float(accel) / 4.8 - creep_brake
   return np.clip(gb, 0.0, 1.0), np.clip(-gb, 0.0, 1.0)
+
+
+# A Nidec hybrid's COMPUTER_BRAKE_HYBRID reaches 320, the stock ACC camera's own ceiling (00000042--6d427003af segs
+# 5/10). Under the Nidec 255 the Clarity's hardest braking was ~-2.7 m/s2, mostly regen, against a -3.5 plan
+# (00000047--ac3b1f5def seg 6, the driver finished the stop at -6 to -9).
+# The command is the inverse of the Clarity's measured brake curve (aEgo 0.15 s after the command, openpilot braking
+# alone, 00000042/43/47): regen alone and linear to ~52, a knee where regen saturates (~10k on 0x183) and friction
+# starts, then friction carries the rest. Decel = -1.24e-4*regen - 1.47*pressure - 0.34 explains 93% of it; the top
+# knot (320 <-> 3.3 m/s2) is that fit extrapolated (3.3-3.8 by speed), placed so -4.0 less wind_brake reaches the
+# ceiling up to ~75 mph.
+# The brake fraction (accel / 4.8, after wind_brake) is read as the brake's share of the decel in m/s2.
+HYBRID_DECEL_BP = [0.0, 0.3, 0.7, 1.0, 1.27, 1.5, 1.7, 1.85, 2.2, 2.55, 2.7, 3.3]
+HYBRID_COMMAND_V = [0.0, 8.0, 22.0, 38.0, 52.0, 95.0, 112.0, 130.0, 150.0, 170.0, 200.0, 320.0]
+HYBRID_BRAKE_MAX = 320
+
+
+def hybrid_brake_command(brake_fraction: float, v_ego: float = 10.0) -> int:
+  measured = float(np.interp(brake_fraction * 4.8, HYBRID_DECEL_BP, HYBRID_COMMAND_V))
+  # The curve was measured at 5-35 mph. Below ~3 mph regen fades out and the brake is all friction, so the road-tested
+  # linear command (fraction * 256, the final-stop and hold behavior of 00000039/3a/3b) stays a floor, fading by ~7 mph.
+  linear_floor = brake_fraction * 256.0 * float(np.interp(v_ego, [1.3, 3.0], [1.0, 0.0]))
+  return int(np.clip(max(measured, linear_floor), 0, HYBRID_BRAKE_MAX))
 
 
 def compute_gas_brake(accel, speed, CP):
@@ -94,25 +123,54 @@ def process_hud_alert(hud_alert):
   return alert_fcw, alert_steer_required
 
 
+# ICBM counter sync (ICBMCounterSync, STATUS 77). Route 25b seg 3: the car stepped its set speed only
+# after two consecutive injected SCM_BUTTONS frames whose 2-bit COUNTER followed its own last frame
+# (3 of 3 clean pairs stepped, a lone in-sequence frame did not); the packer's free-running counter
+# hit that by chance. Synced presses go out right after each new car frame (25 Hz) with its
+# counter + 1: pressed for PRESS car frames, then released for the rest of the period.
+# + uses a longer period to limit overshoot above the target.
+ICBM_SYNC_PRESS_CAR_FRAMES = 2
+ICBM_SYNC_DECEL_PERIOD_CAR_FRAMES = 4
+ICBM_SYNC_ACCEL_PERIOD_CAR_FRAMES = 5
+
+
+def icbm_counter_sync_step(car_counter: int, last_car_counter: int, phase: int, decreasing: bool):
+  """One control frame of counter-synced ICBM presses.
+
+  Returns (counter to send or None, updated last_car_counter, updated phase).
+  """
+  if car_counter < 0 or car_counter == last_car_counter:
+    return None, last_car_counter, phase
+  period = ICBM_SYNC_DECEL_PERIOD_CAR_FRAMES if decreasing else ICBM_SYNC_ACCEL_PERIOD_CAR_FRAMES
+  phase %= period
+  counter = (car_counter + 1) % 4 if phase < ICBM_SYNC_PRESS_CAR_FRAMES else None
+  return counter, car_counter, (phase + 1) % period
+
+
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
     super().__init__(dbc_names, CP)
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.params = CarControllerParams(CP)
     self.CAN = hondacan.CanBus(CP)
-    self.bosch_radar_hook = bosch_radar_hook.active(CP)
-    self.op_long_accel_last = 0.0
     self.bosch_longitudinal = BoschLongitudinal(CP, self.params) if bosch_long_qualified(CP) else None
     self.bosch_learning_params = None
     self.nidec_interceptor = NidecInterceptor(CP) if interceptor_qualified(CP) else None
     self.interceptor_learning_params = None
     self.accord_mvl_stock = AccordMvlStock() if mvl_stock_qualified(CP) else None
+    self.last_button_frame = 0
+    self.icbm_last_car_counter = -1
+    self.icbm_sync_phase = 0
+    # B-CAN turn signals (body harness with B-CAN gateway): the BCM holds the lamp for the
+    # lane change and cancels it after. The toggle is attached from openpilot (bcan_blinker_settings)
+    self.bcan_blinker = BcanBlinker() if CP.flags & HondaFlags.HAS_BSM else None
+    self.bcan_blinker_settings = None
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
-    # every modified-EPS Honda steers through ModifiedEpsSteering (override detector and fade, minimum steer
-    # speed, opt-in rate limit). It replaces 7.0's Civic Bosch-only ModifiedCivicSteering, whose torque low-pass here
-    # read as safety limiting in controlsd and froze the lateral integrator. openpilot attaches modified_eps_settings.
-    self.modified_eps_steering = ModifiedEpsSteering() if modified_eps(CP) else None
-    self.modified_eps_settings = None
+    # angle mode (protocol v3, build 0x15, meps/protocol.py): a profile car (angle_profiles.py) is linear from the
+    # start, with the sender's limits from panda's row for it
+    self.angle_sender = AngleModeSender(angle_profile(CP)) if angle_mode(CP) else None
+    self.apply_angle_raw = 0
+    self.modified_eps_settings = None   # openpilot attaches the angle-mode settings (Min Steer Speed, rate limit)
     # Clarity with an interceptor: the PCM stays in ACC while openpilot is engaged (honda/pcm_acc.py)
     self.keep_pcm_acc = pcm_acc.qualified(CP)
     self.standstill_hold = pcm_acc.StandstillHold()
@@ -131,6 +189,32 @@ class CarController(CarControllerBase):
     self.last_torque = 0.0
     # frames the driver has been turning the wheel (+) or let go (-), for the cluster lanes
     self.override_frames = 0
+
+    # Accord angle-loop EPS (interface.py sets steerControlType = angle)
+    # (the Clarity / angle-profile angle mode also steers by angle, through its own sender self.angle_sender; this path is
+    # keyed on the Accord firmware flag so the two never mix)
+    self.angle_mode = CP.steerControlType == SteerControlType.angle and bool(CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW)
+    self.VM = VehicleModel(CP) if self.angle_mode else None
+    self.apply_angle_last = None  # None until the first frame seeds the limiter from the wheel
+
+  def _update_angle(self, CC, CS) -> tuple[float, int]:
+    """Angle setpoint (deg) and the 0xE4 STEER_TORQUE field."""
+    p = self.params
+    steering_angle = float(CS.out.steeringAngleDeg)
+    angle_last = steering_angle if self.apply_angle_last is None else self.apply_angle_last
+    self.apply_angle_last = apply_steer_angle_limits_vm(CC.actuators.steeringAngleDeg, angle_last, CS.out.vEgoRaw,
+                                                        steering_angle, CC.latActive, p, self.VM)
+    if not CC.latActive:
+      # the frame carries no setpoint while idle (the panda would drop a nonzero one): the field is 0
+      return self.apply_angle_last, 0
+    # error clip: a pure bound on what is sent, never stored back into the limiter state (a clipped value re-seeding
+    # the limiter would feed the wheel's motion into the next frame's setpoint)
+    error_max = float(np.interp(CS.out.vEgoRaw, p.ANGLE_ERROR_MAX_BP, p.ANGLE_ERROR_MAX_V))
+    apply_angle = float(np.clip(self.apply_angle_last, steering_angle - error_max, steering_angle + error_max))
+    # around a wheel past the setpoint limit the error clip lies outside it: the limit wins, and is what gets reported
+    apply_angle = float(np.clip(apply_angle, -p.ANGLE_LIMITS.STEER_ANGLE_MAX, p.ANGLE_LIMITS.STEER_ANGLE_MAX))
+    # raw = round(-10 * deg), half-up; left-positive degrees are negative raw
+    return apply_angle, math.floor(-10.0 * apply_angle + 0.5)
 
   def update(self, CC, CS, now_nanos):
     _projection = self.learning_projection_observer
@@ -164,8 +248,20 @@ class CarController(CarControllerBase):
     if _projection is not None:
       _projection.capture_honda(None, CS)
     torque_cmd = actuators.torque
-    if self.modified_eps_steering is not None:
-      limited_torque, lkas_active, _ = self.modified_eps_steering.update(CC, CS, current_settings(self.modified_eps_settings))
+    # angle mode: the EPS runs MODE 1 (0x6A4) and, on a linear-angle EPS, its 0x6A2 is fresh (panda's measured angle)
+    angle_ready = (self.angle_sender is not None and CS.eps_cal_status.angle_ready and CS.linear_angle.steer_ok)
+    if self.angle_mode:
+      # Accord angle-loop EPS: the angle setpoint takes the place of the torque command in the 0xE4 STEER_TORQUE field
+      apply_angle, apply_torque = self._update_angle(CC, CS)
+      limited_torque, lkas_active = 0.0, CC.latActive
+    elif self.angle_sender is not None:
+      # Build 0x15 owns the whole override law (authority law and backstop inside the EPS): a driver press changes nothing
+      # here, the frames stay DRIVE with the plan as the target and the EPS lets go of the wheel by itself. Angle Mode off or
+      # no angle build announced has no angle sender: that is the stock torque path below.
+      limited_torque = 0.0
+      mset = current_settings(self.modified_eps_settings)
+      self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
+      lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
     else:
       limited_torque = rate_limit(torque_cmd, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
                                   self.params.STEER_DELTA_UP * DT_CTRL)
@@ -186,8 +282,9 @@ class CarController(CarControllerBase):
 
     # steer torque is converted back to CAN reference (positive when steering right)
     # Preserve integer CAN rounding while steering limits are owned by the platform.
-    apply_torque = int(np.interp(-limited_torque * self.params.STEER_MAX,
-                                 self.params.STEER_LOOKUP, self.params.STEER_LOOKUP_V))
+    if not self.angle_mode:
+      apply_torque = int(np.interp(-limited_torque * self.params.STEER_MAX,
+                                   self.params.STEER_LOOKUP, self.params.STEER_LOOKUP_V))
     if _projection is not None:
       _projection.input(apply_torque, self.params.STEER_MAX, _projection_previous, CS.out.steeringTorque, self.params,
                         limiter='normalized_rate', mapping='honda_lookup', codec_input=torque_cmd,
@@ -195,43 +292,31 @@ class CarController(CarControllerBase):
 
     # Send CAN commands
     can_sends = []
-    direct_long = self.CP.openpilotLongitudinalControl and not self.bosch_radar_hook
 
     # tester present - w/ no response (keeps radar disabled)
-    if self.CP.flags & HondaFlags.BOSCH and not (self.CP.flags & HondaFlags.BOSCH_RADARLESS) and direct_long:
+    if self.CP.flags & HondaFlags.BOSCH and not (self.CP.flags & HondaFlags.BOSCH_RADARLESS) and self.CP.openpilotLongitudinalControl:
       if self.frame % 10 == 0:
         can_sends.append(make_tester_present_msg(0x18DAB0F1, 1, suppress_response=True))
 
-    op_long_active = False
-    op_long_mode = 0
-    op_long_accel = 0.0
-    if self.bosch_radar_hook:
-      op_long_active, op_long_mode, op_long_accel = bosch_radar_hook.shape_sideband_command(
-        accel=accel,
-        prev_accel=self.op_long_accel_last,
-        long_active=CC.longActive,
-        cruise_enabled=CS.out.cruiseState.enabled,
-        brake_pressed=CS.out.brakePressed,
-        gas_pressed=CS.out.gasPressed,
-        stock_aeb=CS.out.stockAeb,
-        stopping=actuators.longControlState == LongCtrlState.stopping,
-        standstill=CS.out.standstill,
-        cruise_standstill=CS.out.cruiseState.standstill,
-        radar_standstill=getattr(CS, "radar_standstill", False),
-        resume_requested=bool(CC.cruiseControl.resume),
-        dt=DT_CTRL,
-      )
-      self.op_long_accel_last = op_long_accel
-      self.accel = op_long_accel
-
     # Send steering command.
-    can_sends.append(hondacan.create_steering_control(
-      self.packer, self.CAN, apply_torque, lkas_active, self.tja_control,
-      bosch_radar_hook=self.bosch_radar_hook,
-      op_long_active=op_long_active,
-      op_long_mode=op_long_mode,
-      op_long_accel=op_long_accel,
-    ))
+    v3_byte2 = None
+    if self.angle_sender is not None:
+      # protocol v3 (meps/protocol.py, build 0x15): angle frames carry the marker in byte 2 (0x4C DRIVE: bits 3:2 = 3, request
+      # 0, bit 6); byte 3 stays 0; STANDBY (0x0D, target 0) while not steering. Never a YIELD frame: the EPS owns the override
+      # law. Targets go out only while 0x6A4 reports the v3 build ready (angle_ready); any other firmware ignores these frames
+      # (request 0) and eps_cal_status faults it, so nothing steers.
+      settings = current_settings(self.modified_eps_settings)
+      self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
+      self.apply_angle_raw, sent = self.angle_sender.update(
+        lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
+        CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s)
+      v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
+      apply_torque = self.apply_angle_raw if sent else 0
+      lkas_active = sent
+      CS.eps_cal_status.note_angle_request(sent)
+    can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, lkas_active, self.tja_control,
+                                                      angle_arm=self.params.ANGLE_ARM if self.angle_mode else None,
+                                                      v3_byte2=v3_byte2))
     if _projection is not None:
       _projection.emit('honda.STEERING_CONTROL', apply_torque, lkas_active, can_sends[-1])
 
@@ -266,14 +351,31 @@ class CarController(CarControllerBase):
       pcm_speed = float(np.interp(gas - brake, pcm_speed_BP, pcm_speed_V))
       pcm_accel = int(np.clip((accel / 1.44) / max_accel, 0.0, 1.0) * self.params.NIDEC_GAS_MAX)
 
-    if not direct_long:
+    if not self.CP.openpilotLongitudinalControl:
       if self.frame % 2 == 0 and not (self.CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD)):
         can_sends.append(hondacan.create_bosch_supplemental_1(self.packer, self.CAN))
       # If using stock ACC, spam cancel command to kill gas when OP disengages.
       if pcm_cancel_cmd:
         can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, CruiseButtons.CANCEL, self.CP))
-      elif CC.cruiseControl.resume and not (self.bosch_radar_hook and CS.out.stockAeb):
+      elif CC.cruiseControl.resume:
         can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, CruiseButtons.RES_ACCEL, self.CP))
+      else:
+        # ICBM: stock ACC keeps the radar and does the following; openpilot only walks its set speed with
+        # button presses. icbm_caller decides the direction; 0 means hold. Never in a cancel/resume frame.
+        icbm_button = {1: CruiseButtons.RES_ACCEL, 2: CruiseButtons.DECEL_SET}.get(getattr(CS, "icbm_send_button", 0))
+        if icbm_button is None:
+          # Idle: the first press of the next run goes out on the next car frame.
+          self.icbm_sync_phase = 0
+        elif getattr(CS, "icbm_counter_sync", False):
+          counter, self.icbm_last_car_counter, self.icbm_sync_phase = icbm_counter_sync_step(
+            int(getattr(CS, "scm_buttons_counter", -1)), self.icbm_last_car_counter, self.icbm_sync_phase,
+            icbm_button == CruiseButtons.DECEL_SET)
+          if counter is not None:
+            can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, icbm_button, self.CP, counter=counter))
+            self.last_button_frame = self.frame
+        elif (self.frame - self.last_button_frame) * DT_CTRL > 0.05:
+          can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, icbm_button, self.CP))
+          self.last_button_frame = self.frame
 
     else:
       # Send gas and brake commands.
@@ -293,8 +395,11 @@ class CarController(CarControllerBase):
           can_sends.extend(hondacan.create_acc_commands(self.packer, self.CAN, CC.enabled, CC.longActive, self.accel, self.gas,
                                                         self.stopping_counter, self.CP, gas_force=gas_force, braking=braking))
         else:
-          apply_brake = np.clip(self.brake_last - wind_brake, 0.0, 1.0)
-          apply_brake = int(np.clip(apply_brake * self.params.NIDEC_BRAKE_MAX, 0, self.params.NIDEC_BRAKE_MAX - 1))
+          brake_fraction = np.clip(self.brake_last - wind_brake, 0.0, 1.0)
+          if self.CP.flags & HondaFlags.HYBRID:
+            apply_brake = hybrid_brake_command(brake_fraction, CS.out.vEgo)
+          else:
+            apply_brake = int(np.clip(brake_fraction * self.params.NIDEC_BRAKE_MAX, 0, self.params.NIDEC_BRAKE_MAX - 1))
           pump_on, self.last_pump_ts = brake_pump_hysteresis(apply_brake, self.apply_brake_last, self.last_pump_ts, ts)
 
           pcm_override = True
@@ -302,7 +407,7 @@ class CarController(CarControllerBase):
                                                          pcm_override, pcm_cancel_cmd, alert_fcw, CS.stock_brake,
                                                          hybrid=bool(self.CP.flags & HondaFlags.HYBRID)))
           self.apply_brake_last = apply_brake
-          self.brake = apply_brake / self.params.NIDEC_BRAKE_MAX
+          self.brake = float(brake_fraction) if self.CP.flags & HondaFlags.HYBRID else apply_brake / self.params.NIDEC_BRAKE_MAX
           if self.nidec_interceptor is not None:
             command = self.nidec_interceptor.update(CC, CS, gas, brake, wind_brake)
             can_sends.append(create_command(self.packer, command, (self.frame // 2) % 16))
@@ -318,7 +423,7 @@ class CarController(CarControllerBase):
 
     # Send dashboard UI commands.
     if self.frame % 10 == 0:
-      if direct_long:
+      if self.CP.openpilotLongitudinalControl:
         # On Nidec, this also controls longitudinal positive acceleration
         can_sends.append(hondacan.create_acc_hud(self.packer, self.CAN.pt, self.CP, CC.enabled, pcm_speed, pcm_accel,
                                                  hud_control, hud_v_cruise, CS.is_metric, CS.acc_hud))
@@ -335,7 +440,7 @@ class CarController(CarControllerBase):
                                                 lanes_active=CC.latActive and not overridden and steering_available,
                                                 lanes_outline=engaged))
 
-      if direct_long:
+      if self.CP.openpilotLongitudinalControl:
         # TODO: combining with create_acc_hud block above will change message order and will need replay logs regenerated
         if self.CP.flags & HondaFlags.BOSCH and not (self.CP.flags & HondaFlags.BOSCH_RADARLESS):
           can_sends.append(hondacan.create_radar_hud(self.packer, self.CAN.pt))
@@ -345,6 +450,13 @@ class CarController(CarControllerBase):
           self.speed = pcm_speed
           self.gas = (self.nidec_interceptor.command if self.nidec_interceptor is not None else
                       pcm_accel / self.params.NIDEC_GAS_MAX)
+
+    # B-CAN turn signals: the body BCM holds the real lamp for the whole lane change
+    if self.bcan_blinker is not None:
+      enabled = CS.body_valid and (self.bcan_blinker_settings.current() if self.bcan_blinker_settings is not None else False)
+      can_sends.extend(self.bcan_blinker.update(CC, CS, enabled, now_nanos * 1e-9))
+      # carstate reads this next frame to keep a quick stalk tap's intent alive while the lamp is held
+      CS.bcan_holding_side = self.bcan_blinker.holding_side if enabled else None
 
     if self.accord_mvl_stock is not None:
       can_sends.extend(self.accord_mvl_stock.update(self.packer, self.CAN, self.CP, CC, CS, self.frame))
@@ -361,6 +473,12 @@ class CarController(CarControllerBase):
     new_actuators.brake = self.brake
     new_actuators.torque = self.last_torque
     new_actuators.torqueOutputCan = apply_torque
+    if self.angle_sender is not None:
+      new_actuators.torque = 0.
+      new_actuators.torqueOutputCan = 0.
+      new_actuators.steeringAngleDeg = self.angle_sender.out_angle
+    elif self.angle_mode:
+      new_actuators.steeringAngleDeg = apply_angle
 
     self.frame += 1
     if _projection is not None:

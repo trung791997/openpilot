@@ -1,33 +1,34 @@
-"""Modified-EPS Honda steering in the car controller (from vfn), for every Honda on a recognized modified EPS.
+"""Angle-capable (modified) EPS Honda helpers: the 0x6A4 interlock cars (HondaFlags.EPS_MODIFIED) and angle mode.
+
+This branch steers an angle-capable EPS in angle mode only (EPS build 0x15, honda_meps_angle_mode.py). The torque-mode modified-EPS
+steering stage (ModifiedEpsSteering), its override / fade / torque-scale / assist settings and the torque PTM tunes are gone:
+Angle Mode off, or no angle build announced, steers as a stock EPS (stock tune, stock maps, stock threshold). The EPS owns the
+driver-override law in angle mode, so the press detector below only reports.
 
 Kept free of openpilot settings: openpilot attaches a source of ModifiedEpsSettings (starpilot/car/honda/modified_eps.py)
-to the car controller and car state; without one the defaults below apply.
-
-INVARIANT: every stage here may only reduce the command because the car genuinely cannot deliver it -- below the
-minimum steer speed, cut for a driver override, or held back by the opt-in steer-delta limiter. controlsd turns any
-difference between CC.actuators.torque and what is sent into steer_limited_by_safety, which freezes the lateral
-integrator, so comfort shaping (the output low-pass) lives in the lateral controller, never here.
+to the car controller; without one the defaults below apply.
 """
 from dataclasses import dataclass
 
-from opendbc.car import DT_CTRL, rate_limit
+import numpy as np
+
+from opendbc.car import DT_CTRL
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda.values import HondaFlags, STEER_THRESHOLD
 
 STOCK_STEER_THRESHOLD = 1200
+# angle mode's press detector (it only reports: the EPS owns the override law), stock-1200 units, fixed values
+ANGLE_OVERRIDE_START_TORQUE = 1560   # a press starts above this
+ANGLE_OVERRIDE_END_TORQUE = 624      # and ends once torque stays under this for RELEASE_HOLD_S
+# Steering Angle Rate Limit ceiling (HondaEpsAngleRateLimit, deg/s): the Clarity EPS's own reference slew limit is about 170
+# deg/s, so a higher cap changes nothing; a saved value above it is clamped when read (starpilot/car/honda/modified_eps.py)
+ANGLE_RATE_LIMIT_MAX_DEG_S = 170.0
 
 
 @dataclass(frozen=True)
 class ModifiedEpsSettings:
-  override_threshold: int = 2000         # HondaDriverOverrideThreshold, driver torque for steeringPressed (stock 1200)
-  min_steer_speed_mph: int = 1           # HondaMinSteerSpeed, no torque below this
-  fade_down_s: float = 0.0               # HondaOverrideFadeDownSecs, torque fade on a press (0 = cut at once)
-  fade_up_s: float = 0.5                 # HondaOverrideFadeUpSecs, torque fade back in after a press
-  torque_scale: float = 0.0              # HondaOverrideTorqueScale / 100, torque kept while pressed
-  assist_during_override: bool = False   # HondaDriverAssistDuringOverride, keep LKAS active while pressed
-  delta_limiter: bool = False            # HondaSteerDeltaLimiter, the stock steer rate limit, opt-in
-  delta_up: float = 3.0                  # HondaSteerDeltaUp, per second of the normalized command
-  delta_down: float = 3.0                # HondaSteerDeltaDown
+  min_steer_speed_mph: int = 1           # HondaMinSteerSpeed, no steering below this (0 = no speed gate)
+  angle_rate_limit_deg_s: float = 170.0  # HondaEpsAngleRateLimit, angle mode: cap on the target's rate in CarController (0 = off)
 
 
 DEFAULT_SETTINGS = ModifiedEpsSettings()
@@ -42,13 +43,28 @@ def current_settings(source) -> ModifiedEpsSettings:
   return source.current() if source is not None else DEFAULT_SETTINGS
 
 
-def steering_pressed_threshold(CP, override_threshold: int) -> float:
-  # A modified EPS pushes column torque of its own, which trips the stock threshold. The setting is in stock-1200 units;
-  # a car whose stock threshold differs scales it.
+def steering_pressed_threshold(CP, torque: int) -> float:
+  # The levels are in stock-1200 units; a car whose stock threshold differs scales them (0 = the car's stock threshold).
   stock = STEER_THRESHOLD.get(CP.carFingerprint, STOCK_STEER_THRESHOLD)
-  if override_threshold <= 0:
+  if torque <= 0:
     return stock
-  return override_threshold if stock == STOCK_STEER_THRESHOLD else stock * override_threshold / STOCK_STEER_THRESHOLD
+  return torque if stock == STOCK_STEER_THRESHOLD else stock * torque / STOCK_STEER_THRESHOLD
+
+
+# Angle mode (the EPS owns the override law; CarState runs this detector on the fixed ANGLE_OVERRIDE_* levels): both levels
+# rise in sharp turns, by ANGLE_THRESHOLD_SCALE (the levels are the straight-road values, up to 5 deg).
+# Owner's 0x05 angle-mode drive 11-19 (route 000000ea, 15 segments, lateral active,
+# no press within 2 s): |torque| max 1193 / p99.9 991 at 0-5 deg, 591 at 5-15, 1218 at 15-45, but 1601 (p99.9 1585, 21
+# frames > 1300) at 45-90 deg; real presses peaked 1500-2700. A false press in a sharp turn would yield the angle loop
+# mid-turn, so from 45 deg the levels are 1.28 x (start 1560 -> 2000, the old single setting's
+# value). These factors keep the old behaviour exactly: the single 2000 setting scaled 0.78 / 0.84 / 1.0 at 5 / 15 / 45
+# deg.
+ANGLE_THRESHOLD_BP = [5., 15., 45.]       # |steering angle| deg
+ANGLE_THRESHOLD_SCALE = [1.0, 1.08, 1.28]
+
+
+def angle_mode_threshold(threshold: float, steering_angle_deg: float) -> float:
+  return threshold * float(np.interp(abs(steering_angle_deg), ANGLE_THRESHOLD_BP, ANGLE_THRESHOLD_SCALE))
 
 
 def lane_change_nudge_torque(CP) -> float | None:
@@ -56,68 +72,32 @@ def lane_change_nudge_torque(CP) -> float | None:
   return STEER_THRESHOLD.get(CP.carFingerprint, STOCK_STEER_THRESHOLD) if modified_eps(CP) else None
 
 
-def get_eps_modified_steering_pressed(
-  raw_pressed: bool, steering_torque: float, torque_cmd: float, filter_s: float, previous_pressed: bool
-) -> tuple[float, bool]:
-  # The EPS's own column torque trips steeringPressed. A press that pushes against the command, or one with almost
-  # no command, is the driver at once; one that agrees with the command must hold for 0.28 s first.
-  if not raw_pressed:
-    return 0.0, False
-
-  torque_product = float(steering_torque) * float(torque_cmd)
-  torque_cmd_abs = abs(float(torque_cmd))
-  if previous_pressed or torque_cmd_abs < 0.10 or torque_product < 0.0:
-    return 1.0, True
-
-  filter_s = min(1.0, filter_s + DT_CTRL)
-  return filter_s, filter_s >= 0.28
+# A press starts once |torque| exceeds the start level and ends once it has stayed under the end level for
+# RELEASE_HOLD_S. With one level the press flickered: the cut takes away the torque the driver leans on, their reading
+# drops under the line, the fade brings it back and they cross again (2026-11 logs, 7 cars: 58-79% of presses within
+# 1.5 s of the last). The hold is 0.1 s: 0.3 s kept openpilot off ~0.3 s after the driver let go (Clarity 11-15: 0.29 s,
+# then the 0.5 s fade), and on the CR-V A220's recorded torque 0.1 s cut the re-presses within 1.5 s as far as 0.15 s did.
+# 11-24 (owner): the end level went from 0.6 to 0.4 of the start (drivers still steering through a turn let their torque
+# sag below 60 % and openpilot took back over mid-manoeuvre). 11-26: two levels (start 1560, end 624). An end level at or above the start is taken as the start.
+RELEASE_HOLD_S = 0.1
 
 
-class ModifiedEpsSteering:
+class SteeringPressedHysteresis:
   def __init__(self):
-    self.steering_pressed_filter_s = 0.0
-    self.steering_pressed_prev = False
-    self.override_ramp = 1.0
-    self.lat_active_prev = False
-    self.last_torque = 0.0
+    self.pressed = False
+    self.below_s = 0.0
 
-  def update(self, CC, CS, settings: ModifiedEpsSettings) -> tuple[float, bool, bool]:
-    """Returns (torque to send, LKAS active, filtered steering pressed)."""
-    torque_cmd = float(CC.actuators.torque) if CC.latActive else 0.0
-    steering_pressed = False
-    below_min_steer_speed = CS.out.vEgo < settings.min_steer_speed_mph * CV.MPH_TO_MS
-    if below_min_steer_speed:
-      torque_cmd = 0.0
-
-    if CC.latActive:
-      # The same press detector as the modified-EPS lateral controllers, so the actuator never fades on a press the
-      # controller does not see (false safety limiting and integrator-freeze churn).
-      self.steering_pressed_filter_s, steering_pressed = get_eps_modified_steering_pressed(
-        bool(CS.out.steeringPressed), float(CS.out.steeringTorque), torque_cmd,
-        self.steering_pressed_filter_s, self.steering_pressed_prev)
-      self.steering_pressed_prev = steering_pressed
-
-      if not self.lat_active_prev:
-        self.override_ramp = 0.0
-      if steering_pressed:
-        if settings.fade_down_s <= 0.0:
-          self.override_ramp = settings.torque_scale
-        else:
-          self.override_ramp = max(settings.torque_scale, self.override_ramp - DT_CTRL / settings.fade_down_s)
-      else:
-        self.override_ramp = 1.0 if settings.fade_up_s <= 0.0 else min(1.0, self.override_ramp + DT_CTRL / settings.fade_up_s)
-      torque_cmd *= self.override_ramp
+  def update(self, steering_torque: float, start: float, end: float) -> bool:
+    if not self.pressed:
+      self.pressed = abs(steering_torque) > start
+      self.below_s = 0.0
     else:
-      self.override_ramp = 0.0
-      self.steering_pressed_filter_s = 0.0
-      self.steering_pressed_prev = False
+      self.below_s = self.below_s + DT_CTRL if abs(steering_torque) < min(end, start) else 0.0
+      self.pressed = self.below_s < RELEASE_HOLD_S - 1e-6
+    return self.pressed
 
-    # Unlike a low-pass filter, the limiter withholds authority for as long as it is saturated, so reporting it as
-    # limiting -- and freezing the integrator against it -- is correct.
-    if settings.delta_limiter:
-      torque_cmd = rate_limit(torque_cmd, self.last_torque, -settings.delta_down * DT_CTRL, settings.delta_up * DT_CTRL)
 
-    self.last_torque = torque_cmd
-    self.lat_active_prev = CC.latActive
-    lkas_active = CC.latActive and (settings.assist_during_override or not steering_pressed) and not below_min_steer_speed
-    return torque_cmd, lkas_active, steering_pressed
+def below_min_steer_speed(v_ego: float, min_steer_speed_mph: float) -> bool:
+  """The Min Steer Speed gate. 0 turns it off: at standstill vEgo dithers around zero (-1e-5 .. 0), so `v < 0` would
+  drop the request on every negative sample (Clarity joystick 11-24: request on/off every 0.3 s at a stop)."""
+  return min_steer_speed_mph > 0 and v_ego < min_steer_speed_mph * CV.MPH_TO_MS

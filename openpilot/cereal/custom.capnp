@@ -252,6 +252,7 @@ struct StarPilotCarState @0xf35cc4560bbf6ec2 {
   # phantom lead). car.capnp's RadarPoint is upstream-owned, so card carries it here. Empty for other radars.
   radarPointStatus @40 :List(RadarPointStatus);  # @39 is upstream steeringLimitInfo
   radarTracksMonoTime @41 :UInt64;  # logMonoTime of that radarTracks message; 0 = no radar point status
+  steeringAngleLinear @42 :Bool;  # carState.steeringAngleDeg is the EPS's rack-linear (pre-VSR) angle (Honda MEPS 0x6A2)
 
   struct RadarPointStatus {
     trackId @0 :UInt64;
@@ -301,6 +302,10 @@ struct StarPilotLongitudinalPlan @0xda96579883444c35 {
   modelMonoTime @2 :UInt64;
   driveStartMonoTime @3 :UInt64;
   forceStopHolding @4 :Bool;
+  forceStopBraking @5 :Bool;
+  forceStopEpisodeMonoTime @6 :UInt64;
+  plannerCruiseSpeed @7 :Float32;  # m/s: planner final cruise target after every speed controller (vCruise incl. SLC, cruise ceiling, force stop, curve, navigation, coast; 0 on forceDecel)
+  plannerCruiseSpeedValid @8 :Bool;  # false from producers that do not fill @7 (old logs, other planners)
 }
 
 struct SlcState @0xa1680744031fdb2d {
@@ -671,6 +676,27 @@ struct StarPilotModelDataV2 @0x80ae746ee2596b11 {
     modelId @9 :Text; # exact bundled detector/classifier identity
     frameId @10 :UInt32;
     stream @11 :Stream;
+    stopSigns @12 :StopObservation;
+
+    struct StopObservation {
+      status @0 :Status;
+      observedMonoTime @1 :UInt64;
+      validUntilMonoTime @2 :UInt64;
+      cameraFrameEofBootTime @3 :UInt64;
+      frameId @4 :UInt32;
+      imageWidth @5 :UInt16;
+      imageHeight @6 :UInt16;
+      detections @7 :List(StopDetection);
+    }
+
+    struct StopDetection {
+      confidence @0 :Float32;
+      x1Pixels @1 :UInt16;
+      y1Pixels @2 :UInt16;
+      x2Pixels @3 :UInt16;
+      y2Pixels @4 :UInt16;
+    }
+
 
     enum Status @0xc97a1c56dc1427ae {
       unknown @0;

@@ -32,7 +32,7 @@ from opendbc.car.hyundai.ioniq6_media import Ioniq6MediaButtons
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
-from openpilot.selfdrive.car.cruise import VCruiseHelper, SlcPendingConfirmation, engage_initial_speed, engage_keeps_speed
+from openpilot.selfdrive.car.cruise import VCruiseHelper, SlcPendingConfirmation, engage_initial_speed, engage_keeps_speed, read_engage_66
 from openpilot.starpilot.longitudinal.planner_selection import read_selection as read_planner_selection
 from openpilot.starpilot.speed_limits import physical_actions as slc_physical
 from openpilot.starpilot.aol.intent import AolProcessFaultContext, independent_axis_requested, read_settings
@@ -69,9 +69,10 @@ from openpilot.starpilot.car.nissan.aol import (
 )
 from openpilot.starpilot.car.hyundai.aol import aol_safety_config as hyundai_aol_safety_config, pending_stock_angle_arm
 from openpilot.starpilot.car.hyundai.aol import retained_shared_long_cancel_intent as hkg_cancel_intent_retained
-from openpilot.starpilot.car.ford.aol import brake_pause_active as ford_brake_pause_active
+from openpilot.starpilot.car.ford.aol import (brake_pause_active as ford_brake_pause_active,
+                                               awaiting_initial_request as ford_awaiting_initial_request)
 from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, current_axis, current_native
-from openpilot.starpilot.aol.honda_override import honda_override_shield
+from openpilot.starpilot.aol.honda_override import honda_denial_grace, honda_override_shield
 from openpilot.starpilot.aol.vehicle import create_intent as create_aol_intent, native_latch_rejected, policy_for as aol_policy_for
 from openpilot.starpilot.aol.wire import IntentState, encode_intent
 from openpilot.starpilot.conditional_mode.manual import Button, ButtonTracker, IoniqMediaMapCache, WheelMapCache, Press, ioniq6_media_eligible
@@ -162,6 +163,7 @@ def alpha_long_requested(params, *, is_release: bool) -> bool:
 
 
 class Car:
+  icbm_on = False  # __init__ sets the real value; instances built without __init__ (tests, replay) stay stock
   CI: CarInterfaceBase
   RI: RadarInterfaceBase
   CP: car.CarParams
@@ -182,13 +184,20 @@ class Car:
     subscribed_services = ['pandaStates', 'carControl', 'onroadEvents', 'deviceState', 'autoSteeringLearning']
     if self.params.get_bool('SubaruRedneckCruise') or self.params.get_bool('SubaruSNG'):
       subscribed_services.extend(('longitudinalPlan', 'selfdriveState'))
+    from openpilot.starpilot.car.honda import icbm_caller
+    self.icbm_requested = icbm_caller.requested(self.params)
+    icbm_ignored = []
+    if self.icbm_requested:
+      subscribed_services.extend(s for s in icbm_caller.SERVICES if s not in subscribed_services)
+      icbm_ignored = ['starpilotLongitudinalPlan']  # optional cap: no existing alive/valid/freq check may see it
     if self.aol_replay:
       subscribed_services.extend(service for service in ('aolSafetyWire', 'managerState', 'aolAxisState', 'selfdriveState')
                                  if service not in subscribed_services)
     if self.slc_replay:
       subscribed_services.append('slcState')
-    self.sm = messaging.SubMaster(subscribed_services, ignore_alive=['autoSteeringLearning'],
-                                  ignore_valid=['autoSteeringLearning'], ignore_avg_freq=['autoSteeringLearning'])
+    self.sm = messaging.SubMaster(subscribed_services, ignore_alive=['autoSteeringLearning'] + icbm_ignored,
+                                  ignore_valid=['autoSteeringLearning'] + icbm_ignored,
+                                  ignore_avg_freq=['autoSteeringLearning'] + icbm_ignored)
     self.slc_cruise_event_id = 0
     self.slc_producer_session = uuid.uuid4().hex
     self.slc_command_sock = messaging.sub_sock('slcCruiseCommand', conflate=False) if self.slc_replay else None
@@ -301,6 +310,8 @@ class Car:
             cp, long_cp, enabled=eligible, is_release=is_release)
           self.ioniq6_long_selected = self.ioniq6_long_pending
         cp = startup_preferences.prepare(cp, fingerprints=fingerprints)
+        from openpilot.starpilot.car.honda.honda_meps_angle_mode import prepare as prepare_meps_angle_mode
+        cp = prepare_meps_angle_mode(cp, self.params)   # before the interface exists (steerControlType)
         from openpilot.starpilot.car.ford.longitudinal_preferences import prepare_release_long as prepare_ford_release_long
         cp = prepare_ford_release_long(cp, self.params, is_release=is_release, enabled=openpilot_enabled_toggle)
         return self.vehicle_startup.prepare(cp, interfaces[candidate], self.can_callbacks,
@@ -321,14 +332,9 @@ class Car:
         raise ValueError('explicit car interface requires a radar interface')
       self.RI = RI
 
-    from openpilot.starpilot.car.honda.xcp_radar_logger import XcpRadarLogger
-    self.xcp_radar_logger = XcpRadarLogger(
-      self.CP,
-      send_lock=self.vehicle_startup.send_lock,
-      pm=self.pm,
-      params=self.params,
-    )
-
+    from opendbc.car.honda.eps_fault_text import FaultTextPublisher
+    from opendbc.car.honda.modified_eps import modified_eps
+    self.honda_eps_fault_text = FaultTextPublisher() if modified_eps(self.CP) else None   # names the EPS interlock fault in the alert
     self.volt_cc_selected = gm_cc_transport_required(self.CP)
     self.volt_cc_boot_offset_ns = None
     self.volt_cc_source_floor_ns = 0
@@ -434,6 +440,8 @@ class Car:
     if isinstance(self.CI, GMInterface) and self.CI.CC is not None and self.CI.CC.volt_sng_plan_input is not None:
       self.CI.CC.volt_sng_plan_input.boottime = self.volt_startup_keepalive()
 
+    # ICBM is read once, here: on only for Honda Bosch with radar on stock ACC.
+    self.icbm_on = self.icbm_requested and icbm_caller.eligible(self.CP)
     # Reserve optional transport from finalized capability, not saved admission.
     self.slc_transport_available = slc_transport_capable(self.CP, os.environ)
     if self.slc_transport_available:
@@ -475,11 +483,12 @@ class Car:
 
     self.controller_cruise_consumer = CruiseActionConsumer()
     self.controller_cruise_sock = messaging.sub_sock('slcAction', conflate=False) if cruise_action_eligible(self.CP) else None
-    self.v_cruise_helper = VCruiseHelper(self.CP)
+    self.v_cruise_helper = VCruiseHelper(self.CP, icbm=self.icbm_on)
     self.v_cruise_helper.intervals = read_cruise_intervals(self.params, self.CP)
 
     self.experimental_mode = self.params.get_bool("ExperimentalMode")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
+    self.engage_66 = read_engage_66(self.params)
     # Latched for the drive, the same way plannerd reads it.
     self.stock_planner = not read_planner_selection(self.params).starpilot
 
@@ -488,9 +497,12 @@ class Car:
     self.ioniq6_init_complete = True
 
   def read_slc_configuration(self):
-    settings = slc_runtime_settings(self.params, self.CP, os.environ)
+    # Under ICBM, SLC admission sees the same op-long CP copy plannerd uses (never written back).
+    from openpilot.starpilot.car.honda.icbm_planner import planner_cp
+    cp = planner_cp(self.CP) if self.icbm_on else self.CP
+    settings = slc_runtime_settings(self.params, cp, os.environ)
     admitted = (self.slc_transport_available and not settings.errors and
-                feature_enabled(self.params, self.CP, 'slc', os.environ))
+                feature_enabled(self.params, cp, 'slc', os.environ))
     return bool(admitted), settings
 
   def refresh_slc_configuration(self, now_ns: int) -> None:
@@ -537,8 +549,9 @@ class Car:
     # Update carState from CAN
     observe_controller_can(self.CI, can_list)
     CS = self.CI.update(can_list)
-    if getattr(self, "xcp_radar_logger", None) is not None:
-      self.xcp_radar_logger.observe_can(can_list, time.monotonic_ns(), v_ego=float(CS.vEgo))
+    eps_fault_text = getattr(self, 'honda_eps_fault_text', None)
+    if eps_fault_text is not None:
+      eps_fault_text.update(self.CI.CS.eps_cal_status)
     self.RI.v_ego = CS.vEgo   # the Honda Bosch-A decoder bounds a reversing coast with it
     seatbelt_check = getattr(self, 'seatbelt_check', None)
     if seatbelt_check is not None:
@@ -596,10 +609,11 @@ class Car:
       self.sm.valid['carControl'] and self.sm.alive['carControl'] and
       0 < control_log_ns <= now_ns and now_ns - control_log_ns <= slc_physical.STATE_MAX_AGE_NS and
       self.sm['carControl'].enabled)
-    host_control_enabled = bool(self.CP.openpilotLongitudinalControl and not self.CP.pcmCruise and host_enabled)
-    host_long_active = host_control_enabled and self.sm['carControl'].longActive
-    slc_long_active = bool(getattr(self, 'slc_control_enabled', self.slc_replay) and self.CP.openpilotLongitudinalControl and
-                           host_enabled and (self.sm['carControl'].longActive or CS.gasPressed))
+    cc_long = self.cc_long_active(CS)
+    host_control_enabled = bool(((self.CP.openpilotLongitudinalControl and not self.CP.pcmCruise) or self.icbm_on) and host_enabled)
+    host_long_active = host_control_enabled and cc_long
+    slc_long_active = bool(getattr(self, 'slc_control_enabled', self.slc_replay) and (self.CP.openpilotLongitudinalControl or self.icbm_on) and
+                           host_enabled and (cc_long or CS.gasPressed))
     pending = None
     if self.slc_replay:
       pending = slc_physical.pending_confirmation(
@@ -646,7 +660,22 @@ class Car:
         acknowledged_arm_ns=getattr(self, '_angle_aol_acknowledged_arm_ns', 0))
       # Night Star: a Honda override's temporary EPS fault feeds neither the transport tracker nor native loss
       honda_shield = honda_override_shield(self, self.CP, CS, self.aol_card_intent.allowed_latch)
-      transport_reset = not (hkg_cancel_retained or rivian_brake_retained or angle_arm_pending or honda_shield) and self.aol_transport_feedback.observe(
+      # a denial that reaches card before the override's temporary fault gets a short grace (honda_override.py) on the transport / lost-grant paths
+      # only (native rejection
+      # stays immediate, test_stock_aol), unless a cancel / brake source is pending
+      honda_grace = False
+      if self.CP.brand == 'honda' and qualified_honda_stock_aol(self.CP, marked_only=True) and not cancel_source_ns and not brake_source_ns:
+        early = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_axis_session())
+        honda_grace = honda_denial_grace(self, self.CP, CS, native_denied=bool(early is not None and early.requestedLateral and not early.lateralAllowed),
+                                         latched=self.aol_card_intent.allowed_latch, now_ns=now_ns)
+      honda_shield = bool(honda_shield or honda_grace)
+      ford_initial_wait = bool(not self.aol_transport_feedback.ever_lateral_active and
+        self.aol_card_intent.allowed_latch and qualified_ford_aol(self.CP, marked_only=True) and
+        ford_awaiting_initial_request(self.CP, CS, self.sm,
+          current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_axis_session()),
+          self.aol_transport_feedback, self.aol_card_intent, now_ns=now_ns, producer=self.slc_producer_session))
+      transport_held = hkg_cancel_retained or rivian_brake_retained or angle_arm_pending or honda_shield or ford_initial_wait
+      transport_reset = not transport_held and self.aol_transport_feedback.observe(
         self.sm, self.CP, CS, now_ns,
         latched=self.aol_card_intent.allowed_latch, cancel_source_ns=cancel_source_ns,
         brake_source_ns=brake_source_ns,
@@ -871,6 +900,12 @@ class Car:
 
     return CS, RD
 
+  def cc_long_active(self, CS) -> bool:
+    # controlsd's real CP has olc False under ICBM, so its longActive is False; mirror IcbmSubMaster's definition.
+    if self.icbm_on:
+      return bool(CS.cruiseState.enabled and not CS.brakePressed)
+    return bool(self.sm['carControl'].longActive)
+
   def update_cruise_speed(self, CS, pending=None, now_ns=None, *, approved=None):
     slc_enabled = getattr(self, 'slc_control_enabled', getattr(self, 'slc_replay', False))
     self.v_cruise_helper.update_v_cruise(CS, self.sm['carControl'].enabled, self.is_metric, pending,
@@ -878,12 +913,12 @@ class Car:
     if self.sm['carControl'].enabled and not self.CC_prev.enabled:
       initial = None
       now_ns = int(self.can_log_mono_time) if REPLAY and hasattr(self, 'can_log_mono_time') else time.monotonic_ns()
-      if (getattr(self, 'slc_control_enabled', False) and self.CP.openpilotLongitudinalControl and
+      if (getattr(self, 'slc_control_enabled', False) and (self.CP.openpilotLongitudinalControl or self.icbm_on) and
           CS.canValid and not CS.canTimeout and CS.cruiseState.available and
           self.sm.valid['carControl'] and self.sm.alive['carControl'] and
           0 < int(self.sm.logMonoTime['carControl']) <= now_ns and
           now_ns - int(self.sm.logMonoTime['carControl']) <= slc_physical.STATE_MAX_AGE_NS and
-          (self.sm['carControl'].longActive or CS.gasPressed)):
+          (self.cc_long_active(CS) or CS.gasPressed)):
         evidence = getattr(self.CI.CS, 'dashboard_limit', None)
         initial = slc_physical.engagement_state(
           self.sm, evidence.observation if evidence is not None else None, self.slc_producer_session,
@@ -891,7 +926,8 @@ class Car:
       # Initialization owns this edge; evaluate commands against its final speed.
       adopted = self.v_cruise_helper.initialize_v_cruise(
         self.CS_prev, self.experimental_mode, resume=self.vehicle_startup.consume_cruise_resume(),
-        initial_speed=engage_initial_speed(self.initial_cruise_speed, self.experimental_mode, getattr(self, 'stock_planner', False)),
+        initial_speed=engage_initial_speed(self.initial_cruise_speed, self.experimental_mode, getattr(self, 'stock_planner', False),
+                                           getattr(self, 'engage_66', True)),
         keep_speed=engage_keeps_speed(self.experimental_mode, getattr(self, 'stock_planner', False)),
         slc_target_mps=float(initial.presentationAdjustedLimit) if initial is not None else None, is_metric=self.is_metric)
       if adopted:
@@ -1133,6 +1169,12 @@ class Car:
       companion.starpilotCarState.sourceCarStateMonoTime = int(cs_send.logMonoTime)
       companion.starpilotCarState.pedalLongActive = bool(internal.enableLongControl)
       companion.starpilotCarState.pedalMaxRegen = internal.pccEvent == 'pedalMaxRegen'
+    linear_angle = getattr(self.CI.CS, 'linear_angle', None)
+    if self.CP.brand == 'honda' and linear_angle is not None and linear_angle.enabled:
+      # Honda linear-angle EPS (opendbc honda/meps/linear_angle.py): tells controls carState's angle is rack-linear
+      companion = messaging.new_message('starpilotCarState', valid=bool(cs_send.valid), logMonoTime=int(cs_send.logMonoTime))
+      companion.starpilotCarState.sourceCarStateMonoTime = int(cs_send.logMonoTime)
+      companion.starpilotCarState.steeringAngleLinear = bool(linear_angle.latched)
     steering_authority = getattr(self.CI.CS, 'steering_authority', None)
     if self.CP.brand == 'gm' and steering_authority is not None and steering_authority.enabled:
       companion = messaging.new_message('starpilotCarState', valid=bool(cs_send.valid), logMonoTime=int(cs_send.logMonoTime))
@@ -1854,9 +1896,10 @@ class Car:
         update_subaru_sng(self, CS, CC, now_nanos)
         from openpilot.starpilot.car.subaru.stop_start_caller import update as update_subaru_startup
         update_subaru_startup(self, now_nanos)
+      if self.icbm_on:
+        from openpilot.starpilot.car.honda.icbm_caller import update as update_icbm
+        update_icbm(self, CS, CC, now_nanos)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
-      if getattr(self, "xcp_radar_logger", None) is not None:
-        can_sends.extend(self.xcp_radar_logger.next_can_sends(time.monotonic_ns()))
       self.publish_sendcan(can_sends, valid=CS.canValid)
       if learning_snapshot is not None and self.learning_send_committed_mono_ns:
         try:
@@ -1896,8 +1939,6 @@ class Car:
     self._deferred_radar_can = None
     RD = self.radar_update(radar_can)
     self.radar_publish(RD)
-    if getattr(self, "xcp_radar_logger", None) is not None and RD is not None:
-      self.xcp_radar_logger.observe_radar_tracks(RD, time.monotonic_ns())
     self.initialized_prev = initialized
     self.CS_prev = CS
 
@@ -1921,6 +1962,7 @@ class Car:
       self.is_metric = self.params.get_bool("IsMetric")
       self.experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl
       self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
+      self.engage_66 = read_engage_66(self.params)
       if self.aol_card_intent is not None:
         self.aol_card_intent.settings = read_settings(self.params)
       now = time.monotonic()
@@ -1960,8 +2002,6 @@ def main():
     Car.__init__(car)
     car.card_thread()
   finally:
-    if getattr(car, 'xcp_radar_logger', None) is not None:
-      car.xcp_radar_logger.close()
     if getattr(car, 'vehicle_startup', None) is not None:
       try:
         car.prepare_pe_restoration()

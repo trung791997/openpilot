@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import copy
 import hashlib
 import math
 import time
@@ -29,7 +30,7 @@ def location(sm, now_ns: int, phone_fix=None, head_unit_fix=None):
 
 
 class RouteRuntime:
-  def __init__(self, owner: NavigationOwner, engine=None, executor=None, road_limit=None):
+  def __init__(self, owner: NavigationOwner, engine=None, executor=None, road_limit=None, refresh_executor=None):
     self.owner = owner
     if engine is None:
       from openpilot.starpilot.navigation.mapbox_budget import MonthlyBudget
@@ -41,6 +42,8 @@ class RouteRuntime:
     self.road_limit = road_limit  # StarPilot add-on: road speed limit without a destination (road_limit.py)
     self.engine = engine
     self.executor = executor or ThreadPoolExecutor(max_workers=1, thread_name_prefix='route')
+    # Traffic refreshes get their own thread so a slow one can never delay a reroute queued on `executor`.
+    self.refresh_executor = refresh_executor or ThreadPoolExecutor(max_workers=1, thread_name_prefix='refresh')
     self.key = None
     self.route = None
     self.routes = []

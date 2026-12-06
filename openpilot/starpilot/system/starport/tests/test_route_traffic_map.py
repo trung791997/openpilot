@@ -178,7 +178,7 @@ def test_traffic_behind_the_car_is_not_drawn(tmp_path, monkeypatch):
 class FakeNavigationMaster:
   def __init__(self):
     from openpilot.starpilot.gps.source import GPS_SOURCES
-    self.messages, self.valid, self.logMonoTime = {}, {}, {}
+    self.messages, self.valid, self.logMonoTime, self.updated = {}, {}, {}, {}
     for service in GPS_SOURCES:
       self.valid[service], self.logMonoTime[service] = False, 0
 
@@ -191,7 +191,8 @@ class FakeNavigationMaster:
   def put(self, stamp, points, congestion=None):
     from openpilot.starpilot.navigation.wire import VERSION
     nav = ns(version=VERSION, status='guiding', route=[ns(latitude=lat, longitude=lon) for lat, lon in points],
-             enabled=True, destinationName='Home', frameMonoTime=time.monotonic_ns())
+             enabled=True, destinationName='Home', frameMonoTime=time.monotonic_ns(),
+             instruction=ns(distanceMeters=float('nan')))  # no maneuver; MapFeed._maneuver reads it
     if congestion is not None:
       nav.routeCongestion = congestion
     self.messages['starpilotNavigation'] = ns(navigation=nav)

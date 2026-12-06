@@ -79,6 +79,28 @@ Decision: While the parser holds a far point's vRel without measuring it (`direc
 Evidence: scorecard ep26 (00000071--37216af48f seg 9, PHANTOM): track 58 at 82-85 m held vRel -9.51 for ~1.8 s while its range opened at about +2 m/s; the planner braked to -1.11. Job's scorecard on the unify stack vs replay_unify6 (36 routes, 1141 episodes): 0 harder, 0 later, 3 softer (ep26, ep909, ep922, all PHANTOM, each loses its brake); ep1133 (REAL_MILD) and every REAL row unchanged; the 280-episode second set is row-identical. Replay only (open-loop), and on the unify stack: this car-base port has static tests only (9/9) and has not been replayed.
 Revisit if: a road drive shows a real far slowdown braked late while the radar point was unmeasured.
 
+## C-014: ICBM ported back, stock-ACC button walking (2026-11-28)
+Decision: On Honda Bosch stock ACC (`openpilotLongitudinalControl` False) with radar, `Icbm` presses SCM_BUTTONS 0x296 RES_ACCEL / DECEL_SET so the dash set speed follows a target (the old branch called this redneck cruise; the constants and their evidence comments are copied unchanged). Target reading is behind `planner_target()` in `icbm_caller.py` (lead path only, plan may only lower, no raise path above the driver ceiling). The ceiling is `VCruiseHelper.v_cruise_kph`, adopted from the stock set speed while disengaged (the Subaru software-cruise precedent) and raised only by a driver button or a gas release above it. Frames carry the car's SCM_BUTTONS counter + 1 for 2 car frames per press (D-065, route 25b); cancel and resume always win over ICBM. All inputs (plan, radar, model) must be fresh within 150 ms or nothing is sent. Gated by Param `ICBM` (default off, read once at card init). No panda safety param, no firmware or capnp change (0x296 bus 1 is already in the non-long Bosch TX allowlist). The old toggles `icbm_far_lead`, counter sync and set-speed-on-gas-release are always on.
+Evidence: unit tests only, ported plus new (counter sync, gas override, target functions, caller freshness / driver-hold / closing lead / ceiling, carcontroller priority and counter, VCruiseHelper ceiling). No replay of the new caller and no road drive. Whether injected presses re-enter `CS.buttonEvents` (and so lower the ceiling) is not verified; the old design implies they do not.
+Revisit if: a drive shows the set speed walked above the driver's, a press storm, or the ceiling creeping down on its own.
+
+## C-015: Camera-bank glitch brake on route 0000011f seg 13 accepted, no fix (2026-11-30)
+Decision: Peter accepted this one; no code change on this branch or on PTM testing. Event: route 0000011f--a7ccb2bd9c seg 13 (build a4f0b38435), lead0 aTarget -2.76, aEgo -3.07. Camera-bank track 12 (0x280-0x2FF on bus 2, the `radarTracks` source on this car, not the radar) ramped vLead 17.96 -> 12.53 m/s over 0.75 s. XCP slot 39 (the same object) and the model stayed smooth. In `starpilot/car/honda/radar.py` (a4f0):
+- the XCP dv gate (:208-218, 3.0 m/s) dropped the assist;
+- the bank-only `base_kf` went to about -4.8;
+- the handoff reseed (:866) seeded -4.61;
+- the publish clamp (:322, -3.0) pinned aLeadK for 0.55 s.
+PTM testing (biscuit cadf09bad8: same `bosch_a_radar.py` and `radar_interface.py`, no XCP) gives -3.12 on the same input. XCP softened the car build.
+Evidence: replay (harness monkeypatch, sim-vs-log aEgo corr 0.998) and static log statistics, in `~/longsim_frames/r11f_seg13/` on Bob's machine. None of these fixes worked:
+- step bound on bank input, also on the published value: best -2.60 car, -2.92 PTM;
+- range-slope check: failed;
+- bounded :866 reseed: pin 0.55 -> 0.30 s, aTarget unchanged, fired 40 times in 3 segments;
+- keeping locked XCP when it shows less closing: 2 XCP outliers in the softening direction in the log scan;
+- model-witness bound: inert, because the same-object test rejects the glitch frames;
+- bank-vs-model or bank-vs-XCP range gap: the model range runs 10-20 m long here before the glitch. The only threshold that flags 0 of 18 real brakes clears seg 13 by 0.28 m and fires on 5% of normal frames. The others flag 5-14 of the 18 real brakes.
+The ramp (about -7 m/s²) is physically plausible, so physics bounds cannot separate it from a real brake. Rate: the latest 25 routes held 1.6 engaged radar-lead hours with 31 bank glitches at 2 m/s (41 raw entries in the JSON). Only seg 13 gave aTarget below -2. Unapplied fix diffs are in `fix/patches/` and `witness/patches/`.
+Revisit if: another bookmark shows a bank glitch braking below -2 m/s², or the bank feed, the XCP pairing or the :866 reseed changes.
+
 ## Entry format
 ```
 ## C-NNN: <title> (YYYY-MM-DD)

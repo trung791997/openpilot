@@ -43,7 +43,9 @@ from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePolicy
-from openpilot.starpilot.lateral.auto_lane_change import ClockEpochGuard, auto_evidence, paired_clocks_ns, session_policy, steering_capable
+from openpilot.starpilot.lateral.auto_lane_change import (
+  ClockEpochGuard, auto_evidence, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
+)
 from openpilot.starpilot.lateral.blendful import Blendful
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
 from openpilot.starpilot.lateral.lane_change_status_wire import (
@@ -61,7 +63,7 @@ import uuid
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
-from openpilot.selfdrive.modeld.lateral_source import lateral_source
+from openpilot.selfdrive.modeld.clarity_lookahead import clarity_manual_lookahead, lateral_model_times, timed_action_head
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS, ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, modeld_pkl_path, load_oob, wait_for_chestnut
 
@@ -323,7 +325,19 @@ def main(demo=False):
   selection = resolve_runtime(chestnut_available=chestnut_available and not recovery_small_only, randomize=not recovery_small_only,
                               tinygrad_runtime=model_runtime.active_revision())
   requested_model_id = requested_runtime_id(chestnut_available)
-  CHESTNUT = selection.allow_big and selection.big_path is not None
+  from openpilot.starpilot.models.laboratory import freeze_request
+  from openpilot.starpilot.models.laboratory_runner import LaboratoryPair, load_laboratory_pair
+  from openpilot.starpilot.models.runtime_bridge.runtime import bind_laboratory_request
+  from openpilot.starpilot.models.manager import ROOT as MODEL_ROOT
+  laboratory_request = None
+  if chestnut_available and not recovery_small_only:
+    try:
+      laboratory_request = freeze_request(MODEL_ROOT)
+      if laboratory_request is not None:
+        bind_laboratory_request(laboratory_request)
+    except (OSError, ValueError):
+      cloudlog.exception("Model Laboratory request unavailable; using the normal model")
+  CHESTNUT = laboratory_request is not None or selection.allow_big and selection.big_path is not None
   if CHESTNUT:
     from tinygrad.runtime.support.am import startup_trace
     startup_trace.ENABLED = True
@@ -336,16 +350,10 @@ def main(demo=False):
 
   gc.disable()
 
-  # A 3X driving the Chestnut big model reads reprojectd's virtual comma 4 pair instead of camerad (reproject_config).
-  # Chosen once per drive: a fallback small model then loads against the same frame size and camera geometry.
-  from openpilot.selfdrive.modeld.reproject_config import REPROJECT_CAMERA_SIZE, select_reproject_session
-  reproject_session = CHESTNUT and select_reproject_session(params, chestnut_ready=chestnut_available)
-  camera_server = "reproject" if reproject_session else "camerad"
-  cloudlog.warning(f"modeld camera source: {camera_server}")
 
   # visionipc clients
   while True:
-    available_streams = VisionIpcClient.available_streams(camera_server, block=False)
+    available_streams = VisionIpcClient.available_streams("camerad", block=False)
     if available_streams:
       use_extra_client = VisionStreamType.VISION_STREAM_WIDE_ROAD in available_streams and VisionStreamType.VISION_STREAM_NARROW_ROAD in available_streams
       main_wide_camera = VisionStreamType.VISION_STREAM_NARROW_ROAD not in available_streams
@@ -353,8 +361,8 @@ def main(demo=False):
     time.sleep(.1)
 
   vipc_client_main_stream = VisionStreamType.VISION_STREAM_WIDE_ROAD if main_wide_camera else VisionStreamType.VISION_STREAM_NARROW_ROAD
-  vipc_client_main = VisionIpcClient(camera_server, vipc_client_main_stream, True)
-  vipc_client_extra = VisionIpcClient(camera_server, VisionStreamType.VISION_STREAM_WIDE_ROAD, False)
+  vipc_client_main = VisionIpcClient("camerad", vipc_client_main_stream, True)
+  vipc_client_extra = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_WIDE_ROAD, False)
   cloudlog.warning(f"vision stream set up, main_wide_camera: {main_wide_camera}, use_extra_client: {use_extra_client}")
 
   while not vipc_client_main.connect(False):
@@ -365,9 +373,6 @@ def main(demo=False):
   cam_w, cam_h = vipc_client_main.width, vipc_client_main.height
   assert cam_w is not None and cam_h is not None
   cloudlog.warning(f"connected main cam with buffer size: {vipc_client_main.buffer_len} ({cam_w} x {cam_h})")
-  if reproject_session and (vipc_client_main.width, vipc_client_main.height) != REPROJECT_CAMERA_SIZE:
-    raise RuntimeError(f"virtual comma 4 stream is {vipc_client_main.width}x{vipc_client_main.height}, expected " +
-                       f"{REPROJECT_CAMERA_SIZE[0]}x{REPROJECT_CAMERA_SIZE[1]}")
   if use_extra_client:
     cloudlog.warning(f"connected extra cam with buffer size: {vipc_client_extra.buffer_len} ({vipc_client_extra.width} x {vipc_client_extra.height})")
 
@@ -376,15 +381,13 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
-  # A car on LatControlHondaEps tells the model its calibration's measured delay schedule instead of lagd's, as controlsd
-  # does for the controller (Night Star port; the schedule and the command delay are sized together).
-  from openpilot.selfdrive.controls.lib.latcontrol_honda_eps import lateral_delay_schedule, lateral_smooth_seconds, \
-    scheduled_lateral_delay
-  lat_delay_schedule = lateral_delay_schedule(CP)
-  # ... and keeps vfn's 0.1 s curvature smoothing; every runner's action (bundled, catalog, Jetlink) reads this module's
-  # LAT_SMOOTH_SECONDS, and the manager runs modeld by its module name, so they all see it
+  # The Honda angle mode keeps vfn's 0.1 s curvature smoothing; every runner's action (bundled, catalog, Jetlink) reads this
+  # module's LAT_SMOOTH_SECONDS, and the manager runs modeld by its module name, so they all see it
+  from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_smooth_seconds
   global LAT_SMOOTH_SECONDS
   LAT_SMOOTH_SECONDS = lateral_smooth_seconds(CP, LAT_SMOOTH_SECONDS)  # ty: ignore[invalid-assignment]
+  # Steering Prediction Time (Clarity angle mode, default off): an absolute lateral horizon for a timed action head
+  manual_lookahead = clarity_manual_lookahead(params, CP)
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
   subaru_smoothing = read_frozen(CP, params)
 
@@ -433,11 +436,11 @@ def main(demo=False):
   # A timed-out GPU worker must never hold up access to the small runner.
   small_model = small_prepared = None
   selected_small_failed = False
-  if selection.big_path is not None and selection.small_path is not None:
+  if laboratory_request is not None or selection.big_path is not None and selection.small_path is not None:
     small_model, small_prepared, selected_small_failed = load_small()
   if CHESTNUT:
     big_path = selection.big_path or modeld_pkl_path(True)
-    big_artifact_identity = receipt_owner.capture(big_path)
+    big_artifact_identity = receipt_owner.capture(big_path) if laboratory_request is None else None
     big_model = None
     def load_big():
       nonlocal big_model, big_prepared
@@ -446,7 +449,11 @@ def main(demo=False):
         if not demo:
           wait_for_chestnut_power(CP, timeout=min(30., BIG_MODEL_TIMEOUT / 2))
         set_core_affinity([7])
-        if selection.big_path is not None:
+        if laboratory_request is not None:
+          config = {key: laboratory_request[key] for key in ('enabled', 'lateralModel', 'longitudinalModel')}
+          m = load_laboratory_pair(cam_w, cam_h, config, root=MODEL_ROOT)
+          prepared = None
+        elif selection.big_path is not None:
           m, prepared = load_verified_model(cam_w, cam_h,
                                             big_path, selection.big_version, True, selection.big_id, selection.big_sha256)
         else:
@@ -476,12 +483,18 @@ def main(demo=False):
   initial_chestnut_fallback = CHESTNUT and model is None
   if model is None:
     model = small_model
-  receipt_owner.loaded(big_prepared if model.chestnut else small_prepared,
-                       ModelVariant.CHESTNUT if model.chestnut else ModelVariant.SMALL,
-                       "chestnut-run-stalled" if recovery_small_only else
-                       "chestnut-load-failed" if initial_chestnut_fallback else
-                       "selected-load-failed" if (selected_small_failed and not model.chestnut) or requested_model_id != model.model_id else None,
-                       model_id=model.model_id)
+  if isinstance(model, LaboratoryPair):
+    import hashlib
+    import json
+    request_sha256 = hashlib.sha256(json.dumps(laboratory_request, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    receipt_owner.loaded_pair(model, request_sha256)
+  else:
+    receipt_owner.loaded(big_prepared if model.chestnut else small_prepared,
+                         ModelVariant.CHESTNUT if model.chestnut else ModelVariant.SMALL,
+                         "chestnut-run-stalled" if recovery_small_only else
+                         "chestnut-load-failed" if initial_chestnut_fallback else
+                         "selected-load-failed" if (selected_small_failed and not model.chestnut) or requested_model_id != model.model_id else None,
+                         model_id=model.model_id)
   HOOKS = jetlink_adapter.hooks()
   jetlink_model = None
   # before going realtime: the GPU thread it starts would inherit SCHED_FIFO 54 on core 7
@@ -513,7 +526,6 @@ def main(demo=False):
 
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
-  last_lateral_source = None
   frame_id = 0
   last_vipc_frame_id = 0
   run_count = 0
@@ -583,7 +595,8 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
-    turn_supported = bool(model.npy.get('desire') is not None and model.npy['desire'].shape[-1] == 8)
+    turn_models = (model.lateral, model.longitudinal) if isinstance(model, LaboratoryPair) else (model,)
+    turn_supported = all(state.npy.get('desire') is not None and state.npy['desire'].shape[-1] == 8 for state in turn_models)
     desire = navigation_turn.select(sm, time.monotonic_ns(), DH.desire,
                                      supported=turn_supported, model_stop=bool(prev_action.shouldStop),
                                      forced_turn_speed_mps=(runtime_lane_policy.turn_desire_speed_mps
@@ -596,14 +609,12 @@ def main(demo=False):
       custom_model = isinstance(model_id, str) and model_id not in (DEFAULT_SMALL, BUNDLED_CURRENT)
       blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
     params_ticks += 1
-    lateral_delay = scheduled_lateral_delay(lat_delay_schedule, v_ego) if lat_delay_schedule else sm["lateralDelay"].lateralDelay
+    lateral_delay = sm["lateralDelay"].lateralDelay
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
     lat_delay = lateral_delay + LAT_SMOOTH_SECONDS + subaru_tau
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
-      # the virtual pair has the comma 4's cameras
-      dc = DEVICE_CAMERAS[("mici", "os04c10") if reproject_session else
-                          (str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
+      dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
       main_intrinsics = dc.wide_road.intrinsics if main_wide_camera else dc.narrow_road.intrinsics
       model_transform_main = get_warp_matrix(device_from_calib_euler, main_intrinsics, False).astype(np.float32)
       has_wide_camera = use_extra_client or main_wide_camera
@@ -632,7 +643,7 @@ def main(demo=False):
     transforms = {name: model_transform_extra if 'big' in name else model_transform_main for name in model.vision_input_names}
     frame_delay = DT_MDL # compensate for time passed since the frame was captured: current_time - timestamp_eof is 50ms on average
     action_delay = DT_MDL / 2 # middle of the interval between model output (current state) and next frame (expected state)
-    lat_action_t = lat_delay + frame_delay + action_delay
+    lat_delay, lat_action_t = lateral_model_times(manual_lookahead, timed_action_head(model), lat_delay, frame_delay, action_delay)
     long_action_t = long_delay + frame_delay + action_delay
     inputs: dict[str, np.ndarray] = {
       'desire_pulse': vec_desire,
@@ -643,7 +654,7 @@ def main(demo=False):
     if not sm['carControl'].latActive:
       prev_action.desiredCurvature = sm['controlsState'].curvature
 
-    if isinstance(model, CatalogModelState) or model is jetlink_model:
+    if isinstance(model, (CatalogModelState, LaboratoryPair)) or model is jetlink_model:
       inputs['prev_action'] = np.array([prev_action.desiredCurvature * max(1.0, v_ego) ** 2,
                                         prev_action.desiredAcceleration], dtype=np.float32)
       inputs['lateral_control_params'] = np.array([v_ego, lat_delay], dtype=np.float32)
@@ -657,6 +668,8 @@ def main(demo=False):
       send_chestnut = (chestnut_state is not None and
                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
+      laboratory_action = (model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego)
+                           if isinstance(model, LaboratoryPair) else None)
     except Exception:
       if not model.chestnut:
         raise
@@ -692,20 +705,15 @@ def main(demo=False):
       posenet_send = messaging.new_message('cameraOdometry')
 
       blendful_active = desire == log.Desire.none and DH.lane_change_state == log.LaneChangeState.off
-      action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
-                                           blendful=partial(blendful.update, model_output, v_ego, blendful_active,
-                                                            enabled=blendful_enabled))
+      if isinstance(model, LaboratoryPair):
+        assert laboratory_action is not None
+        action = laboratory_action
+      else:
+        action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
+                                             blendful=partial(blendful.update, model_output, v_ego, blendful_active,
+                                                              enabled=blendful_enabled))
       filter_action(action, prev_action, v_ego, subaru_tau)
       prev_action = action
-      # Night Star port: the Honda EPS command delay follows where the steering comes from. It changes only when the
-      # driving model does (a swap, a Chestnut stall that restarts the small model), so it rides on a param rather
-      # than a schema field, written on change, with a log line each time for lateral A/B analysis.
-      source = lateral_source(model, model_output)
-      if source != last_lateral_source:
-        params.put("ModelLateralSource", source)
-        cloudlog.event("modelLateralSource", source=source, previous=last_lateral_source,
-                       model_id=getattr(model, "model_id", None), chestnut=bool(getattr(model, "chestnut", False)))
-        last_lateral_source = source
       fill_model_msg(modelv2_send, model_output, action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
                      frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, extrinsics_calibration_seen)
@@ -726,13 +734,16 @@ def main(demo=False):
                                   model_valid=bool(modelv2_send.valid), vehicle_capable=auto_vehicle_capable))
       engaged = bool(sm['carControl'].latActive)
       DH.update(car_state, sm['carControl'].latActive, lane_change_prob,
-                auto_evidence=auto_ready, engaged=engaged,
+                auto_evidence=auto_ready, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
+                  openpilot_longitudinal=bool(CP.openpilotLongitudinalControl), now_mono_ns=mono_now_ns),
                 navigation_turn=matching_turn_signal(sm, mono_now_ns, supported=turn_supported) or navigation_turn.forced_active)
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 
       phase = {"manualRequired": StatusPhase.MANUAL_REQUIRED, "waitingForDelay": StatusPhase.WAITING_FOR_DELAY,
                "laneUnavailable": StatusPhase.LANE_UNAVAILABLE, "blindspotBlocked": StatusPhase.BLINDSPOT_BLOCKED}[DH.auto_status]
+      if DH.aborted_alert_active:
+        phase = StatusPhase.ABORTED_BLINDSPOT
       status_direction = (StatusDirection.LEFT if DH.lane_change_direction == log.LaneChangeDirection.left else
                           StatusDirection.RIGHT if DH.lane_change_direction == log.LaneChangeDirection.right else StatusDirection.NONE)
       lane_status = LaneChangeStatus(lane_status_session, lane_status_sequence,

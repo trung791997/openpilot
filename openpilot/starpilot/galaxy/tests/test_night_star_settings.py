@@ -5,7 +5,12 @@ from opendbc.car import structs
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR
 from openpilot.common.params import Params
-from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsGateway
+from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsChanged, SettingsGateway
+
+
+def angle_vehicle(car=CAR.HONDA_CLARITY, fw_version=b'39990+TRW+A020\x00\x00'):   # the Clarity's angle image
+  from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
+  return apply_angle_mode(vehicle(car, fw_version), True)
 
 
 def vehicle(car=CAR.HONDA_CLARITY, fw_version=b'39990-TRW,A020\x00\x00'):
@@ -20,7 +25,7 @@ class TestNightStarSettings(unittest.TestCase):
     temporary = tempfile.TemporaryDirectory()
     self.addCleanup(temporary.cleanup)
     self.params = Params(temporary.name)
-    self.use(vehicle(), parked=False)
+    self.use(angle_vehicle(), parked=False)   # a Clarity in angle mode
 
   def use(self, cp, *, parked):
     self.context = AuthorityContext(parked, cp, cp.to_bytes())
@@ -44,47 +49,103 @@ class TestNightStarSettings(unittest.TestCase):
   def test_the_hub_links_the_page(self):
     self.assertIn('Night Star', {row['label'] for row in self.page('hub')['rows']})
 
-  def test_clarity_rows_without_fades_filters_or_pid_trims(self):
+  def test_angle_mode_rows_have_no_override_or_controller_rows(self):
     labels = self.labels()
-    # every calibrated image steers with LatControlHondaEps, so there is no controller choice, but there is its rate limit
-    self.assertNotIn('Honda EPS Controller', labels)
-    self.assertEqual(labels[0], 'Steering Angle Rate Limit')
-    self.assertIn('Override Torque Threshold', labels)
+    # the EPS owns the override law in angle mode and the HondaEPS controller is gone: only the angle-mode rows are left
+    self.assertEqual(labels[:2], ['Steering Angle Rate Limit', 'Minimum Steer Speed'])
     self.assertEqual(labels[-1], 'Disable Seatbelt Check')
-    self.assertFalse(any('Fade' in label or 'Filter' in label or 'Scale' in label for label in labels))
+    self.assertFalse({'Override Start Torque', 'Override End Torque', 'Override Fade Up', 'Override Fade Down',
+                      'Torque During Override', 'Assist During Override', 'Honda EPS Controller'} & set(labels))
+    self.assertFalse(any('Filter' in label or 'Scale' in label for label in labels))
 
   def test_settings_are_live_onroad(self):
-    self.assertTrue(self.set('Override Torque Threshold', '1840'))
-    self.assertEqual(self.params.get('HondaDriverOverrideThreshold'), 1840)
+    self.assertTrue(self.set('Minimum Steer Speed', '3'))
+    self.assertEqual(self.params.get('HondaMinSteerSpeed'), 3)
+    self.assertTrue(self.set('Steering Angle Rate Limit', '120'))
+    self.assertEqual(self.params.get('HondaEpsAngleRateLimit'), 120)
     self.assertTrue(self.set('Disable Seatbelt Check', 'On'))
     self.assertTrue(self.params.get_bool('DisableSeatbeltCheck'))
 
   def test_off_grid_saved_rate_limit_steps_from_where_it_is(self):
-    self.params.put('HondaEpsAngleRateLimit', 219, block=True)
+    self.params.put('HondaEpsAngleRateLimit', 119, block=True)
     row = next(row for row in self.page()['rows'] if row['label'] == 'Steering Angle Rate Limit')
-    self.assertEqual(row['value'], '219')
-    self.assertTrue(self.set('Steering Angle Rate Limit', direction=1))   # the Clarity saved 219, off the 10 grid
-    self.assertEqual(self.params.get('HondaEpsAngleRateLimit'), 229)
+    self.assertEqual(row['value'], '119')
+    self.assertTrue(self.set('Steering Angle Rate Limit', direction=1))   # the Clarity saved 119, off the 10 grid
+    self.assertEqual(self.params.get('HondaEpsAngleRateLimit'), 129)
+
+  def test_the_rate_limit_stops_at_the_eps_slew_limit(self):
+    # the Clarity EPS's own reference slew limit is about 170 deg/s: nothing above it is offered
+    row = next(row for row in self.page()['rows'] if row['label'] == 'Steering Angle Rate Limit')
+    self.assertEqual((row['minimum'], row['maximum']), (0.0, 170.0))
+    with self.assertRaises(SettingsChanged):
+      self.set('Steering Angle Rate Limit', '180')
+    self.assertTrue(self.set('Steering Angle Rate Limit', '170'))
+    self.assertEqual(self.params.get('HondaEpsAngleRateLimit'), 170)
+
+  def test_an_old_saved_rate_limit_above_the_ceiling_reads_as_the_ceiling(self):
+    self.params.put('HondaEpsAngleRateLimit', 1000, block=True)
+    row = next(row for row in self.page()['rows'] if row['label'] == 'Steering Angle Rate Limit')
+    self.assertEqual(row['value'], '170')
+    self.assertTrue(row['available'])
+
+  def test_angle_mode_is_hidden_on_a_clarity_torque_ptm_image(self):
+    # the Clarity is like the rest of the fleet: Angle Mode is offered only on its '+' angle image, never on a ',' torque PTM image
+    self.use(vehicle(), parked=False)
+    self.assertNotIn('Angle Mode', self.labels())
+    self.params.put_bool('HondaMepsAngleMode', True, block=True)
+    self.assertNotIn('Angle Mode', self.labels())
+    self.params.put_bool('HondaMepsAngleMode', False, block=True)
+    self.assertNotIn('Angle Mode', self.labels())
+
+  def test_angle_mode_row_is_shown_while_the_car_runs_angle_mode(self):
+    self.use(angle_vehicle(CAR.HONDA_CLARITY, b'39990+TRW+A020\x00\x00'), parked=True)
+    self.assertIn('Angle Mode', self.labels())
+
+  def test_clarity_has_angle_mode_on_by_default(self):
+    self.use(angle_vehicle(CAR.HONDA_CLARITY, b'39990+TRW+A020\x00\x00'), parked=True)
+    row = next(row for row in self.page()['rows'] if row['label'] == 'Angle Mode')
+    self.assertEqual((row['value'], row.get('default_value', 'On')), ('On', 'On'))
+    self.assertTrue(self.set('Angle Mode', 'Off'))
+    self.assertFalse(self.params.get_bool('HondaMepsAngleMode'))
+
+  def test_angle_mode_is_clarity_only(self):
+    self.use(vehicle(CAR.HONDA_CIVIC_BOSCH, b'39990-TBA,C020\x00\x00'), parked=True)
+    self.assertNotIn('Angle Mode', self.labels())
+
+  def test_angle_mode_row_follows_the_angle_image(self):
+    # a profile car (RDX, Fit) offers Angle Mode only on its angle image ('+'); with angle mode off that image runs its stock
+    # torque mode (EPS_MODIFIED cleared), so the page offers the switch back on and none of the torque-EPS rows
+    from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
+    rdx_on = apply_angle_mode(vehicle(CAR.ACURA_RDX_3G, b'39990+TJB+A220\x00\x00'), True)
+    self.use(rdx_on, parked=True)
+    self.assertIn('Angle Mode', self.labels())
+    # build 0x15 owns the override law: every override row is a torque-mode setting and would do nothing, so none is offered
+    labels = self.labels()
+    self.assertIn('Minimum Steer Speed', labels)
+    self.assertFalse({'Override Start Torque', 'Override End Torque', 'Override Fade Up', 'Override Fade Down',
+                      'Torque During Override', 'Assist During Override'} & set(labels))
+    for car, fw in ((CAR.ACURA_RDX_3G, b'39990+TJB+A220\x00\x00'), (CAR.HONDA_FIT, b'39990+T5R+C030\x00\x00')):
+      self.use(apply_angle_mode(vehicle(car, fw), False), parked=True)
+      self.assertEqual(self.labels()[:1], ['Angle Mode'], car)
+      self.assertNotIn('Override Start Torque', self.labels(), car)
+    self.use(vehicle(CAR.ACURA_RDX_3G, b'39990-TJB,A220\x00\x00'), parked=True)   # torque PTM image
+    self.assertNotIn('Angle Mode', self.labels())
 
   def test_the_steer_rate_limiter_has_no_rows(self):
     labels = self.labels()
     self.assertFalse([label for label in labels if 'Rate Limiter' in label or label.startswith('Rate Limit ')])
-    # the page's save path refuses the limiter's keys too, so nothing can turn it on from here
-    from openpilot.starpilot.ui.night_star_feature import KEYS
-    for key in ('HondaSteerDeltaLimiter', 'HondaSteerDeltaUp', 'HondaSteerDeltaDown'):
-      self.assertNotIn(key, KEYS)
 
-  def test_every_calibrated_image_gets_the_rate_limit_and_no_controller_choice(self):
-    self.use(vehicle(CAR.HONDA_CIVIC_BOSCH, b'39990-TBA,C020\x00\x00'), parked=True)
+  def test_angle_cars_get_the_angle_rows(self):
+    self.use(angle_vehicle(CAR.HONDA_CIVIC_BOSCH, b'39990+TBA+C020\x00\x00'), parked=True)
     labels = self.labels()
     self.assertNotIn('Honda EPS Controller', labels)
     self.assertEqual(labels[0], 'Steering Angle Rate Limit')
+    self.assertIn('Steering Prediction Time', labels)   # any angle-mode Honda, not only the Clarity
 
-  def test_uncalibrated_modified_image_has_no_rate_limit(self):
-    self.use(vehicle(CAR.HONDA_CIVIC_BOSCH, b'39990-TGG,A020\x00\x00'), parked=True)   # still on the modified PID
-    labels = self.labels()
-    self.assertNotIn('Steering Angle Rate Limit', labels)
-    self.assertIn('Override Torque Threshold', labels)
+  def test_a_clarity_in_torque_mode_has_no_angle_rows(self):
+    # the comma image with no angle build announced steers as a stock EPS: no rate limit, no minimum steer speed, no override rows
+    self.use(vehicle(), parked=True)
+    self.assertEqual(self.labels(), ['Disable Seatbelt Check'])   # no lookahead row either: it is an angle-mode setting, as on the rest of the fleet
 
   def test_other_cars_see_only_the_seatbelt_check(self):
     self.use(vehicle(fw_version=b'39990-TRW-A010\x00\x00'), parked=True)   # a stock Clarity EPS

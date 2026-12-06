@@ -168,6 +168,7 @@ def test_actual_stinger_planner_receives_preference_without_changing_limits():
 
 
 def test_galaxy_editor_converts_units_and_rejects_old_unit_press():
+  pytest.importorskip('raylib_nb')  # the gateway fixture imports the native raylib UI; skip on images without it
   from openpilot.starpilot.galaxy.tests import test_settings as gateway_tests
   fixture = gateway_tests.SettingsGatewayTest()
   fixture.setUp()

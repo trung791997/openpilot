@@ -23,6 +23,8 @@ from openpilot.starpilot.longitudinal.profile_runtime import TRAFFIC_CRUISE_BRAK
 from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as LEAD_APPROACH_KEY
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as LEAD_TAKEOFF_KEY
 from openpilot.starpilot.longitudinal.encouragement import KEY as NUDGE_KEY
+from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as SET_SPEED_ASSIST_KEY
+from openpilot.selfdrive.car.cruise import ENGAGE_66_KEY
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY, save_selection
 
 from openpilot.starpilot.longitudinal.profile_document import (
@@ -57,10 +59,15 @@ from openpilot.starpilot.ui.tesla_screen_feature import TeslaScreenFeature, KEYS
 from openpilot.starpilot.ui.night_star_feature import NightStarFeature, KEYS as NIGHT_STAR_KEYS
 from openpilot.starpilot.ui.ford_bluepilot_feature import FordBluePilotFeature, KEYS as FORD_BLUEPILOT_KEYS
 from openpilot.starpilot.ui.ford_cluster_feature import FordClusterFeature
+from openpilot.starpilot.ui.ford_rear_fog_feature import FordRearFogFeature
 from openpilot.starpilot.ui.preap_radar_feature import PreAPRadarFeature, KEYS as PREAP_RADAR_KEYS, capability as preap_radar_capability
 from openpilot.starpilot.ui.gm_tune_feature import GmTuneFeature, GmTruckFeature, GmEvPresetFeature
 from openpilot.starpilot.car.gm.tune_preferences import KEY as GM_TUNE_KEY
 from openpilot.starpilot.car.gm.radar_recovery import KEY as RADAR_RECOVERY_KEY
+from openpilot.starpilot.car.honda.xcp_radar_assist import KEY as XCP_RADAR_ASSIST_KEY
+from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature
+from openpilot.starpilot.car.honda.xcpd_toggle import KEY as XCPD_KEY
+from openpilot.starpilot.ui.honda_xcpd_feature import HondaXcpDaemonFeature
 from openpilot.starpilot.ui.volt_radar_feature import VoltRadarFeature
 from openpilot.starpilot.ui.panda_wake_feature import PandaWakeFeature
 from openpilot.starpilot.panda_wake import KEYS as PANDA_WAKE_KEYS
@@ -77,7 +84,8 @@ from openpilot.starpilot.curve_speed.actions import ACTION_KEYS as CURVE_ACTION_
 from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_cruise_capability
 
 
-GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, "DisengageOnAccelerator"))
+GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, SET_SPEED_ASSIST_KEY, ENGAGE_66_KEY,
+                                    "DisengageOnAccelerator"))
 
 BOOL_DEFAULTS = {
   "GMPedalLongitudinal": False, "ForceStops": False, "AlwaysAllowUploads": False, "UploadRlogs": False, "TurnAssist": True,
@@ -85,8 +93,7 @@ BOOL_DEFAULTS = {
   "SubaruStopStartOff": False,
   "SubaruSNG": False,
   "SubaruRedneckCruise": False,
-  "HondaBoschRadarHook": False,
-  "ReverseCruise": False, "ToyotaAutoHold": False, "SNGHack": False, "JeepBrakeHold": False, "VoltSNG": False, "GMAutoHold": False, "VoltOnePedalMode": False,
+  "ReverseCruise": False, "ToyotaAutoHold": False, "SNGHack": False, "JeepBrakeHold": False, "ICBM": False, "VoltSNG": False, "GMAutoHold": False, "VoltOnePedalMode": False,
   "RemapCancelToDistance": False, "LongPitch": True, "DisableOpenpilotLongitudinal": False,
   "SpeedLimitController": False, "ShowSpeedLimits": True,
   "SLCConfirmation": False, "SLCConfirmationLower": False, "SLCConfirmationHigher": False,
@@ -96,6 +103,8 @@ BOOL_DEFAULTS = {
   LEAD_APPROACH_KEY: False,
   LEAD_TAKEOFF_KEY: False,
   NUDGE_KEY: True,
+  SET_SPEED_ASSIST_KEY: False,
+  ENGAGE_66_KEY: True,
   "DisengageOnAccelerator": False,
   CURVE_MASTER_KEY: False, CURVE_NO_LEAD_KEY: False,
   "ShowCSCStatus": False,
@@ -178,6 +187,8 @@ class FeatureSettingsOwner:
     self.gm_truck = GmTruckFeature(self)
     self.gm_ev_preset = GmEvPresetFeature(self)
     self.volt_radar = VoltRadarFeature(self, galaxy=galaxy)
+    self.honda_xcp_radar = HondaXcpRadarFeature(self, galaxy=galaxy)
+    self.honda_xcpd = HondaXcpDaemonFeature(self, galaxy=galaxy)
     self.panda_wake = PandaWakeFeature(self, galaxy=galaxy)
     self.traffic_profiles = TrafficFeature(self)
     self.lane_changes = LaneChangeFeature(params, authority, vehicle_fingerprint, self.vehicle_params,
@@ -384,10 +395,6 @@ class FeatureSettingsOwner:
     from openpilot.starpilot.car.subaru.software_cruise_settings import capability
     return capability(self)
 
-  def _honda_radar_hook_capability(self):
-    from openpilot.starpilot.car.honda.bosch_radar_hook_settings import capability
-    return capability(self)
-
   def _gm_stop_capability(self, key: str) -> tuple | None:
     from opendbc.car.gm.values import CAR
     from openpilot.starpilot.vehicle_selection import read_selection
@@ -414,6 +421,35 @@ class FeatureSettingsOwner:
               self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
     return commit_exact(self.params, key=request.key, max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".gm-stop-").verified
+
+  def _icbm_capability(self):
+    """Honda Bosch with radar on stock ACC (the ICBM predicate); None hides the row."""
+    from openpilot.starpilot.car.honda.icbm_caller import eligible
+    cp = self.vehicle_params()
+    try:
+      return (str(cp.carFingerprint), int(cp.flags)) if eligible(cp) else None
+    except (AttributeError, TypeError, ValueError):
+      return None
+
+  def _icbm_row(self, capability):
+    reason = ("On stock ACC, openpilot presses the cruise +/- buttons so the set speed follows openpilot's planner. " +
+              "Your set speed shows as MAX. Changes apply the next time you start the car.")
+    try:
+      row = self._bool_row("ICBM", "ICBM", self.authority("vehicle"), reason)  # eligible implies alpha long off; changes while driving
+      return replace(row, available=row.available and self._readable("ICBM"), capability=capability)
+    except Exception:  # an older params library without the ICBM key (UnknownKeyName): show the row disabled
+      return FeatureRow("ICBM", "ICBM", "Unavailable", available=False, reason="ICBM is not supported by this software build",
+                        capability=capability)
+
+  def _apply_icbm(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and request.capability == self._icbm_capability() and
+              self.authority("vehicle") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="ICBM", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".icbm-").verified
 
   def _jeep_hold_capability(self):
     from opendbc.car.chrysler.brake_hold import brake_hold_supported
@@ -856,11 +892,11 @@ class FeatureSettingsOwner:
           self._toyota_radar_capability() is not None or self._pedal_setup_capability() is not None or
           self.subaru_smoothing.capability() is not None or
           self._subaru_avh_capability() is not None or self._subaru_startup_capability() is not None or self._subaru_sng_capability() is not None or
-          self._subaru_software_capability() is not None or self._honda_radar_hook_capability() is not None or
-          self._gm_stop_capability("VoltSNG") is not None or
+          self._subaru_software_capability() is not None or self._gm_stop_capability("VoltSNG") is not None or
           self._gm_stop_capability("GMAutoHold") is not None or self.tesla_screen.capability() is not None or self.tesla_coop.capability() is not None or
           self.gm_tune.capability() is not None or self.gm_truck.capability() is not None or
           self.gm_ev_preset.capability() is not None or self.volt_radar.capability() is not None or
+          self.honda_xcp_radar.capability() is not None or self.honda_xcpd.capability() is not None or
           self.panda_wake.capability() is not None or preap_radar_capability(self.vehicle_params()) is not None):
         rows.append(FeatureRow("", "Vehicle Settings", "Configure features supported by your vehicle", page=FeaturePage.VEHICLE, available=True))
       rows.append(FeatureRow("", "Driving Personalities", "Adjust Aggressive, Standard, Relaxed and Traffic profiles",
@@ -872,6 +908,7 @@ class FeatureSettingsOwner:
     elif page == FeaturePage.VEHICLE:
       title = "Vehicle Settings"
       rows = list(self._alpha_long_rows(parked))
+      rows.extend(FordRearFogFeature(self).rows(parked))
       capability = self._auto_hold_capability()
       allowed = configurable and capability is not None and self.authority("vehicle")
       row = self._bool_row("ToyotaAutoHold", "Automatic Brake Hold", allowed,
@@ -894,6 +931,9 @@ class FeatureSettingsOwner:
           reason=("Optional RAV4 2022/2023 receiver. Off retains the original radar choice. Applies after startup; " +
                   "native safety and ECU configuration are unchanged."),
           capability=radar_capability, default_value="Off"))
+      icbm_capability = self._icbm_capability()
+      if icbm_capability is not None:
+        rows.append(self._icbm_row(icbm_capability))
       jeep_capability = self._jeep_hold_capability()
       if jeep_capability is not None:
         row = self._bool_row("JeepBrakeHold", "Jeep Brake Hold",
@@ -910,6 +950,8 @@ class FeatureSettingsOwner:
       rows.extend(self.gm_truck.rows(parked))
       rows.extend(self.gm_ev_preset.rows(parked))
       rows.extend(self.volt_radar.rows())
+      rows.extend(self.honda_xcp_radar.rows())
+      rows.extend(self.honda_xcpd.rows())
       rows.extend(row for row in self.panda_wake.rows(parked) if row.key != "IgnoreIgnitionLine")
       pedal_capability = self._pedal_setup_capability()
       if pedal_capability is not None:
@@ -954,16 +996,6 @@ class FeatureSettingsOwner:
         row = self._bool_row("SubaruRedneckCruise", "Software Cruise Control", parked and self.authority("parked_preferences"),
                              "Adjust stock cruise speed using Resume and Set. Applies after the next startup; factory ACC keeps pedal control.")
         rows.append(replace(row, available=row.available and self._readable("SubaruRedneckCruise"), capability=software_capability))
-      honda_radar_hook_capability = self._honda_radar_hook_capability()
-      if honda_radar_hook_capability is not None:
-        row = self._bool_row(
-          "HondaBoschRadarHook",
-          "Bosch Radar Decel Shaping",
-          parked and self.authority("parked_preferences"),
-          "Shape braking through modified Bosch-A radar firmware (decel-cap only, -3.5 to 0.0 m/s^2). " +
-          "Factory ACC retains positive acceleration and AEB. Applies after the next startup.",
-        )
-        rows.append(replace(row, available=row.available and self._readable("HondaBoschRadarHook"), capability=honda_radar_hook_capability))
       sng_capability = self._gm_stop_capability("VoltSNG")
       if sng_capability is not None:
         row = self._bool_row("VoltSNG", "Volt Stop-and-Go Assistance", parked and self.authority("parked_preferences"),
@@ -1210,9 +1242,9 @@ class FeatureSettingsOwner:
                                  reason="Off uses the upstream planner. Supported longitudinal control stays active. Changes apply on the next drive."))
       allowed = configurable and system_long
       force_enabled, _, _ = self._value("ForceStops")
-      rows.append(self._bool_row("ForceStops", "Force Stop", allowed or
-                                 (force_enabled == "1" and self.authority("preferences")),
-                                 reason="Commit to detected model stops; press the accelerator to continue"))
+      rows.append(self._bool_row(
+        "ForceStops", "Enhanced Stops", allowed or (force_enabled == "1" and self.authority("preferences")),
+        reason="Improves stopping behavior at traffic lights and enables automatic stopping at detected stop signs. Press the accelerator to continue."))
       offset_row = self._number_row("ForceStopDistanceOffset", "Stop Distance Adjustment", allowed and force_enabled == "1")
       rows.append(replace(offset_row, default_reset_available=allowed and parked and offset_row.step > 0,
                           reason="Positive values stop farther forward; negative values stop earlier"))
@@ -1226,8 +1258,16 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(NUDGE_KEY, "Experimental Speed Nudge", self.authority("preferences"),
                                 reason="Gently recovers toward set speed when Experimental mode hesitates on a clear road. " +
                                        "Leads, stops, curve limits and driver overrides retain priority."))
+      rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
+                                reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
+                                       "model holds back. The model still makes every slowdown. Turns off Accel Boost while on."))
+      rows.append(self._bool_row(ENGAGE_66_KEY, "Engage at 66 mph in Experimental", self.authority("preferences"),
+                                reason="With the upstream planner in Experimental mode, engaging sets 66 mph or the current " +
+                                       "speed if faster. Off uses the saved initial cruise speed."))
       if self._galaxy():
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
+        rows.extend(self.honda_xcp_radar.rows())
+        rows.extend(self.honda_xcpd.rows())
       document, raw, valid = self._document()
       for category, field, label, choices in (
         ('acceleration', 'selectedAccelerationProfile', 'Selected Acceleration Profile',
@@ -1403,6 +1443,8 @@ class FeatureSettingsOwner:
       return self._apply_reverse_cruise(request)
     if key in LATERAL_PAUSE_KEYS:
       return self._apply_lateral_pause(request)
+    if key == "FordRearFogIndicator":
+      return FordRearFogFeature(self).apply(request)
     if key == "FordHandsFreeCluster":
       return FordClusterFeature(self).apply(request)
     if key in FORD_BLUEPILOT_KEYS:
@@ -1433,6 +1475,10 @@ class FeatureSettingsOwner:
       return self.panda_wake.apply(request)
     if key == RADAR_RECOVERY_KEY:
       return self.volt_radar.apply(request)
+    if key == XCP_RADAR_ASSIST_KEY:
+      return self.honda_xcp_radar.apply(request)
+    if key == XCPD_KEY:
+      return self.honda_xcpd.apply(request)
     if key == "EVTuning":
       return self.gm_ev_preset.apply(request)
     if key == "TruckTuning":
@@ -1453,15 +1499,14 @@ class FeatureSettingsOwner:
     if key == "SubaruRedneckCruise":
       from openpilot.starpilot.car.subaru.software_cruise_settings import apply
       return apply(self, request)
-    if key == "HondaBoschRadarHook":
-      from openpilot.starpilot.car.honda.bosch_radar_hook_settings import apply
-      return apply(self, request)
     if key in ("VoltSNG", "GMAutoHold", "VoltOnePedalMode"):
       return self._apply_gm_stop(request)
     if key == "LongPitch":
       return self._apply_long_pitch(request)
     if key == "JeepBrakeHold":
       return self._apply_jeep_hold(request)
+    if key == "ICBM":
+      return self._apply_icbm(request)
     if key == "AlphaLongitudinalEnabled":
       return self._apply_alpha_long(request)
     if key == "SNGHack":

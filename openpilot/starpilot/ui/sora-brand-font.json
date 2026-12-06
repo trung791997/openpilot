@@ -14,13 +14,13 @@
   "files": [
     {
       "file": "Sora-800.fnt",
-      "bytes": 1195,
-      "sha256": "64b968efca08c0c5fb84ce656df51897f2c9f5b7aefb94853b1c92df7ab5fa00"
+      "bytes": 9595,
+      "sha256": "26220c2a073d3913cf2c7d94f58c21e6e0faff0270f6f2e0bfd2063ab55a0640"
     },
     {
       "file": "Sora-800.png",
-      "bytes": 15971,
-      "sha256": "17363e57458cd9b779e9b5a0cff5ace532012895ded3c8ddeffb7131868b1ee2"
+      "bytes": 161250,
+      "sha256": "af07c064292c81f0d4ffb9b419ae1f668bd104edff05bdd06b5ef62250bbc323"
     }
   ]
 }

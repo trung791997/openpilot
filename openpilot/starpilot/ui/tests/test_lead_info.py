@@ -14,7 +14,7 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.ui.mici.onroad import model_renderer as native
 from openpilot.starpilot import saved_document
 from openpilot.starpilot.ui.appearance_owner import AppearanceOwner
-from openpilot.starpilot.ui.appearance_preferences import LeadInfoMode, onroad_appearance, read_lead_info
+from openpilot.starpilot.ui.appearance_preferences import LeadInfoMode, format_lead_readout, onroad_appearance, read_lead_info
 from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
 from openpilot.starpilot.ui.presentation import Profile
 
@@ -152,6 +152,17 @@ class LeadInfoTests(unittest.TestCase):
     self.assertEqual(format_info(NS(present=False, dRel=20, vLead=12.5), 1, True), "")
     self.assertEqual(format_info(lead, 1, None), "")
     self.assertEqual(format_info(lead, 0, True), "")
+
+  def test_lead_readout_text(self):
+    lead = NS(present=True, dRel=35.0, vLead=20.0)
+    self.assertEqual(format_lead_readout(lead, True), ("35 m", "72 km/h"))
+    self.assertEqual(format_lead_readout(lead, False), ("115 ft", "45 mph"))
+    self.assertEqual(format_lead_readout(NS(present=True, dRel=-3.0, vLead=-1.0), True), ("0 m", "0 km/h"))
+    self.assertIsNone(format_lead_readout(NS(present=False, dRel=35.0, vLead=20.0), True))
+    self.assertIsNone(format_lead_readout(None, True))
+    self.assertIsNone(format_lead_readout(lead, None))
+    self.assertIsNone(format_lead_readout(NS(present=True, dRel=float("nan"), vLead=20.0), True))
+    self.assertIsNone(format_lead_readout(NS(present=True, dRel=35.0, vLead=float("inf")), True))
 
   def test_native_text_is_centered_with_original_outline(self):
     rect = rl.Rectangle(10, 20, 400, 240)
