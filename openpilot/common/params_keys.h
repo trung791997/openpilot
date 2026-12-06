@@ -43,6 +43,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"VoltOnePedalMode", {PERSISTENT, BOOL, "0"}},
     {"RadarRecoveryAlert", {PERSISTENT, BOOL, "0"}},
     {"HondaBoschARadar", {PERSISTENT, BOOL, "1"}},
+    {"HondaBoschRadarHook", {PERSISTENT, BOOL, "0"}},
     {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "0"}},
     {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},

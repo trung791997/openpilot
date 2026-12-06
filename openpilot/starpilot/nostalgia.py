@@ -44,7 +44,7 @@ def aol_no_entry(event_names, cs, *, paddle_only_cancel: bool, cruise_main_requi
                  allow_below_engage_speed: bool = False, allow_lateral_cancel: bool = False) -> bool:
   """Apply vehicle-owned lateral exceptions without changing ordinary cruise events."""
   return any(event not in (EventName.pedalPressed, EventName.seatbeltNotLatched, EventName.resumeBlocked, EventName.doorOpen,
-                          *LONGITUDINAL_ONLY_EVENTS) and
+                          EventName.radarHookUnavailable, *LONGITUDINAL_ONLY_EVENTS) and
              ET.NO_ENTRY in EVENTS.get(event, {}) and
              (event != EventName.belowEngageSpeed or not allow_below_engage_speed) and
              (event != EventName.wrongCarMode or cruise_main_required) and

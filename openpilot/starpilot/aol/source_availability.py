@@ -300,7 +300,8 @@ def fresh_ordinary_lag_continuation(self, CS, intent, native, now_ns):
   if (faults != [EventName.selfdrivedLagging] or ET.SOFT_DISABLE not in lag_rules or
       ET.IMMEDIATE_DISABLE in lag_rules or ET.USER_DISABLE in lag_rules or self.events.contains(ET.ENABLE) or
       self.events.contains(ET.OVERRIDE_LATERAL) or self.events.contains(ET.OVERRIDE_LONGITUDINAL) or
-      any(name != EventName.selfdrivedLagging and ET.NO_ENTRY in self.events.event_rules.get(name, {})
+      any(name not in (EventName.selfdrivedLagging, EventName.radarHookUnavailable) and
+          ET.NO_ENTRY in self.events.event_rules.get(name, {})
           for name in self.events.names)):
     return False
   anchor = getattr(self, 'aol_ordinary_source_anchor', None)

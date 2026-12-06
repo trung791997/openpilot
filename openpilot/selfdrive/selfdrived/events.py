@@ -931,6 +931,18 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.NO_ENTRY: NoEntryAlert("Cruise Fault: Restart the Car"),
   },
 
+  # Honda Bosch radar hook enabled but silent: stock ACC still controls speed, only openpilot's extra braking is gone.
+  # Deliberately no disable events: disengaging would cancel stock ACC and drop steering.
+  EventName.radarHookUnavailable: {
+    ET.WARNING: Alert(
+      "openpilot Braking Unavailable",
+      "Radar hook not responding: stock ACC only",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 3.),
+    ET.PERMANENT: NormalPermanentAlert("Radar Hook Not Detected", "Stock ACC only. Check the radar hook toggle"),
+    ET.NO_ENTRY: NoEntryAlert("Radar Hook Not Detected"),
+  },
+
   EventName.espActive: {
     ET.SOFT_DISABLE: soft_disable_alert("Electronic Stability Control Active"),
     ET.NO_ENTRY: NoEntryAlert("Electronic Stability Control Active"),

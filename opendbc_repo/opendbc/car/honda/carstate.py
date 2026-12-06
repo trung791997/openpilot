@@ -6,7 +6,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.honda import pcm_acc
+from opendbc.car.honda import bosch_radar_hook, pcm_acc
 from opendbc.car.honda.bcan_blinker import TapHold
 from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
@@ -23,6 +23,8 @@ from opendbc.can.dbc import DBC as CANDBC
 
 TransmissionType = structs.CarParams.TransmissionType
 ButtonType = structs.CarState.ButtonEvent.Type
+
+HOOK_STARTUP_GRACE_NS = 2_000_000_000  # CAN time to wait for the first ACC_HUD frame before reporting the radar hook missing
 
 BUTTONS_DICT = {CruiseButtons.RES_ACCEL: ButtonType.accelCruise, CruiseButtons.DECEL_SET: ButtonType.decelCruise,
                 CruiseButtons.MAIN: ButtonType.mainCruise, CruiseButtons.CANCEL: ButtonType.cancel}
@@ -61,6 +63,11 @@ class CarState(CarStateBase):
     self.brake_switch_prev = False
     self.brake_switch_active = False
     self.low_speed_alert = False
+    self.bosch_radar_hook = bosch_radar_hook.active(CP)
+    self.radar_standstill = False
+    self.radar_hud_lead = False
+    self.radar_hook_alive = False
+    self.radar_hook_t0_ns = None  # CAN time of the first CarState.update with the hook active
 
     # B-CAN (body harness) state. The body parser is deliberately not part of canValid,
     # so a harness dropout only disables blind spot monitoring and B-CAN turn signals
@@ -267,11 +274,26 @@ class CarState(CarStateBase):
       if self.CP.flags & HondaFlags.BOSCH_RADARLESS:
         ret.cruiseState.nonAdaptive = cp_cam.vl["ACC_HUD"]["CRUISE_CONTROL_LABEL"] != 0
 
-      if not self.CP.openpilotLongitudinalControl:
+      if not self.CP.openpilotLongitudinalControl or self.bosch_radar_hook:
         # ACC_HUD is on camera bus on radarless cars
         acc_hud = cp_cam.vl["ACC_HUD"] if self.CP.flags & HondaFlags.BOSCH_RADARLESS else cp.vl["ACC_HUD"]
         ret.cruiseState.nonAdaptive = acc_hud["CRUISE_CONTROL_LABEL"] != 0
         ret.cruiseState.standstill = acc_hud["CRUISE_SPEED"] == 252.
+        self.radar_hud_lead = bool(self.bosch_radar_hook and (acc_hud["HUD_LEAD"] == 2 or cp.vl.get("RADAR_HUD", {}).get("HUD_LEAD", 0) == 1))
+        if self.bosch_radar_hook:
+          hud_ts = cp.ts_nanos["ACC_HUD"]["OP_HOOK_ALIVE"]
+          now_ns = cp._last_update_nanos
+          if self.radar_hook_t0_ns is None:
+            self.radar_hook_t0_ns = now_ns
+          hud_fresh = hud_ts > 0 and (now_ns <= hud_ts or (now_ns - hud_ts) <= int(0.35e9))
+          self.radar_hook_alive = bool(acc_hud["OP_HOOK_ALIVE"] and hud_fresh)
+          # Missing hook only tells the driver that openpilot's extra braking is gone; stock ACC keeps running, so it must never
+          # set accFaulted (that would disengage openpilot and cancel stock ACC). Production parsers do not preregister
+          # ACC_HUD, so until its first frame arrives wait HOOK_STARTUP_GRACE_NS of CAN time before reporting.
+          ret.radarHookMissing = (not self.radar_hook_alive and
+                                  (hud_ts > 0 or now_ns - self.radar_hook_t0_ns > HOOK_STARTUP_GRACE_NS))
+        else:
+          self.radar_hook_alive = False
 
         # On set, cruise set speed pulses between 254~255 and the set speed prev is set to avoid this.
         ret.cruiseState.speed = self.v_cruise_pcm_prev if acc_hud["CRUISE_SPEED"] > 160.0 else acc_hud["CRUISE_SPEED"] * self.v_cruise_factor
@@ -302,7 +324,8 @@ class CarState(CarStateBase):
     if self.CP.flags & HondaFlags.BOSCH:
       # TODO: find the radarless AEB_STATUS bit and make sure ACCEL_COMMAND is correct to enable AEB alerts
       if not (self.CP.flags & HondaFlags.BOSCH_RADARLESS):
-        ret.stockAeb = (not self.CP.openpilotLongitudinalControl) and bool(cp.vl["ACC_CONTROL"]["AEB_STATUS"] and cp.vl["ACC_CONTROL"]["ACCEL_COMMAND"] < -1e-5)
+        ret.stockAeb = (not self.CP.openpilotLongitudinalControl or self.bosch_radar_hook) and bool(cp.vl["ACC_CONTROL"]["AEB_STATUS"] and cp.vl["ACC_CONTROL"]["ACCEL_COMMAND"] < -1e-5)
+        self.radar_standstill = bool(self.bosch_radar_hook and cp.vl["ACC_CONTROL"]["STANDSTILL"])
     else:
       # a Nidec hybrid's stock brake is in COMPUTER_BRAKE_HYBRID
       stock_brake_signal = "COMPUTER_BRAKE_HYBRID" if self.CP.flags & HondaFlags.HYBRID else "COMPUTER_BRAKE"

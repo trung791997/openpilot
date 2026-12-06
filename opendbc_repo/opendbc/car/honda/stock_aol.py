@@ -31,7 +31,7 @@ CANFD_STOCK = frozenset((CAR.HONDA_CRV_6G, CAR.HONDA_PILOT_4G,
   CAR.HONDA_PASSPORT_4G, CAR.ACURA_MDX_4G_MMR, CAR.ACURA_TLX_2G_MMR))
 ALT_RADAR_STOCK = frozenset((CAR.ACURA_RDX_3G_MMR, CAR.HONDA_ODYSSEY_5G_MMR,
   CAR.ACURA_TLX_2G, CAR.ACURA_MDX_4G))
-BOSCH_WORDS = frozenset((0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1570, 1571, 2082, 2083, 2211))
+BOSCH_WORDS = frozenset((0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 256, 257, 512, 513, 1058, 1059, 1570, 1571, 2082, 2083, 2211))
 NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804))
 NIDEC_ANGLE_BIT = int(HondaSafetyFlags.MEPS_ANGLE)
 # Bosch angle mode is always a profile (angle_profiles.py): the angle bit plus the profile in bits 15:13. Panda (honda.h)
@@ -43,7 +43,8 @@ MANUAL_SELECTION_PORTS = CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_R
 # everything that depends only on this module is computed once, and its flag
 # tests use plain ints: IntFlag operators cost microseconds each in Python.
 _DETECTED = int(HondaFlags.BOSCH_EXT_HUD | HondaFlags.BOSCH_ALT_BRAKE | HondaFlags.HAS_BSM |
-                HondaFlags.EPS_MODIFIED | HondaFlags.HYBRID | HondaFlags.GAS_INTERCEPTOR)
+                HondaFlags.EPS_MODIFIED | HondaFlags.HYBRID | HondaFlags.GAS_INTERCEPTOR |
+                HondaFlags.BOSCH_RADAR_HOOK)
 # Night Star port: the VGR bits name the exact EPS image's steering-ratio table; they are geometry only, never safety.
 # HYBRID_ALT_BRAKEHOLD only says where a Nidec hybrid reports brake hold. EPS_ANGLE_LOOP_FW changes what the Accord's
 # 0xE4 carries, not who may send it.
@@ -139,6 +140,9 @@ def qualified(cp, *, marked_only=False):
             (safety.safetyParam & BOSCH_ANGLE_MASK) == angle_bits)
   if fingerprint in CLASSIC_BOSCH and flags & _BOSCH and not flags & _BOSCH_RADARLESS:
     expected = int(bool(flags & _BOSCH_ALT_BRAKE))
+    if bool(flags & int(HondaFlags.BOSCH_RADAR_HOOK)) and cp.pcmCruise and cp.openpilotLongitudinalControl:
+      expected |= int(HondaSafetyFlags.BOSCH_RADAR_HOOK)
+      return safety.safetyModel == _HONDA_BOSCH and _bosch_param(cp, flags, safety.safetyParam, expected)
     if cp.openpilotLongitudinalControl:
       expected |= int(HondaSafetyFlags.BOSCH_LONG)
       if fingerprint == CAR.ACURA_RDX_3G:

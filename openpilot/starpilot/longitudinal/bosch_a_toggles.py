@@ -25,8 +25,14 @@ def vehicle_supported(CP) -> bool:
   if CP is None:
     return False
   try:
+    from opendbc.car.honda import bosch_radar_hook
     from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
-    return bool(CP.brand == "honda" and CP.carFingerprint in VERIFIED_BOSCH_A_CARS and CP.openpilotLongitudinalControl)
+    return bool(
+      CP.brand == "honda"
+      and CP.carFingerprint in VERIFIED_BOSCH_A_CARS
+      and CP.openpilotLongitudinalControl
+      and not bosch_radar_hook.active(CP)
+    )
   except Exception:
     return False
 

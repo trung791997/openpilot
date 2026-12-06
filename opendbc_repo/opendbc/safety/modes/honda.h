@@ -32,6 +32,7 @@ static bool honda_brake_switch_prev = false;
 static bool honda_alt_brake_msg = false;
 static bool honda_fwd_brake = false;
 static bool honda_bosch_long = false;
+static bool honda_bosch_radar_hook = false;
 static bool honda_bosch_radarless = false;
 static bool honda_bosch_canfd = false;
 static bool honda_mvl_stock = false;
@@ -304,14 +305,16 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
   static const float JUMP[9] = {40., 40., 31., 25., 19., 10., 10., 10., 10.};          // EPS jump threshold, 0.1 deg per frame
   const int target = to_signed((msg->data[0] << 8) | msg->data[1], 16);
   const bool request = GET_BIT(msg, 23U);
-  const bool payload = GET_BIT(msg, 21U);
+  const bool payload = !honda_bosch_radar_hook && GET_BIT(msg, 21U);
   // byte 2 = 0x4C is DRIVE, the only steering frame (build 0x15 never yields: the EPS owns the override law, so a YIELD
-  // frame 0x0C is blocked); 0x0D with a zero target is STANDBY; any other byte 2 with bits 3:2 = 3 is a blocked marker
-  const uint8_t b2 = msg->data[2];
+  // frame 0x0C is blocked); 0x0D with a zero target is STANDBY; any other byte 2 with bits 3:2 = 3 is a blocked marker.
+  // When honda_bosch_radar_hook is active, bits 5:4 carry OP_LONG_ACTIVE / OP_LONG_RESUME_OK and byte 3 carries
+  // OP_LONG_ACCEL (validated by the 0xE4 longitudinal sideband check).
+  const uint8_t b2 = honda_bosch_radar_hook ? (msg->data[2] & 0xCFU) : msg->data[2];
   const bool marker = (b2 & 0x0CU) == 0x0CU;
   const bool steering = b2 == 0x4CU;
   const bool standby = (b2 == 0x0DU) && (target == 0);
-  bool violation = msg->data[3] != 0U;
+  bool violation = !honda_bosch_radar_hook && (msg->data[3] != 0U);
 
   if (!lateral_controls_allowed() || !steering) {
     violation |= (target != 0) || request || payload;
@@ -593,6 +596,29 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
   } else {
   }
 
+  // Bosch radar 0xE4 longitudinal sideband check (Byte 2 bits 5:4, Byte 3 signed int8 accel)
+  if (honda_bosch_radar_hook && (msg->addr == 0xE4U)) {
+    const uint8_t op_long_bits = (msg->data[2] >> 4U) & 0x3U;
+    const bool op_long_resume_ok = (op_long_bits & 0x1U) != 0U;
+    const bool op_long_active = (op_long_bits & 0x2U) != 0U;
+    const int8_t op_long_accel = (int8_t)msg->data[3];
+    if (!get_longitudinal_allowed()) {
+      if ((op_long_bits != 0U) || (op_long_accel != 0)) {
+        tx = false;
+      }
+    } else {
+      if (!op_long_active) {
+        if (op_long_resume_ok || (op_long_accel != 0)) {
+          tx = false;
+        }
+      } else if ((op_long_accel < -112) || (op_long_accel > 0) ||
+                 (op_long_resume_ok && ((op_long_accel != 0) || vehicle_moving))) {
+        tx = false;
+      } else {
+      }
+    }
+  }
+
   // B-CAN turn signal (body BCM): only the exact cancel, or a well-formed start (byte2 must
   // be exactly 0x0F, a fixed control parameter the BCM requires) while a non-zero steering
   // command is permitted (the same condition as the steer check above)
@@ -692,6 +718,7 @@ static safety_config honda_nidec_init(uint16_t param_raw) {
   honda_fwd_brake = false;
   honda_alt_brake_msg = false;
   honda_bosch_long = false;
+  honda_bosch_radar_hook = false;
   honda_bosch_radarless = false;
   honda_bosch_canfd = false;
   honda_rdx_high_gas = false;
@@ -843,6 +870,7 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   honda_bosch_canfd = GET_FLAG(param, HONDA_PARAM_BOSCH_CANFD);
   // Checking for alternate brake override from safety parameter
   honda_alt_brake_msg = GET_FLAG(param, HONDA_PARAM_ALT_BRAKE);
+  honda_bosch_long = false;
   honda_rdx_high_gas = false;
 
   // radar disabled so allow gas/brakes
@@ -852,6 +880,11 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   honda_rdx_high_gas = (param == 131U) || (param == 163U) || (param == 2211U);
   aol_honda_bosch_long = honda_bosch_long && ((param == 34U) || (param == 35U) || (param == 163U));
 #endif
+  const uint16_t HONDA_PARAM_BOSCH_RADAR_HOOK = 256U;
+  honda_bosch_radar_hook = !honda_bosch_long && !honda_bosch_radarless && !honda_bosch_canfd &&
+                           !honda_mvl_stock &&
+                           ((param == HONDA_PARAM_BOSCH_RADAR_HOOK) ||
+                            (param == (HONDA_PARAM_BOSCH_RADAR_HOOK | HONDA_PARAM_ALT_BRAKE)));
   if (aol_honda_bosch_long) {
     static const AolSafetyPolicy aol_honda_policy = {
       .reset = aol_honda_reset,

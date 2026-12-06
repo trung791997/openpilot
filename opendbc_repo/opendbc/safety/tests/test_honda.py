@@ -1001,6 +1001,16 @@ class TestHondaBoschSafetyBase(HondaBase):
   def _send_brake_msg(self, brake):
     pass
 
+  def _send_steer_sideband_msg(self, steer=0, op_long_active=0, op_long_resume_ok=0, op_long_accel=0.0):
+    values = {
+      "STEER_TORQUE": steer,
+      "STEER_TORQUE_REQUEST": int(steer != 0),
+      "OP_LONG_ACTIVE": int(bool(op_long_active)),
+      "OP_LONG_RESUME_OK": int(bool(op_long_resume_ok)),
+      "OP_LONG_ACCEL": float(op_long_accel),
+    }
+    return self.packer.make_can_msg_safety("STEERING_CONTROL", self.STEER_BUS, values)
+
   def test_spam_cancel_safety_check(self):
     self.safety.set_controls_allowed(0)
     self.assertTrue(self._tx(self._button_msg(Btn.CANCEL, bus=self.BUTTONS_BUS)))
@@ -1123,6 +1133,18 @@ class TestHondaBoschSafety(HondaPcmEnableBase, TestHondaBoschBcanTurnSignalSafet
 
   def test_xcp_diagnostics(self):
     _assert_xcp_carveout(self, self.PT_BUS)
+
+  def test_bit2_params_do_not_enable_radar_hook(self):
+    # Hook OFF (0) and Nidec-shared bit 2 (4, 5) keep identical behavior and do not arm the radar hook rule.
+    for param in (0, 4, 5):
+      self.safety.set_safety_hooks(CarParams.SafetyModel.hondaBosch, param)
+      self.safety.init_tests()
+      self.safety.set_controls_allowed(True)
+      self._rx(self._user_gas_msg(0))
+      self.assertTrue(self._tx(self._send_steer_sideband_msg(steer=0x100, op_long_active=1, op_long_accel=1.0)), msg=param)
+    # Restore TestHondaBoschSafety param
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
+    self.safety.init_tests()
 
 
 class TestHondaBoschAltBrakeSafety(HondaPcmEnableBase, TestHondaBoschAltBrakeSafetyBase, TestHondaBoschBcanTurnSignalSafetyBase):
@@ -1569,6 +1591,144 @@ class TestHondaBoschCANFDAltBrakeSafety(HondaPcmEnableBase, TestHondaBoschCANFDS
     Covers the Honda Bosch CANFD safety mode with stock longitudinal and an alternate brake message
   """
   SAFETY_PARAM = HondaSafetyFlags.BOSCH_CANFD | HondaSafetyFlags.ALT_BRAKE
+
+
+class TestHondaBoschRadarHookSafety(HondaPcmEnableBase, TestHondaBoschSafetyBase):
+  """
+    Covers the Honda Bosch safety mode with 0xE4 decel-only + gated standstill/resume radar hook
+  """
+  SAFETY_PARAM = HondaSafetyFlags.BOSCH_RADAR_HOOK
+
+  def test_sideband_decel_cap_safety_check(self):
+    # Disengaged / controls disallowed blocks any non-zero sideband bits or accel
+    self.safety.set_controls_allowed(False)
+    self.assertTrue(self._tx(self._send_steer_sideband_msg(steer=0)))
+    for kwargs in (
+      {"op_long_active": 1, "op_long_resume_ok": 0, "op_long_accel": 0.0},
+      {"op_long_active": 0, "op_long_resume_ok": 1, "op_long_accel": 0.0},
+      {"op_long_active": 1, "op_long_resume_ok": 1, "op_long_accel": 0.0},
+      {"op_long_active": 0, "op_long_resume_ok": 0, "op_long_accel": -0.5},
+      {"op_long_active": 1, "op_long_resume_ok": 0, "op_long_accel": -1.0},
+    ):
+      self.assertFalse(self._tx(self._send_steer_sideband_msg(**kwargs)), msg=kwargs)
+
+    # Engaged with gas pressed rejects sideband decel but allows zero-sideband steering
+    self.safety.set_controls_allowed(True)
+    self._rx(self._user_gas_msg(2))
+    self.assertTrue(self._tx(self._send_steer_sideband_msg(steer=0x100)))
+    self.assertFalse(self._tx(self._send_steer_sideband_msg(op_long_active=1, op_long_resume_ok=0, op_long_accel=-0.5)))
+    self.assertFalse(self._tx(self._send_steer_sideband_msg(op_long_active=1, op_long_resume_ok=0, op_long_accel=0.0)))
+    self.assertFalse(self._tx(self._send_steer_sideband_msg(op_long_active=1, op_long_resume_ok=1, op_long_accel=0.0)))
+
+    # Engaged without gas allows decel-only in [-3.5, 0.0] m/s^2 ([-112, 0] raw), plus OP_LONG_RESUME_OK at standstill
+    self._rx(self._user_gas_msg(0))
+    self._rx(self._speed_msg(0))
+    for accel in (-3.5, -2.0, -0.03125, 0.0):
+      self.assertTrue(self._tx(self._send_steer_sideband_msg(
+        steer=0x100, op_long_active=1, op_long_resume_ok=0, op_long_accel=accel)), msg=accel)
+    self.assertTrue(self._tx(self._send_steer_sideband_msg(
+      steer=0x100, op_long_active=1, op_long_resume_ok=1, op_long_accel=0.0)))
+
+    # While moving (vehicle_moving == True), OP_LONG_RESUME_OK must be rejected while decel stays allowed
+    self._rx(self._speed_msg(10))
+    self.assertFalse(self._tx(self._send_steer_sideband_msg(
+      steer=0x100, op_long_active=1, op_long_resume_ok=1, op_long_accel=0.0)))
+    self.assertTrue(self._tx(self._send_steer_sideband_msg(
+      steer=0x100, op_long_active=1, op_long_resume_ok=0, op_long_accel=-1.5)))
+    self._rx(self._speed_msg(0))
+
+    # Reject RESUME_OK without ACTIVE or with non-zero accel, inactive with non-zero accel, and out-of-range accel
+    for bad in (
+      {"op_long_active": 1, "op_long_resume_ok": 1, "op_long_accel": -0.5},
+      {"op_long_active": 1, "op_long_resume_ok": 1, "op_long_accel": 0.5},
+      {"op_long_active": 0, "op_long_resume_ok": 1, "op_long_accel": 0.0},
+      {"op_long_active": 0, "op_long_resume_ok": 0, "op_long_accel": -0.03125},
+      {"op_long_active": 1, "op_long_resume_ok": 0, "op_long_accel": -3.53125},
+      {"op_long_active": 1, "op_long_resume_ok": 0, "op_long_accel": -4.0},
+      {"op_long_active": 1, "op_long_resume_ok": 0, "op_long_accel": 0.03125},
+      {"op_long_active": 1, "op_long_resume_ok": 0, "op_long_accel": 1.0},
+    ):
+      self.assertFalse(self._tx(self._send_steer_sideband_msg(steer=0x100, **bad)), msg=bad)
+
+    # Radar disable UDS and direct ACC control remain blocked
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x18DAB0F1, self.PT_BUS, b"\x02\x3E\x80\x00\x00\x00\x00\x00")))
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x1DF, self.PT_BUS, bytes(8))))
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0x1EF, self.PT_BUS, bytes(8))))
+
+
+class TestHondaBoschRadarHookAltBrakeSafety(TestHondaBoschRadarHookSafety, TestHondaBoschAltBrakeSafetyBase):
+  """
+    Covers the Honda Bosch radar hook safety mode with alternate brake message
+  """
+  SAFETY_PARAM = HondaSafetyFlags.BOSCH_RADAR_HOOK | HondaSafetyFlags.ALT_BRAKE
+
+
+class TestHondaBoschCivicAngleRadarHookSafety(HondaPcmEnableBase, TestHondaBoschSafetyBase):
+  """
+    Covers Civic Bosch v3 angle mode coexisting with BOSCH_RADAR_HOOK sideband bits on 0xE4
+  """
+  PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_CIVIC_BOSCH]
+  SAFETY_PARAM = HondaSafetyFlags.BOSCH_RADAR_HOOK | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  ANGLE_MAX_CAN = 5785
+  JUMP = TestHondaNidecClarityAngleSafety.JUMP
+
+  _raw_e4 = TestHondaBoschRdxLinearAngleSafety._raw_e4
+  _angle_msg = TestHondaBoschRdxLinearAngleSafety._angle_msg
+  _v3_msg = TestHondaBoschRdxLinearAngleSafety._v3_msg
+  _lin_msg = TestHondaBoschRdxLinearAngleSafety._lin_msg
+  _set_meas = TestHondaBoschRdxLinearAngleSafety._set_meas
+  _meas_msg = TestHondaBoschRdxLinearAngleSafety._meas_msg
+  _set_speed = TestHondaBoschRdxLinearAngleSafety._set_speed
+  _start = TestHondaBoschRdxLinearAngleSafety._start
+  _lim = TestHondaBoschRdxLinearAngleSafety._lim
+  _std = TestHondaBoschRdxLinearAngleSafety._std
+  _step = TestHondaBoschRdxLinearAngleSafety._step
+
+  def test_angle_and_sideband_coexistence(self):
+    self._start(0, 10.)
+    step = self._step(10.)
+    lim = self._lim(10.)
+
+    # DRIVE (0x4C) + OP_LONG_ACTIVE (0x20) -> 0x6C with negative decel in byte 3
+    b3_neg = (-48) & 0xFF  # -1.5 m/s^2
+    self.assertTrue(self._tx(self._raw_e4(0, 0x6C, b3_neg)))
+    self.assertTrue(self._tx(self._raw_e4(step, 0x6C, b3_neg)))
+    # While moving (10 m/s), OP_LONG_RESUME_OK in DRIVE (0x7C) or STANDBY (0x3D) is blocked by Panda standstill gate
+    self.assertFalse(self._tx(self._raw_e4(step, 0x7C, 0)))
+    self.assertFalse(self._tx(self._raw_e4(0, 0x3D, 0)))
+
+    # Angle violation still blocks even when sideband is valid
+    self.assertFalse(self._tx(self._raw_e4(lim + 10, 0x6C, b3_neg)))
+
+    # STANDBY (0x0D) with zero target + active sideband decel (0x2D), plus OP_LONG_RESUME_OK when at standstill
+    self._start(0, 0.)
+    self.assertTrue(self._tx(self._raw_e4(0, 0x2D, b3_neg)))
+    self.assertTrue(self._tx(self._raw_e4(0, 0x7C, 0)))
+    self.assertTrue(self._tx(self._raw_e4(0, 0x3D, 0)))
+    self.assertFalse(self._tx(self._raw_e4(10, 0x2D, b3_neg)))  # STANDBY with nonzero target blocked
+
+    # Malformed angle markers remain blocked
+    for bad_b2 in (0x0C, 0x4D, 0x8C, 0x8D, 0xEC, 0xED):
+      self.assertFalse(self._tx(self._raw_e4(0, bad_b2, 0)), hex(bad_b2))
+
+    # Sideband bounds still enforced alongside angle frames
+    self.assertFalse(self._tx(self._raw_e4(0, 0x7C, b3_neg)))       # RESUME_OK with nonzero decel
+    self.assertFalse(self._tx(self._raw_e4(0, 0x6C, 16)))           # Positive accel +0.5
+    self.assertFalse(self._tx(self._raw_e4(0, 0x6C, (-113) & 0xFF)))
+
+    # Disengaged / controls disallowed allows plain STANDBY 0x0D/0 but blocks sideband
+    self.safety.set_controls_allowed(False)
+    self.assertTrue(self._tx(self._raw_e4(0, 0x0D, 0)))
+    self.assertFalse(self._tx(self._raw_e4(0, 0x2D, b3_neg)))
+    self.assertFalse(self._tx(self._raw_e4(0, 0x6C, b3_neg)))
+    self.assertFalse(self._tx(self._raw_e4(0, 0x0D, b3_neg)))
+
+    # Gas pressed still blocks sideband while plain STANDBY passes
+    self._start(0, 10.)
+    self._rx(self._user_gas_msg(2))
+    self.assertTrue(self._tx(self._raw_e4(0, 0x0D, 0)))
+    self.assertFalse(self._tx(self._raw_e4(0, 0x2D, b3_neg)))
+    self.assertFalse(self._tx(self._raw_e4(0, 0x6C, b3_neg)))
 
 
 class TestHondaBoschAolAxisSafety(unittest.TestCase):

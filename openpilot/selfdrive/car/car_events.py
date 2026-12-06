@@ -147,6 +147,8 @@ class CarEvents:
       events.add(EventName.parkBrake)
     if CS.accFaulted:
       events.add(EventName.accFaulted)
+    if CS.radarHookMissing:
+      events.add(EventName.radarHookUnavailable)
     if CS.carNotReady:
       events.add(EventName.carNotReady)
     if CS.steeringPressed:

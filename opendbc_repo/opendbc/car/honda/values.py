@@ -112,6 +112,7 @@ class HondaSafetyFlags(IntFlag):
   # Nidec Clarity angle-mode EPS (HondaFlags.MEPS_ANGLE_MODE): panda bounds the 0xE4 angle target (honda.h). Independent
   # of every other Nidec option, which panda and stock_aol compare with this bit masked out.
   MEPS_ANGLE = 4096
+  BOSCH_RADAR_HOOK = 256  # Bosch-only bit 8; free on all Bosch configs, avoids sharing Nidec NIDEC_ALT (bit 2)
 
 
 class HondaFlags(IntFlag):
@@ -158,6 +159,7 @@ class HondaFlags(IntFlag):
   MEPS_ANGLE_MODE = 16777216
   # the Accord EPS reports the angle-loop firmware (is_accord_eps_angle_loop_fw); also selects its rack map (steer_ratio.py)
   EPS_ANGLE_LOOP_FW = 33554432  # 16777216 is MEPS_ANGLE_MODE
+  BOSCH_RADAR_HOOK = 67108864
 
 
 # Accord EPS angle-loop firmware families: 39990-TVA,A16 (the A160 compile: A16A, A16B, A16C ...) or 39990-TVA,A34
@@ -568,6 +570,10 @@ MODIFIED_EPS_FW = {
   CAR.HONDA_PILOT: (b'39990+TG7+A070\x00\x00', b'39990+TG7+A060\x00\x00'),
   CAR.HONDA_ODYSSEY: (b'39990+THR+A020\x00\x00',),
   CAR.HONDA_FIT: (b'39990+T5R+C030\x00\x00',),
+}
+
+MODIFIED_RADAR_FW = {
+  CAR.HONDA_CIVIC_BOSCH: (b'36802-TBA-A160\x00\x00', b'36802-TBA,A160\x00\x00'),
 }
 
 MANUAL_TRANS_CARS = frozenset((CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022))

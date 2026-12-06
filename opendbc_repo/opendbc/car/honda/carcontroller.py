@@ -4,7 +4,7 @@ import numpy as np
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, rate_limit, make_tester_present_msg, structs
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.honda import hondacan
+from opendbc.car.honda import bosch_radar_hook, hondacan
 from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
@@ -153,6 +153,8 @@ class CarController(CarControllerBase):
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.params = CarControllerParams(CP)
     self.CAN = hondacan.CanBus(CP)
+    self.bosch_radar_hook = bosch_radar_hook.active(CP)
+    self.op_long_accel_last = 0.0
     self.bosch_longitudinal = BoschLongitudinal(CP, self.params) if bosch_long_qualified(CP) else None
     self.bosch_learning_params = None
     self.nidec_interceptor = NidecInterceptor(CP) if interceptor_qualified(CP) else None
@@ -292,11 +294,37 @@ class CarController(CarControllerBase):
 
     # Send CAN commands
     can_sends = []
+    direct_long = self.CP.openpilotLongitudinalControl and not self.bosch_radar_hook
 
     # tester present - w/ no response (keeps radar disabled)
-    if self.CP.flags & HondaFlags.BOSCH and not (self.CP.flags & HondaFlags.BOSCH_RADARLESS) and self.CP.openpilotLongitudinalControl:
+    if self.CP.flags & HondaFlags.BOSCH and not (self.CP.flags & HondaFlags.BOSCH_RADARLESS) and direct_long:
       if self.frame % 10 == 0:
         can_sends.append(make_tester_present_msg(0x18DAB0F1, 1, suppress_response=True))
+
+    op_long_active = False
+    op_long_resume_ok = False
+    op_long_accel = 0.0
+    if self.bosch_radar_hook:
+      op_long_active, op_long_resume_ok, op_long_accel = bosch_radar_hook.shape_sideband_command(
+        accel=accel,
+        prev_accel=self.op_long_accel_last,
+        long_active=CC.longActive,
+        cruise_enabled=CS.out.cruiseState.enabled,
+        brake_pressed=CS.out.brakePressed,
+        gas_pressed=CS.out.gasPressed,
+        stock_aeb=CS.out.stockAeb,
+        stopping=actuators.longControlState == LongCtrlState.stopping,
+        standstill=CS.out.standstill,
+        cruise_standstill=CS.out.cruiseState.standstill,
+        radar_standstill=getattr(CS, "radar_standstill", False),
+        resume_requested=bool(CC.cruiseControl.resume),
+        lead_visible=bool(hud_control.leadVisible),
+        radar_hud_lead=getattr(CS, "radar_hud_lead", False),
+        hook_alive=getattr(CS, "radar_hook_alive", False),
+        dt=DT_CTRL,
+      )
+      self.op_long_accel_last = op_long_accel
+      self.accel = op_long_accel
 
     # Send steering command.
     v3_byte2 = None
@@ -316,7 +344,11 @@ class CarController(CarControllerBase):
       CS.eps_cal_status.note_angle_request(sent)
     can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, lkas_active, self.tja_control,
                                                       angle_arm=self.params.ANGLE_ARM if self.angle_mode else None,
-                                                      v3_byte2=v3_byte2))
+                                                      v3_byte2=v3_byte2,
+                                                      bosch_radar_hook=self.bosch_radar_hook,
+                                                      op_long_active=op_long_active,
+                                                      op_long_resume_ok=op_long_resume_ok,
+                                                      op_long_accel=op_long_accel))
     if _projection is not None:
       _projection.emit('honda.STEERING_CONTROL', apply_torque, lkas_active, can_sends[-1])
 
@@ -351,13 +383,16 @@ class CarController(CarControllerBase):
       pcm_speed = float(np.interp(gas - brake, pcm_speed_BP, pcm_speed_V))
       pcm_accel = int(np.clip((accel / 1.44) / max_accel, 0.0, 1.0) * self.params.NIDEC_GAS_MAX)
 
-    if not self.CP.openpilotLongitudinalControl:
+    if not direct_long:
       if self.frame % 2 == 0 and not (self.CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD)):
         can_sends.append(hondacan.create_bosch_supplemental_1(self.packer, self.CAN))
       # If using stock ACC, spam cancel command to kill gas when OP disengages.
       if pcm_cancel_cmd:
         can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, CruiseButtons.CANCEL, self.CP))
-      elif CC.cruiseControl.resume:
+      elif CC.cruiseControl.resume and not (self.bosch_radar_hook and (
+        CS.out.stockAeb or actuators.longControlState == LongCtrlState.stopping or accel < 0.0 or
+        (not op_long_resume_ok and not getattr(CS, "radar_hud_lead", False))
+      )):
         can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, CruiseButtons.RES_ACCEL, self.CP))
       else:
         # ICBM: stock ACC keeps the radar and does the following; openpilot only walks its set speed with
@@ -423,7 +458,7 @@ class CarController(CarControllerBase):
 
     # Send dashboard UI commands.
     if self.frame % 10 == 0:
-      if self.CP.openpilotLongitudinalControl:
+      if direct_long:
         # On Nidec, this also controls longitudinal positive acceleration
         can_sends.append(hondacan.create_acc_hud(self.packer, self.CAN.pt, self.CP, CC.enabled, pcm_speed, pcm_accel,
                                                  hud_control, hud_v_cruise, CS.is_metric, CS.acc_hud))
@@ -440,7 +475,7 @@ class CarController(CarControllerBase):
                                                 lanes_active=CC.latActive and not overridden and steering_available,
                                                 lanes_outline=engaged))
 
-      if self.CP.openpilotLongitudinalControl:
+      if direct_long:
         # TODO: combining with create_acc_hud block above will change message order and will need replay logs regenerated
         if self.CP.flags & HondaFlags.BOSCH and not (self.CP.flags & HondaFlags.BOSCH_RADARLESS):
           can_sends.append(hondacan.create_radar_hud(self.packer, self.CAN.pt))
