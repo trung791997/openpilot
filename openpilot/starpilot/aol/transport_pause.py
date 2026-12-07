@@ -1519,6 +1519,9 @@ class TransportPauseFeedback:
         if brake_or_cancel_retained(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, signature=signature,
                                     brake_source_ns=brake_source_ns, cancel_source_ns=cancel_source_ns):
           return False
+      else:  # diagnostics only: why the Honda retention above was never reached
+        from openpilot.starpilot.aol.honda_retention_diag import precondition_miss
+        precondition_miss(self, sm, cp, cs, axis, stamp, now_ns, signature, brake_source_ns, cancel_source_ns)
       if current and continuity and self._ordinary_warning_intent_current(sm, cp, cs, axis, stamp, now_ns,
           latched=latched, producer=intent_producer_session):
         self.ordinary_warning_qualified = any(event.softDisable for event in sm['onroadEvents'])

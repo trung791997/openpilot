@@ -2,6 +2,7 @@
 
 Split from transport_pause.py to keep it under the source size limit; the TransportPauseFeedback methods delegate here.
 """
+from openpilot.starpilot.aol import honda_retention_diag as diag
 from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, SAFETY_MAX_AGE_NS
 
 
@@ -61,6 +62,9 @@ def brake_lateral_current(self, sm, cp, cs, axis, now_ns, *, latched, brake_sour
     latched=latched, source_ns=source_ns, started=bool(self.honda_brake_ns), require_long_request=True)
   if native is not None and not native_first:
     self.honda_brake_ns = source_ns
+  if native is None:  # diagnostics only: never read by control logic
+    diag.note(self, 'brake', sm, cp, cs, axis, now_ns, latched=latched, source_ns=source_ns,
+      started=bool(self.honda_brake_ns), require_long_request=True, native_first=native_first)
   return native
 
 def cancel_lateral_current(self, sm, cp, cs, axis, now_ns, *, latched, cancel_source_ns):
@@ -71,15 +75,20 @@ def cancel_lateral_current(self, sm, cp, cs, axis, now_ns, *, latched, cancel_so
     latched=latched, source_ns=source_ns, started=bool(self.honda_cancel_ns), require_long_request=False)
   if native is not None:
     self.honda_cancel_ns = source_ns
+  if native is None:  # diagnostics only: never read by control logic
+    diag.note(self, 'cancel', sm, cp, cs, axis, now_ns, latched=latched, source_ns=source_ns,
+      started=bool(self.honda_cancel_ns), require_long_request=False)
   return native
 
 
 def brake_or_cancel_retained(self, sm, cp, cs, axis, stamp, now_ns, *, latched, signature, brake_source_ns, cancel_source_ns):
   """A held brake, else CANCEL, keeps its own baseline fresh; True when this frame is retained."""
+  diag.begin(self)
   native = self._honda_brake_lateral_current(sm, cp, cs, axis, now_ns, latched=latched, brake_source_ns=brake_source_ns)
   if native is None:
     native = self._honda_cancel_lateral_current(sm, cp, cs, axis, now_ns, latched=latched, cancel_source_ns=cancel_source_ns)
   if native is None:
+    diag.miss(self, cs, now_ns, brake_source_ns=brake_source_ns, cancel_source_ns=cancel_source_ns)
     return False
   self.healthy_feedback_ns = stamp
   self.healthy_native_ns = int(native.observedMonoTime)
