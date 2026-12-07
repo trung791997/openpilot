@@ -3,7 +3,7 @@ import math
 from collections import defaultdict
 
 from opendbc.can import CANDefine, CANParser
-from opendbc.car import Bus, create_button_events, structs
+from opendbc.car import DT_CTRL, Bus, create_button_events, structs
 from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import pcm_acc
@@ -32,6 +32,10 @@ SETTINGS_BUTTONS_DICT = {CruiseSettings.DISTANCE: ButtonType.gapAdjustCruise, Cr
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
+    # for premature standstill workaround (set each frame by CarController)
+    self.long_active = False
+    self.plan_accel = 0.0
+    self.v_ego_prev = 0.0
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     self.eps_cal_status = EpsCalStatus(CP)
     # angle mode on a switch-capable EPS; a profile car (angle_profiles.py) is linear from the start
@@ -134,8 +138,16 @@ class CarState(CarStateBase):
     v_weight = float(np.interp(v_wheel, v_weight_bp, v_weight_v))
     lowspeed_source = cp.vl["CAR_SPEED"]["CAR_SPEED"] if self.CP.carFingerprint == CAR.ACURA_INTEGRA else cp.vl["ENGINE_DATA"]["XMISSION_SPEED"]
     ret.vEgoRaw = (1. - v_weight) * lowspeed_source * CV.KPH_TO_MS * self.CP.wheelSpeedFactor + v_weight * v_wheel
-    ret.vEgo, ret.aEgo = self.update_speed_kf(ret.vEgoRaw)
-    ret.standstill = lowspeed_source < 1e-5
+
+    # workaround Honda snap to zero-speed, by presuming it follows plan accel
+    # (mvl-boston/opendbc b74dc067bf)
+    if ret.vEgoRaw < 1e-5 and self.plan_accel < 1e-3 and self.long_active:
+      self.v_ego_prev = max(self.v_ego_prev + self.plan_accel * DT_CTRL, 0.0)
+    else:
+      self.v_ego_prev = ret.vEgoRaw
+
+    ret.vEgo, ret.aEgo = self.update_speed_kf(self.v_ego_prev)
+    ret.standstill = self.v_ego_prev < 1e-5
 
     # doorOpen is true if we can find any door open, but signal locations vary, and we may only see the driver's door
     # TODO: Test the eight Nidec cars without SCM signals for driver's door state, may be able to consolidate further

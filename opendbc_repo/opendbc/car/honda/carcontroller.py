@@ -222,6 +222,11 @@ class CarController(CarControllerBase):
       _projection.begin(CC.actuators.torque, self.frame)
     actuators = CC.actuators
     hud_control = CC.hudControl
+
+    # for premature standstill workaround
+    CS.long_active = bool(CC.longActive)
+    CS.plan_accel = float(actuators.accel)
+
     hud_v_cruise = hud_control.setSpeed / CS.v_cruise_factor if hud_control.speedVisible else 255
     if hud_control.speedVisible and not CS.dynamic_v_cruise_units and not CS.is_metric:
       # Imperial cluster reads whole kph on Honda's 1.6 kph-per-mph grid. Exact 50 mph
