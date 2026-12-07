@@ -454,3 +454,56 @@ def _check_event_table(ET, EVENTS, EventName, LONGITUDINAL_ONLY_EVENTS, aol_no_e
   assert aol_no_entry([EventName.accFaulted], None, paddle_only_cancel=False)
   # kept out of LONGITUDINAL_ONLY_EVENTS on purpose: selfdrived.py ~2401 would then force the ordinary state to disabled
   assert EventName.radarHookUnavailable not in LONGITUDINAL_ONLY_EVENTS
+
+
+def test_hook_missing_zero_ts_before_can_frames():
+  cp = _civic_params(car_fw=[_fw()])
+  bosch_radar_hook.prepare(cp, True)
+  packer = CANPacker(DBC[cp.carFingerprint][Bus.pt])
+  ci = CarInterface(cp)
+  parsers = ci.CS.get_can_parsers(cp)
+
+  # Pre-CAN init update with _last_update_nanos == 0 must not latch radar_hook_t0_ns or flag missing
+  cs0 = ci.CS.update(parsers)
+  assert ci.CS.radar_hook_t0_ns is None
+  assert not cs0.radarHookMissing and not cs0.accFaulted
+
+  # First positive CAN timestamp latches t0 cleanly without triggering false grace expiration
+  t0 = 1_700_000_000_000_000_000
+  from opendbc.car.honda.carstate import HOOK_STARTUP_GRACE_NS
+  def feed_no_hud(ts_ns, cnt):
+    msgs = [packer.make_can_msg(n, 1, {**v, **({} if n == "WHEEL_SPEEDS" else {"COUNTER": cnt % 4})}) for n, _, v in _SIM_BASE]
+    parsers[Bus.pt].update([(ts_ns, msgs)])
+    parsers[Bus.cam].update([(ts_ns, [])])
+    return ci.CS.update(parsers)
+
+  cs1 = feed_no_hud(t0, 0)
+  assert ci.CS.radar_hook_t0_ns == t0
+  assert not cs1.radarHookMissing and not cs1.accFaulted
+
+  cs2 = feed_no_hud(t0 + HOOK_STARTUP_GRACE_NS, 1)
+  assert not cs2.radarHookMissing and not cs2.accFaulted
+
+  cs3 = feed_no_hud(t0 + HOOK_STARTUP_GRACE_NS + 10_000_000, 2)
+  assert cs3.radarHookMissing and not cs3.accFaulted
+
+
+def test_dbc_set_me_x00_2_shares_bits_with_op_long_accel_without_conflict():
+  cp = _civic_params(car_fw=[_fw()])
+  dbc_name = DBC[cp.carFingerprint][Bus.pt]
+  packer = CANPacker(dbc_name)
+  parser = CANParser(dbc_name, [("STEERING_CONTROL", 100)], 0)
+
+  _, stock_dat, _ = hondacan.create_steering_control(packer, CanBus(cp), 0, True, False)
+  assert stock_dat[3] == 0x00 and (stock_dat[2] & 0x30) == 0
+
+  _, hook_dat, _ = hondacan.create_steering_control(
+    packer, CanBus(cp), 0, True, False,
+    bosch_radar_hook=True, op_long_active=True, op_long_resume_ok=False, op_long_accel=-2.0,
+  )
+  assert hook_dat[2] & 0x20 and not (hook_dat[2] & 0x10)
+  parser.update([(10_000_000, [(0xE4, hook_dat, 0)])])
+  vl = parser.vl["STEERING_CONTROL"]
+  assert vl["OP_LONG_ACTIVE"] == 1
+  assert vl["OP_LONG_RESUME_OK"] == 0
+  assert abs(vl["OP_LONG_ACCEL"] - (-2.0)) < 0.032

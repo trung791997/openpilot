@@ -112,7 +112,7 @@ class HondaSafetyFlags(IntFlag):
   # Nidec Clarity angle-mode EPS (HondaFlags.MEPS_ANGLE_MODE): panda bounds the 0xE4 angle target (honda.h). Independent
   # of every other Nidec option, which panda and stock_aol compare with this bit masked out.
   MEPS_ANGLE = 4096
-  BOSCH_RADAR_HOOK = 256  # Bosch-only bit 8; free on all Bosch configs, avoids sharing Nidec NIDEC_ALT (bit 2)
+  BOSCH_RADAR_HOOK = 256  # Bosch-only bit 8; shares Nidec FLAG_HONDA_BRAKE_HOLD bit 256 via hondaBosch/hondaNidec safety isolation, free on all Bosch configs
 
 
 class HondaFlags(IntFlag):

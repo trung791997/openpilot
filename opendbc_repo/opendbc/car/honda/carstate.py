@@ -283,7 +283,7 @@ class CarState(CarStateBase):
         if self.bosch_radar_hook:
           hud_ts = cp.ts_nanos["ACC_HUD"]["OP_HOOK_ALIVE"]
           now_ns = cp._last_update_nanos
-          if self.radar_hook_t0_ns is None:
+          if self.radar_hook_t0_ns is None and now_ns > 0:
             self.radar_hook_t0_ns = now_ns
           hud_fresh = hud_ts > 0 and (now_ns <= hud_ts or (now_ns - hud_ts) <= int(0.35e9))
           self.radar_hook_alive = bool(acc_hud["OP_HOOK_ALIVE"] and hud_fresh)
@@ -291,7 +291,8 @@ class CarState(CarStateBase):
           # set accFaulted (that would disengage openpilot and cancel stock ACC). Production parsers do not preregister
           # ACC_HUD, so until its first frame arrives wait HOOK_STARTUP_GRACE_NS of CAN time before reporting.
           ret.radarHookMissing = (not self.radar_hook_alive and
-                                  (hud_ts > 0 or now_ns - self.radar_hook_t0_ns > HOOK_STARTUP_GRACE_NS))
+                                  (hud_ts > 0 or (self.radar_hook_t0_ns is not None and
+                                                  now_ns - self.radar_hook_t0_ns > HOOK_STARTUP_GRACE_NS)))
         else:
           self.radar_hook_alive = False
 
