@@ -1,5 +1,6 @@
 package com.starpilot.aaroad;
 
+import static com.starpilot.aaroad.ModPath.modulePath;
 import android.content.Context;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
@@ -96,6 +97,43 @@ final class MapView extends View {
   // under-deck check could outline the car while it drove on the bridge itself; that is part of the deck audit.
   private static final boolean UNDER_OUTLINE = true;
   private static Bitmap outline;
+  // P4 (2026-12-07): under a deck the car stays as the sprite at UNDER_CAR_A of its alpha with its real silhouette stroked
+  // thin (UNDER_SIL_C), instead of fading out for the loose rounded box. Default true; false = today's box outline.
+  static final boolean UNDER_SILHOUETTE = true;
+  static final float UNDER_CAR_A = 0.35f;
+  private static final int UNDER_SIL_C = 0xffd2d2d2;
+  private static Bitmap silhouette;
+  // P1 (2026-12-07): the flat bridge kerb/surface use CloseView's lightened deck colours (DECK_TOP_SHADE) so there is no
+  // tone jump when the close-up fades in. Default true; false = the ground class colours as before. GlRoads reads it too.
+  static final boolean DECK_LIGHT = true;
+  // P7 (2026-12-07): a bridge is one continuous ribbon with the road it carries (Google Maps look, Peter 2026-12-07 "looks like one
+  // piece stacked on top of another"): same fill colour and width as the ground road of its class (no DECK_LIGHT tone, no casing
+  // widening), no dark closing casing, no drop shadow; only the thin kerb line along each long side, in the ground kerb colour,
+  // butt-capped and tapered out toward the bridge ends (DECK_END_TAPER). Default true; false = the casing/lightened slab above.
+  static final boolean DECK_CONTINUOUS = true;
+  static { CloseUp.flat = DECK_CONTINUOUS; }  // CloseUp narrows its end flags and shapes the deck ends only for the flat look
+  // P6 (2026-12-07): redraw the route's under-a-higher-deck carpet piece faintly over the decks. Default true; false
+  // restores the 2026-11-08 behaviour (fully hidden under the deck). _A is its alpha as a fraction of the carpet's.
+  static final boolean ROUTE_UNDER_GHOST = true;
+  static final float ROUTE_UNDER_GHOST_A = 0.35f;
+  // P3 (2026-12-07): soft drop shadow under flat/cruise decks, one wider black stroke per bridge layer before its casing
+  // (layer 1 before the carpet-under piece so it never darkens the route). Default true; false = no shadow. _PX is the
+  // reach past the casing on each side, _LAYER_PX the extra per higher layer, _A the black's alpha (GlRoads reads all).
+  static final boolean DECK_SHADOW = true;
+  static final float DECK_SHADOW_PX = 6f, DECK_SHADOW_LAYER_PX = 2f, DECK_SHADOW_A = 0.18f;
+  // P2 (2026-12-07): the bridge casing and the deck shadow fade to nothing over the last DECK_END_TAPER_M metres at each end of a
+  // bridge piece, so the line's round cap leaves no dark arc across the road. Default true; false = round caps as before.
+  // GlRoads fades smoothly per pixel; this path steps it in DECK_END_TAPER_STEPS bands (butt caps).
+  static final boolean DECK_END_TAPER = true;
+  static final float DECK_END_TAPER_M = 10f;
+  static final int DECK_END_TAPER_STEPS = 4;
+  private final Path[] taperBody = paths(2 * OW_OFF);
+  private final Path[][] taperBand = new Path[DECK_END_TAPER_STEPS][];
+  private final Path noPath = new Path();
+  {
+    for (int i = 0; i < DECK_END_TAPER_STEPS; i++) taperBand[i] = paths(2 * OW_OFF);
+  }
+
   private final Under.Fade under = new Under.Fade();
   private final int[] cover = new int[48], tickCover = new int[1];
   private int coverN;
@@ -206,7 +244,6 @@ final class MapView extends View {
   private static final long LABEL_EVERY_MS = 500;
   private static final float LABEL_STEP = 30, LABEL_MAX_W = 130, LABEL_GAP = 6, LABEL_TOP = 64, MINOR_COST = 150;
 
-  static volatile String modulePath;
   private static Bitmap car;
   private static boolean carTried;
 
@@ -563,7 +600,10 @@ final class MapView extends View {
       InputStream in = zip.getInputStream(e);
       car = BitmapFactory.decodeStream(in);
       in.close();
-      if (car != null) outline = outlineOf(car);
+      if (car != null) {
+        outline = outlineOf(car);
+        silhouette = silhouetteOf(car);
+      }
     } catch (Throwable t) {
       Xlog.log("aaroad: map car icon not loaded: " + t);
     } finally {
@@ -587,6 +627,22 @@ final class MapView extends View {
           for (int dx = -1; dx <= 1 && !edge; dx++) edge = body(px, w, h, x + dx, y + dy) != in;
         }
         out[y * w + x] = edge ? OUTLINE_C : in ? OUTLINE_FILL : 0;
+      }
+    }
+    return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888);
+  }
+
+  // P4: the sprite's contour only: the body pixels (alpha over OUTLINE_ALPHA) with a non-body 4-neighbour, one pixel
+  // wide, UNDER_SIL_C. Made once, with the sprite.
+  static Bitmap silhouetteOf(Bitmap src) {
+    int w = src.getWidth(), h = src.getHeight();
+    int[] px = new int[w * h], out = new int[w * h];
+    src.getPixels(px, 0, w, 0, 0, w, h);
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        if (!body(px, w, h, x, y)) continue;
+        if (!body(px, w, h, x - 1, y) || !body(px, w, h, x + 1, y) || !body(px, w, h, x, y - 1)
+            || !body(px, w, h, x, y + 1)) out[y * w + x] = UNDER_SIL_C;
       }
     }
     return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888);
@@ -997,6 +1053,7 @@ final class MapView extends View {
       h = h * 31 + java.util.Arrays.hashCode(nav.lanes);  // the lane row, and whether it shows yet
       h = h * 31 + java.util.Arrays.hashCode(nav.take);
       h = h * 31 + hash(nav.toward);
+      if (nav.then != null) h = h * 31 + hash(nav.then.type) + 7 * hash(nav.then.modifier) + 13 * hash(nav.then.road);
       h = h * 31 + (Lanes.shown(nav.lanes, m) ? 1 : 2);
     } else {
       h = h * 31 + 2;
@@ -1057,7 +1114,9 @@ final class MapView extends View {
   // zoom: about 20 s of road ahead, 200 to 600 m; once the turn is in range it is held near the top, so the
   // view closes in on the turn as the car reaches it and pulls back out once the next maneuver is far
   private static double zoomTarget(Scene s, double spd, long now) {
-    double turn = Feed.turnMeters >= 0 ? Math.max(0, Feed.turnMeters - spd * (now - Feed.stateAt) / 1000.0) : -1;
+    // unknown (-1) once the comma's state is over NAV_STALE_MS old: after a drop-out the card is gone, and a distance run
+    // on from the last word would zoom into the close-up for a turn nobody is announcing
+    double turn = Feed.turnMeters >= 0 && now - Feed.stateAt <= NAV_STALE_MS ? Math.max(0, Feed.turnMeters - spd * (now - Feed.stateAt) / 1000.0) : -1;
     // with no route nothing lies far ahead to show, so the view stays close: about 12 s of road, 120 to 300 m
     double rng = s.route.length == 0 ? FreeView.range(spd) : Math.max(200, Math.min(600, spd * 20));
     if (turn >= 0 && turn + TURN_LEN < rng) rng = Math.max(turn + TURN_LEN, CLOSE);
@@ -1191,8 +1250,14 @@ final class MapView extends View {
       snap.choose(s, null, null, null, null, ce, cn, h, spd);
     }
     snap.step(now);
-    ce += snap.offE;
-    cn += snap.offN;
+    if (CAR_CENTERED) {
+      centre(s, now, ce, cn, h, spd, rng);
+      ce += latE;
+      cn += latN;
+    } else {
+      ce += snap.offE;
+      cn += snap.offN;
+    }
     f.ce = ce;
     f.cn = cn;
     f.h = h;
@@ -1206,6 +1271,58 @@ final class MapView extends View {
     if (!f.free) carpetStart(s, f);
     f.copyTo(latest);
     return f;
+  }
+
+  // The car centred on its road (Peter 2026-12-07). The cause of the car riding right of the road: with a route the car
+  // was drawn at the raw (GPS) pose against the route line from the tiles, and with no route Snap only clamps to the
+  // road's drawn edge (v2), so anything inside the road stayed where GPS put it. With CAR_CENTERED the car (and with it
+  // the camera, the carpet start, shadow, glows: all work from Frame.ce/cn, in GlRoads and GlClose too) is moved
+  // ACROSS the nearest matching segment of the route, else of the roads, onto its centreline; along-track is left
+  // alone, and no segment within CENTRE_MAX_M (a car park) leaves the raw pose. Near a turn the car takes the rightmost
+  // (right turn) or leftmost (left turn) lane position, TURN_SHIFT_M from the centre, eased in over the TURN_FAR_M..
+  // TURN_NEAR_M before the turn. The offset eases (LAT_TAU), so nothing jumps when the close-up begins or ends.
+  // false: the old Snap edge clamp, nothing else changed.
+  static final boolean CAR_CENTERED = !"0".equals(System.getProperty("aaroad.centre"));  // property: desktop harness only
+  static final double CENTRE_MAX_M = 12, CENTRE_MIN_COS = 0.5, TURN_SHIFT_M = 4, TURN_NEAR_M = 25, TURN_FAR_M = 80,
+      LAT_TAU = 0.2;
+  private static final long CENTRE_MS = 100;
+  private final float[] latOut = new float[5];
+  private float latE, latN, latWantE, latWantN;
+  private long latAt, latStepAt;
+  private Scene latScene;
+
+  private void centre(Scene s, long now, double ce, double cn, double h, double spd, double rng) {
+    if (s != latScene || now < latAt || now - latAt >= CENTRE_MS) {
+      latScene = s;
+      latAt = now;
+      float wantE = 0, wantN = 0;
+      boolean got = s.route.length > 0 && Lateral.offset(s.route, s.routeBox, null, null, ce, cn, h, CENTRE_MAX_M, CENTRE_MIN_COS, latOut);
+      if (!got) {
+        boolean noMinor = GPU && GlRoads.LOD_MINOR && 1 / k <= GlRoads.LOD_IK;
+        // a class the map does not draw is no road to be on (hw <= 0), as in Snap
+        got = Lateral.offset(s.roads, s.roadsBox, s.roadsOne, noMinor ? s.roadsHwNoMinor : s.roadsHw, ce, cn, h, CENTRE_MAX_M,
+            CENTRE_MIN_COS, latOut);
+      }
+      if (got) {
+        wantE = latOut[0];
+        wantN = latOut[1];
+        Feed.Nav nav = s.route.length > 0 ? turnNav(now) : null;
+        int side = nav == null ? 0 : Lateral.side(nav.modifier);
+        double m = nav == null ? -1 : turnLeft(nav, now);
+        if (side != 0 && m >= 0) {
+          double w = Lateral.ramp(m, TURN_NEAR_M, TURN_FAR_M) * side * TURN_SHIFT_M;
+          wantE += (float) (latOut[2] * w);
+          wantN += (float) (latOut[3] * w);
+        }
+      }
+      latWantE = wantE;
+      latWantN = wantN;
+    }
+    double dt = latStepAt == 0 ? 1e9 : Math.max(0, (now - latStepAt) / 1000.0);
+    latStepAt = now;
+    float a = (float) (1 - Math.exp(-dt / LAT_TAU));
+    latE += (latWantE - latE) * a;
+    latN += (latWantN - latN) * a;
   }
 
   // At 30 frames a second the 20 Hz fixes would show as small steps wherever the last fix carried forward disagrees
@@ -2156,6 +2273,8 @@ final class MapView extends View {
       for (Path p : carpetUnderPaths) p.rewind();
       for (Path p : stubPaths) p.rewind();
       for (Path p : stubWorld) p.rewind();
+      for (Path p : taperBody) p.rewind();
+      for (Path[] band : taperBand) for (Path p : band) p.rewind();
       for (Path p : trafficPaths) p.rewind();
       for (Path p : trafficWorld) p.rewind();
       gridPath.rewind();
@@ -2216,6 +2335,9 @@ final class MapView extends View {
         side.setColor(dim(ROADS[c]));
         strokeC(canvas, c + DIM_OFF, c, side, surfX, floor, ik);
       }
+      float flatA = s.close != null ? 1 - CloseUp.gate(f.k * R0, CloseUp.ROAD_SHOW, CloseUp.ROAD_HIDE) : 1;
+      // P3 (DECK_SHADOW): layer 1's soft shadow on the ground, before the carpet-under piece so it stays undarkened
+      if (DECK_SHADOW && !DECK_CONTINUOUS && flatA > 0) deckShadow(canvas, 1, flatA, floor, ik);
       // the carpet where the route passes under a higher deck (Scene.routeUnder, Peter 2026-11-08): drawn here,
       // before the bridges below, so their casing/kerb/surface paint over it and the line reads as diving under
       // the deck it doesn't use -- the rest of the carpet (carpetPaths) still draws last, on top, below.
@@ -2239,39 +2361,41 @@ final class MapView extends View {
       // joint, as Google draws it. Tried first: only merging touching pieces of the same class (same width), which
       // had no visible effect since the seam is between classes (motorway vs motorway_link), not within one; see
       // /tmp/hu/audit/merge-same-class.patch.
-      float flatA = s.close != null ? 1 - CloseUp.gate(f.k * R0, CloseUp.ROAD_SHOW, CloseUp.ROAD_HIDE) : 1;
       if (flatA > 0) {
         int alpha = Math.round(255 * flatA);
         for (int ly = 1; ly < CloseUp.LAYERS; ly++) {
+          if (DECK_SHADOW && !DECK_CONTINUOUS && ly > 1) deckShadow(canvas, ly, flatA, floor, ik);
           sideKerb.setColor(CASING_C);
           sideKerb.setAlpha(alpha);
-          for (int c : DRAW_ORDER) {
-            strokeC(canvas, c + BRIDGE * ly, c, sideKerb, dm(2 * KERB_PX + 2 * CASING_PX), floor, ik);
+          if (!DECK_CONTINUOUS) for (int c : DRAW_ORDER) {
+            strokeCT(canvas, c + BRIDGE * ly, c, sideKerb, dm(2 * KERB_PX + 2 * CASING_PX), floor, ik);
           }
           for (int c : DRAW_ORDER) {
-            sideKerb.setColor(KERBS[c]);
+            sideKerb.setColor(DECK_LIGHT && !DECK_CONTINUOUS ? CloseView.DECK_KERBS[c] : KERBS[c]);
             sideKerb.setAlpha(alpha);
-            strokeC(canvas, c + BRIDGE * ly, c, sideKerb, dm(2 * KERB_PX), floor, ik);
+            if (DECK_CONTINUOUS) strokeCT(canvas, c + BRIDGE * ly, c, sideKerb, dm(2 * KERB_PX), floor, ik);  // butt caps, tapered
+            else strokeC(canvas, c + BRIDGE * ly, c, sideKerb, dm(2 * KERB_PX), floor, ik);
           }
           for (int c : DRAW_ORDER) {
-            side.setColor(ROADS[c]);
+            side.setColor(DECK_LIGHT && !DECK_CONTINUOUS ? CloseView.DECK_ROADS[c] : ROADS[c]);
             side.setAlpha(alpha);
             strokeC(canvas, c + BRIDGE * ly, c, side, 0, floor, ik);
           }
           // Part B (Peter 2026-11-08): the untaken branch on this deck layer, same dim() treatment as the ground
           // pass above, same casing-then-kerb-then-surface order and the layer's own fade alpha.
-          for (int c : DRAW_ORDER) {
+          if (!DECK_CONTINUOUS) for (int c : DRAW_ORDER) {
             sideKerb.setColor(CASING_C);
             sideKerb.setAlpha(alpha);
-            strokeC(canvas, c + BRIDGE * ly + DIM_OFF, c, sideKerb, dm(2 * KERB_PX + 2 * CASING_PX), floor, ik);
+            strokeCT(canvas, c + BRIDGE * ly + DIM_OFF, c, sideKerb, dm(2 * KERB_PX + 2 * CASING_PX), floor, ik);
           }
           for (int c : DRAW_ORDER) {
-            sideKerb.setColor(dim(KERBS[c]));
+            sideKerb.setColor(dim(DECK_LIGHT && !DECK_CONTINUOUS ? CloseView.DECK_KERBS[c] : KERBS[c]));
             sideKerb.setAlpha(alpha);
-            strokeC(canvas, c + BRIDGE * ly + DIM_OFF, c, sideKerb, dm(2 * KERB_PX), floor, ik);
+            if (DECK_CONTINUOUS) strokeCT(canvas, c + BRIDGE * ly + DIM_OFF, c, sideKerb, dm(2 * KERB_PX), floor, ik);
+            else strokeC(canvas, c + BRIDGE * ly + DIM_OFF, c, sideKerb, dm(2 * KERB_PX), floor, ik);
           }
           for (int c : DRAW_ORDER) {
-            side.setColor(dim(ROADS[c]));
+            side.setColor(dim(DECK_LIGHT && !DECK_CONTINUOUS ? CloseView.DECK_ROADS[c] : ROADS[c]));
             side.setAlpha(alpha);
             strokeC(canvas, c + BRIDGE * ly + DIM_OFF, c, side, 0, floor, ik);
           }
@@ -2285,6 +2409,17 @@ final class MapView extends View {
         trafficPaint.setColor(TRAFFIC[g / TrafficLayer.CLASSES]);
         stroke(canvas, trafficWorld[g], trafficPaths[g], trafficPaint,
             TrafficLayer.WIDTH_K * Math.max(floor, ROAD_M[g % TrafficLayer.CLASSES] * ik));
+      }
+      // P6 (ROUTE_UNDER_GHOST): the under-deck carpet piece again over the decks, faint over the traffic colours too (GlRoads twin)
+      if (ROUTE_UNDER_GHOST && flatA > 0 && s.route.length > 0) {
+        carpet.setStrokeWidth(Math.max(dm(LINE_MIN_PX), Math.min(dm(LINE_MAX_PX), LINE_M * ik)));
+        for (int l = 0; l < carpetUnderPaths.length; l++) {
+          if (carpetUnderPaths[l].isEmpty()) continue;
+          carpet.setColor(l == 0 ? modeColor(Feed.mode) : TRAFFIC[l - 1]);
+          carpet.setAlpha(Math.round(242 * ROUTE_UNDER_GHOST_A * flatA));
+          canvas.drawPath(carpetUnderPaths[l], carpet);
+        }
+        carpet.setAlpha(255);
       }
       // zoomed in: the raised bridges, lane lines and sidewalks (CloseView), under the carpet
       closeView.draw(canvas, s.close, ce, cn, ch, sh, ik, CloseUp.gate(f.k * R0, CloseUp.ROAD_SHOW, CloseUp.ROAD_HIDE),
@@ -2403,9 +2538,16 @@ final class MapView extends View {
     canvas.restore();
     canvas.save();
     canvas.clipPath(deckClip);
-    int a = Math.round(255 * (1 - u));
+    boolean sil = UNDER_SILHOUETTE && silhouette != null && car != null;
+    int a = Math.round(255 * (sil ? 1 - u * (1 - UNDER_CAR_A) : 1 - u));
     if (a > 0) body(canvas, g * (1 - u), a, bl * (1 - u), br * (1 - u));
-    if (outline != null) {
+    if (sil) {
+      outlinePaint.setAlpha(Math.round(255 * u));
+      canvas.save();
+      canvas.scale(carScale, carScale, CAR_X, CAR_Y);
+      canvas.drawBitmap(silhouette, CAR_X - CAR_PX, CAR_Y - CAR_PX, outlinePaint);
+      canvas.restore();
+    } else if (outline != null) {
       outlinePaint.setAlpha(Math.round(255 * u));
       canvas.save();
       canvas.scale(carScale, carScale, CAR_X, CAR_Y);
@@ -2467,7 +2609,7 @@ final class MapView extends View {
     CloseUp.Detail d = f == null || f.s == null ? null : f.s.close;
     // the close-up gate, passed to Under.covering as hs: in the close-up the clip follows the lifted decks as drawn
     // there; at 0 (cruising) it follows the flat decks cruising draws instead (Under.covering handles hs 0).
-    float gr = f == null ? 0 : CloseUp.gate(f.k * R0, CloseUp.ROAD_SHOW, CloseUp.ROAD_HIDE);
+    float gr = f == null || CloseView.FLAT ? 0 : CloseUp.gate(f.k * R0, CloseUp.ROAD_SHOW, CloseUp.ROAD_HIDE);  // FLAT: the close-up draws decks flat too
     if (d != coverOf) {
       coverOf = d;
       coverN = 0;
@@ -2575,7 +2717,7 @@ final class MapView extends View {
   // is really the car's own bridge.
   private boolean underWanted(Frame f) {
     if (!UNDER_OUTLINE) return false;
-    float gr = CloseUp.gate(f.k * R0, CloseUp.ROAD_SHOW, CloseUp.ROAD_HIDE);
+    float gr = CloseView.FLAT ? 0 : CloseUp.gate(f.k * R0, CloseUp.ROAD_SHOW, CloseUp.ROAD_HIDE);
     int n = Under.covering(f.s.close, f.ce, f.cn, f.ch, f.sh, f.ik, gr, ROAD_M, dm(MIN_ROAD_PX),
                            dm(2 * KERB_PX + 2 * CASING_PX), dm(Under.CAR_PX), tickCover);
     return n > 0 && aboveCarLayer(f.s.close, f, tickCover, n) > 0;
@@ -2592,7 +2734,7 @@ final class MapView extends View {
   // The brake glow, 0 to 1: it notices Feed.brake changing and moves from where it was toward the new end at 1/GLOW_MS
   // a millisecond, so a tap shorter than the fade turns back from part way. Off while the pose is stale.
   private float glow(long now) {
-    boolean on = Feed.brake && now - Feed.poseAt < STALE_MS;
+    boolean on = Feed.brake && now - Feed.flagsAt < STALE_MS;
     if (on != glowOn) {
       glowFrom = glowLevel(now);
       glowOn = on;
@@ -2615,7 +2757,7 @@ final class MapView extends View {
   // counted from when the flag came on; with both sides on (hazards) both count from the earlier, so they flash in phase.
   private boolean turn(int side, long now) {
     for (int i = 0; i < 2; i++) {
-      boolean on = (i == 0 ? Feed.turnLeft : Feed.turnRight) && now - Feed.poseAt < STALE_MS;
+      boolean on = (i == 0 ? Feed.turnLeft : Feed.turnRight) && now - Feed.flagsAt < STALE_MS;
       if (on != turnOn[i]) {
         turnOn[i] = on;
         if (on) turnSince[i] = now;
@@ -2639,7 +2781,7 @@ final class MapView extends View {
 
   // The blind-spot glow of one side (0 left, 1 right), 0 to 1: the same fade and stale rule as the brake glow.
   private float blind(int side, long now) {
-    boolean on = (side == 0 ? Feed.blindLeft : Feed.blindRight) && now - Feed.poseAt < STALE_MS;
+    boolean on = (side == 0 ? Feed.blindLeft : Feed.blindRight) && now - Feed.flagsAt < STALE_MS;
     if (on != blindOn[side]) {
       blindFrom[side] = blindLevel(side, now);
       blindOn[side] = on;
@@ -2765,6 +2907,39 @@ final class MapView extends View {
 
   // Class c's two-way pieces at ROAD_M and its one-way pieces (group + OW_OFF) at ONEWAY_K of it, both plus extra,
   // the kerb and casing allowance, which does not scale; the floor is the same for both.
+  // P3: layer ly's deck shadow, black at DECK_SHADOW_A * fade, a stroke wider than the casing by DECK_SHADOW_PX (+ the layer's
+  // extra) each side; a path stroked once is one even coat. Empty groups draw nothing. Not allocating (sideKerb is reused).
+  private void deckShadow(Canvas canvas, int ly, float flatA, float floor, float ik) {
+    sideKerb.setColor(0xff000000);
+    sideKerb.setAlpha(Math.round(255 * DECK_SHADOW_A * flatA));
+    float extra = dm(2 * KERB_PX + 2 * CASING_PX + 2 * (DECK_SHADOW_PX + (ly - 1) * DECK_SHADOW_LAYER_PX));
+    for (int c : DRAW_ORDER) strokeCT(canvas, c + BRIDGE * ly, c, sideKerb, extra, floor, ik);
+    sideKerb.setAlpha(255);
+  }
+
+  // strokeC for a bridge group's casing or shadow with P2's end taper: the body with butt caps at the paint's alpha, then the
+  // bands at their fraction of it; the near (camera-frame) pieces stay plain. DECK_END_TAPER off: strokeC.
+  private void strokeCT(Canvas canvas, int g, int c, Paint p, float extra, float floor, float ik) {
+    if (!DECK_END_TAPER) {
+      strokeC(canvas, g, c, p, extra, floor, ik);
+      return;
+    }
+    int a = p.getAlpha();
+    p.setStrokeCap(Paint.Cap.BUTT);
+    for (int o = 0; o <= OW_OFF; o += OW_OFF) {
+      float w = Math.max(floor, ROAD_M[c] * (o == 0 ? 1 : ONEWAY_K) * ik) + extra;
+      p.setAlpha(a);
+      stroke(canvas, taperBody[g + o], stubPaths[g + o], p, w);
+      for (int k = 0; k < DECK_END_TAPER_STEPS; k++) {
+        if (taperBand[k][g + o].isEmpty()) continue;
+        p.setAlpha(Math.round(a * (k + 0.5f) / DECK_END_TAPER_STEPS));
+        stroke(canvas, taperBand[k][g + o], noPath, p, w);
+      }
+    }
+    p.setAlpha(a);
+    p.setStrokeCap(Paint.Cap.ROUND);  // every stroke() paint is round-capped
+  }
+
   private void strokeC(Canvas canvas, int g, int c, Paint p, float extra, float floor, float ik) {
     stroke(canvas, stubWorld[g], stubPaths[g], p, Math.max(floor, ROAD_M[c] * ik) + extra);
     stroke(canvas, stubWorld[g + OW_OFF], stubPaths[g + OW_OFF], p, Math.max(floor, ROAD_M[c] * ONEWAY_K * ik) + extra);
@@ -2790,8 +2965,46 @@ final class MapView extends View {
       // groups use for the under-a-deck half (DIM_OFF mirrors that doubling, just on the stub/road class space)
       int c = kept.length == 1 ? 0 : pc.cls[i] + (i < pc.dim.length && pc.dim[i] != 0 ? DIM_OFF : 0)
           + (i < pc.one.length && pc.one[i] != 0 ? OW_OFF : 0);
-      if (z0 >= NEAR_Z) kept[c].addPath(pc.path[i]);
+      if (z0 >= NEAR_Z) {
+        kept[c].addPath(pc.path[i]);
+        if (DECK_END_TAPER && kept == stubWorld && c % DIM_OFF >= BRIDGE) taperPiece(c, pc.pts[i]);
+      }
       else line(pc.pts[i], 0, near[c], ce, cn, ch, sh, ik, Float.NaN, 0);
+    }
+  }
+
+  // P2: bridge piece pts (world e,n pairs) of group g split into a body (all but DECK_END_TAPER_M at each end, one subpath per
+  // piece) and DECK_END_TAPER_STEPS bands at each end, band k (0 = outermost) drawn at alpha (k + 0.5) / STEPS. Not allocating.
+  private void taperPiece(int g, float[] pts) {
+    float total = 0;
+    for (int j = 0; j + 3 < pts.length; j += 2) {
+      float de = pts[j + 2] - pts[j], dn = pts[j + 3] - pts[j + 1];
+      total += (float) Math.sqrt(de * de + dn * dn);
+    }
+    float t = Math.min(DECK_END_TAPER_M, total / 2), step = t / DECK_END_TAPER_STEPS;
+    if (total - 2 * t > 0.01f) addRange(taperBody[g], pts, t, total - t);
+    for (int k = 0; k < DECK_END_TAPER_STEPS; k++) {
+      addRange(taperBand[k][g], pts, k * step, (k + 1) * step);
+      addRange(taperBand[k][g], pts, total - (k + 1) * step, total - k * step);
+    }
+  }
+
+  // The part of polyline pts between distances from and to along it, appended to dst as one subpath.
+  private static void addRange(Path dst, float[] pts, float from, float to) {
+    float d = 0;
+    boolean open = false;
+    for (int j = 0; j + 3 < pts.length && d < to; j += 2) {
+      float x0 = pts[j], y0 = pts[j + 1], dx = pts[j + 2] - x0, dy = pts[j + 3] - y0;
+      float l = (float) Math.sqrt(dx * dx + dy * dy), e = d + l;
+      if (l > 0 && e > from) {
+        float t0 = Math.max(from - d, 0) / l, t1 = Math.min(to - d, l) / l;
+        if (!open) {
+          dst.moveTo(x0 + dx * t0, y0 + dy * t0);
+          open = true;
+        }
+        dst.lineTo(x0 + dx * t1, y0 + dy * t1);
+      }
+      d = e;
     }
   }
 
@@ -3115,6 +3328,7 @@ final class MapView extends View {
       k.append('|').append(nav.type).append('|').append(nav.modifier).append('|').append(Turn.text(nav.text));
       k.append('|').append(nav.exit).append('|').append(nav.degrees).append('|').append(nav.left).append('|').append(nav.road);
       k.append('|').append(m >= 0 ? Turn.distance(m, Feed.metric) : null).append('|').append(nav.toward);
+      if (nav.then != null) k.append('|').append(nav.then.type).append('|').append(nav.then.modifier).append('|').append(nav.then.road).append('|').append(Turn.text(nav.then.text));
       if (Lanes.shown(nav.lanes, m)) {
         k.append('|').append(Lanes.at).append(java.util.Arrays.toString(nav.lanes)).append(java.util.Arrays.toString(nav.take));
       }
@@ -3149,16 +3363,21 @@ final class MapView extends View {
     String d = meters >= 0 ? Turn.distance(meters, Feed.metric) : null;
     // a roundabout gets its own picture, with the exit's number and angle (RoundaboutIcon), not the stock PNG
     boolean ringIcon = nav != null && Turn.isRoundabout(nav.type);
-    Bitmap arrow = nav != null && !ringIcon ? NavArrow.get(nav.type, nav.modifier) : null;
+    Bitmap arrow = nav != null && !ringIcon ? NavArrow.get(nav.type, nav.modifier, ICON) : null;
+    // the maneuver after this one, small under the card's text: "then <arrow> <street>" (when the comma sends one)
+    Feed.Nav then = nav != null ? nav.then : null;
+    String thenName = then == null ? "" : !TextUtils.isEmpty(then.road) ? then.road : Turn.text(then.text);
+    Bitmap thenArrow = then != null && !thenName.isEmpty() ? NavArrow.get(then.type, then.modifier, (int) THEN_ICON) : null;
     boolean pic = arrow != null || ringIcon;
     List<List<Shield.Piece>> lines = nav != null ? cardLines(nav) : NO_LINES;
     boolean top = nav != null && (d != null || pic), road = !lines.isEmpty();
+    boolean thenRow = then != null && !thenName.isEmpty() && !lines.isEmpty();
     boolean trip = !free && Feed.remainingSec >= 0;  // a card for the trip alone when there is no turn
     // where the maneuver leads, under its text as Google Maps writes it: "toward Garland"
     String toward = nav != null && road && !TextUtils.isEmpty(nav.toward) ? "toward " + nav.toward : null;
     float b = -1;
     if (top || road || trip) {
-      b = TURN_T + (top ? 0 : PAD) + (top ? TOP_H : 0) + lines.size() * ROAD_H + (toward != null ? TOWARD_H : 0)
+      b = TURN_T + (top ? 0 : PAD) + (top ? TOP_H : 0) + lines.size() * ROAD_H + (toward != null ? TOWARD_H : 0) + (thenRow ? THEN_H : 0)
           + (trip ? ETA_H : 0) + PAD;
       Path turnCard = card(CARD_L, TURN_T, CARD_R, b);
       canvas.drawPath(turnCard, panel);
@@ -3213,6 +3432,17 @@ final class MapView extends View {
                         ROW_X, y + 14, cardDim);
         y += TOWARD_H;
       }
+      if (thenRow) {
+        float tx = ROW_X, ty = y + 13, tend = right(ty, b);
+        canvas.drawText("then", tx, ty, cardDim);
+        tx += cardDim.measureText("then") + 5;
+        if (thenArrow != null) {
+          canvas.drawBitmap(thenArrow, tx, ty - 12, smooth);
+          tx += THEN_ICON + 5;
+        }
+        canvas.drawText(TextUtils.ellipsize(thenName, cardDim, tend - tx, TextUtils.TruncateAt.END).toString(), tx, ty, cardDim);
+        y += THEN_H;
+      }
       if (trip) canvas.drawText(eta(now, right(y + 14, b) - ROW_X), ROW_X, y + 14, cardDim);
     }
     // the lane row under the turn card (Lanes.AT_CARD), a card of its own; the song goes under it, or waits for
@@ -3236,7 +3466,7 @@ final class MapView extends View {
   // The lane row (Lanes, Peter 2026-11-01, after Google Maps): each lane's arrows in a cell of its own, left to right,
   // the one to take in white over the rest in grey, thin lines between the lanes. Under the turn card or under the
   // car (Lanes.at).
-  static final float LANE_H = 34, LANE_GAP = 4, LANE_CELL = 34, LANE_PX = 26, TOWARD_H = 20, SONG_LAST = 213;
+  static final float LANE_H = 34, LANE_GAP = 4, LANE_CELL = 34, LANE_PX = 26, TOWARD_H = 20, THEN_H = 18, THEN_ICON = 16, SONG_LAST = 213;
   // under the car: centred on it, its half width at most clear of the cards, LANE_CAR_T down to 211
   static final float LANE_CAR_T = 179, LANE_HALF = CAR_X - CARD_R - 12;
   private static final int LANE_ON = 0xffffffff, LANE_OFF = 0xff5a5a5a, LANE_SEP = 0x30ffffff;
@@ -3379,23 +3609,33 @@ final class MapView extends View {
   }
 
   // Draws pieces from x on the baseline base, the text in p (left aligned: it is size px), the badges centred on the
-  // text's caps. Text that runs past end ends in an ellipsis; a badge that does not fit is left off, with what
-  // follows it.
+  // text's caps. Text that runs past end ends in an ellipsis; a badge that does not fit shrinks, and if it still
+  // does not, an ellipsis stands for it and what follows.
   private void drawPieces(Canvas c, List<Shield.Piece> pieces, float x, float end, float base, TextPaint p, float size,
                           float scale) {
     float gap = p.measureText(" "), mid = base - 0.3635f * size;
     for (int i = 0; i < pieces.size() && x < end; i++) {
       Shield.Piece q = pieces.get(i);
       if (q.kind == Shield.TEXT) {
-        String t = fit(q.text, p, end - x);
+        // a badge after this text keeps its room (at its smallest): the text gives way with an ellipsis, not the route number
+        float keep = i + 1 < pieces.size() && pieces.get(i + 1).kind != Shield.TEXT
+            ? gap + badgeW(badgeText(pieces.get(i + 1)), 0.7f * scale * size, badgeInk) : 0;
+        String t = p.measureText(q.text) <= end - x - keep ? q.text : fit(q.text, p, Math.max(0, end - x - keep));
         c.drawText(t, x, base, p);
         x += p.measureText(t) + gap;
-        if (!t.equals(q.text)) break;
+        if (!t.equals(q.text) && keep == 0) break;
         continue;
       }
       String t = badgeText(q);
-      if (x + badgeW(t, scale * size, badgeInk) > end + 0.5f) break;
-      x += badge(c, q.kind, t, x, mid, scale * size, badgeInk, badgeBox, null) + gap;
+      // a badge that does not fit shrinks (to 70%) before it is given up, so the route number stays; if it still does not fit
+      // an ellipsis marks the cut, as the text's own does
+      float bs = scale * size;
+      while (x + badgeW(t, bs, badgeInk) > end + 0.5f && bs > scale * size * 0.7f) bs -= 0.5f;
+      if (x + badgeW(t, bs, badgeInk) > end + 0.5f) {
+        if (x + p.measureText("\u2026") <= end + 0.5f) c.drawText("\u2026", x, base, p);
+        break;
+      }
+      x += badge(c, q.kind, t, x, mid, bs, badgeInk, badgeBox, null) + gap;
     }
   }
 
@@ -3623,6 +3863,11 @@ final class MapView extends View {
     fill.setStyle(Paint.Style.FILL);
     canvas.drawText("SPEED", x + w / 2, y + 14, sign);
     canvas.drawText("LIMIT", x + w / 2, y + 23, sign);
+    // sized by its width: a 3 digit value (km/h, 100 and over) at the 2 digit size touched the border
+    float sz = 23;
+    signBig.setTextSize(sz);
+    while (sz > 12 && signBig.measureText(n) > w - 12) signBig.setTextSize(--sz);
     canvas.drawText(n, x + w / 2, y + 46, signBig);
+    signBig.setTextSize(23);
   }
 }

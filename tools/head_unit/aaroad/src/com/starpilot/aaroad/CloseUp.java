@@ -54,8 +54,30 @@ final class CloseUp {
   static final float ROAD_SHOW = 220, ROAD_HIDE = 260, WALK_SHOW = 130, WALK_HIDE = 160;
 
   // per segment: a.e, a.n, b.e, b.n, height at a, at b (world m, before the gate), metres along its line at a
-  static final int SEG = 7;
-  static final int CORNER = 9;  // floats per corner of a segment's quad on the GPU (corners)
+  // 2026-12-07 (DECK_CONTINUOUS): + shape codes at a and at b (7, 8), see code(): the half-width scale and kerb alpha there
+  static final int SEG = 9;
+  static final int CORNER = 11;  // floats per corner of a segment's quad on the GPU (corners)
+
+  // 2026-12-07 (Peter: a bridge is one continuous ribbon). True: a flat deck's run ends are shaped for CloseView.FLAT / GlClose:
+  // end flags only where the run reaches the ground (an end meeting another deck is joined round), and a run end meeting a
+  // narrower road tapers its width to that road's over TAPER_M, an end with no road to meet fades its kerb out over TAPER_M.
+  // MapView sets it from DECK_CONTINUOUS (false: the old flags, no codes, no extra points). Not final so this file stands alone.
+  static boolean flat = true;
+  static final float TAPER_M = 15;
+  static final int CODE_ONE = 32 * 16 + 15;  // width scale 1, kerb alpha 1
+
+  // A vertex's shape code: width scale w (0.1 to 5, 1/32 steps) times 16 plus kerb alpha k (0 to 1, 1/15 steps). One float.
+  static float code(float w, float k) {
+    return Math.round(Math.max(0.1f, Math.min(5f, w)) * 32) * 16 + Math.round(Math.max(0f, Math.min(1f, k)) * 15);
+  }
+
+  static float codeW(float c) {
+    return (float) Math.floor(c / 16 + 0.001f) / 32;
+  }
+
+  static float codeK(float c) {
+    return (c - (float) Math.floor(c / 16 + 0.001f) * 16) / 15;
+  }
   // draw ranges: the walks, the crossings, then per layer group 0 (ground) to 3, the decks of each road class, and the
   // lane lines: dashed, solid white, solid yellow (a two-way road's centre, a one-way's left edge); last the rail
   // lines and their ties (after the rest so the ranges before them keep their numbers)
@@ -99,6 +121,7 @@ final class CloseUp {
     float[] seg = new float[0];
     final int[] from = new int[RANGES + 1];  // range r is segments from[r] to from[r + 1]
     int roadSegs, walkSegs, railSegs, roadDropped, walkDropped, railDropped, bridges, ramps;
+    int tapered;  // flat runs given a taper or kerb fade at an end (`flat`), for the harness and the log
     float maxH;  // the highest point, world metres
     // Under.carHeight's ground candidates only (2026-11-07): every non-raised stretch of a non-bridge road,
     // any class, centreline a.e, a.n, b.e, b.n, its class (GROUND_SEG floats each; count groundSegs). Never
@@ -210,6 +233,7 @@ final class CloseUp {
       v[4] = ha;
       v[5] = hb;
       v[6] = at;
+      v[7] = v[8] = CODE_ONE;
       this.range = range;
       d = (float) Math.min(Math.hypot(ae, an), Math.hypot(be, bn));
     }
@@ -639,13 +663,53 @@ final class CloseUp {
         for (float v : rh) out.maxH = Math.max(out.maxH, v);
         // a ramp's own ground tail (not bridge, not up): also a ground candidate for Under.carHeight
         if (!bridge && !up) addGround(rp, a[0], ground);
-        // an overpass's full-height stretch is its deck (drawn open under it), the ramped rest a fill to the ground
+        // an overpass's full-height stretch is its deck, the ramped rest a fill to the ground
         float full = Math.max(1, a[2]) * LAYER_M - 1e-3f;
-        if (up) for (int j = 0; j + 1 < rh.length; j++) {
+        // the flat look's ends (see `flat`): per end the width scale it tapers to and the kerb alpha it fades to, and whether the
+        // end is a true one (the run reaches the ground there: where the approach road carries on, drawn by the ground pass)
+        float[] dp = rp, dh = rh, dw = null, dk = null;
+        boolean first = true, last = true;
+        if (up && flat) {
+          first = rh[0] <= 1e-3f;
+          last = rh[rh.length - 1] <= 1e-3f;
+          float w0 = 1, w1 = 1, k0 = 1, k1 = 1;
+          int m = rp.length;
+          // a raised end at a line's own end with nothing meeting it is a dead end: square like a true end, not a round joint
+          if (run[0] == 0 && m >= 4 && meeting(ends, rp[0], rp[1], pts, i).isEmpty()) first = true;
+          if (run[1] == h.length - 1 && m >= 4 && meeting(ends, rp[m - 2], rp[m - 1], pts, i).isEmpty()) last = true;
+          if (run[0] == 0 && m >= 4) {
+            float r = approach(ends, pts, attr, i, rp[0], rp[1], rp[0] - rp[2], rp[1] - rp[3], a[0]);
+            if (r < 0) k0 = rh[0] <= 1e-3f ? 0 : 1;
+            else if (r < 0.97f) w0 = r;
+          }
+          if (run[1] == h.length - 1 && m >= 4) {
+            float r = approach(ends, pts, attr, i, rp[m - 2], rp[m - 1], rp[m - 2] - rp[m - 4], rp[m - 1] - rp[m - 3], a[0]);
+            if (r < 0) k1 = rh[rh.length - 1] <= 1e-3f ? 0 : 1;
+            else if (r < 0.97f) w1 = r;
+          }
+          if (w0 < 1 || w1 < 1 || k0 < 1 || k1 < 1) {
+            float[][] sh = shape(rp, rh, w0, k0, w1, k1);
+            dp = sh[0];
+            dh = sh[1];
+            dw = sh[2];
+            dk = sh[3];
+            out.tapered++;
+          }
+        }
+        if (up) for (int j = 0; j + 1 < dh.length; j++) {
           // its rise to a higher deck draws in that deck's group, so the joint is cased and surfaced as one road
-          int gj = bridge && upG[i] > g && Math.max(rh[j], rh[j + 1]) > full + 1e-2f ? upG[i] : g;
-          int r = bridge && rh[j] >= full && rh[j + 1] >= full ? deck(gj, a[0]) : range(gj, a[0]);
-          roads.add(new Seg(rp[2 * j], rp[2 * j + 1], rp[2 * j + 2], rp[2 * j + 3], rh[j], rh[j + 1], 0, r));
+          int gj = bridge && upG[i] > g && Math.max(dh[j], dh[j + 1]) > full + 1e-2f ? upG[i] : g;
+          int r = bridge && dh[j] >= full && dh[j + 1] >= full ? deck(gj, a[0]) : range(gj, a[0]);
+          // at: 1 on a run's first segment, 2 on its last (3 both), else 0: a road range's `at` is otherwise unused (only dashed
+          // lane ranges read it); GlClose's butt pass (CloseView.FLAT kerb) cuts the kerb square there, not rounded. With `flat`
+          // only where the run reaches the ground: an end that meets another deck is not an end (round, so no stub shows there)
+          int endFlag = (j == 0 && first ? 1 : 0) + (j == dh.length - 2 && last ? 2 : 0);
+          Seg sg = new Seg(dp[2 * j], dp[2 * j + 1], dp[2 * j + 2], dp[2 * j + 3], dh[j], dh[j + 1], endFlag, r);
+          if (dw != null) {
+            sg.v[7] = code(dw[j], dk[j]);
+            sg.v[8] = code(dw[j + 1], dk[j + 1]);
+          }
+          roads.add(sg);
         }
         if (up && bridge) piers(rp, rh, full, a[0], g, unders.get(i), roads);
         if (a[0] == 0) lanes(rp, rh, a[3], a[4] != 0, g, roads);
@@ -715,6 +779,70 @@ final class CloseUp {
     out.seg = new float[out.count() * SEG];
     for (List<Seg> l : Arrays.asList(roads, walks, rails)) {
       for (Seg s : l) System.arraycopy(s.v, 0, out.seg, SEG * at[s.range]++, SEG);
+    }
+    return out;
+  }
+
+  // The width scale a flat run's end (at (x, y), the line's own end `i`, pointing out along (ox, oy), class cls) should reach
+  // where it meets another line: that road's drawn width over this one's. -1 if no line carries on from here (a continuing
+  // line is one leaving within 60 degrees of straight on). Never above 1: only the wider side tapers, so the two meet.
+  private static float approach(HashMap<Long, List<int[]>> ends, List<float[]> pts, List<int[]> attr, int i, float x, float y,
+                                float ox, float oy, int cls) {
+    float ol = (float) Math.hypot(ox, oy);
+    if (ol <= 1e-4f) return -1;
+    float best = 0.5f, scale = -1;
+    for (int[] o : meeting(ends, x, y, pts, i)) {
+      float[] q = pts.get(o[0]);
+      if (q.length < 4) continue;
+      int k = o[1] == 0 ? 0 : q.length - 2, nk = o[1] == 0 ? 2 : q.length - 4;
+      float vx = q[nk] - q[k], vy = q[nk + 1] - q[k + 1], vl = (float) Math.hypot(vx, vy);
+      if (vl <= 1e-4f) continue;
+      float dot = (vx * ox + vy * oy) / (vl * ol);
+      if (dot <= best) continue;
+      best = dot;
+      scale = Math.min(1, ROAD_W[Math.max(0, Math.min(ROAD_W.length - 1, attr.get(o[0])[0]))] / ROAD_W[Math.max(0, Math.min(ROAD_W.length - 1, cls))]);
+    }
+    return scale;
+  }
+
+  // A flat run (points rp, heights rh) with its ends shaped: split where TAPER_M from each end falls, and per point the
+  // width scale (towards w0 at the first end, w1 at the last, 1 beyond TAPER_M) and kerb alpha (k0, k1 likewise).
+  // Returns {points, heights, scales, kerb alphas}.
+  private static float[][] shape(float[] rp, float[] rh, float w0, float k0, float w1, float k1) {
+    float len = length(rp), tp = Math.min(TAPER_M, len / 2);
+    List<Float> pe = new ArrayList<Float>(), pn = new ArrayList<Float>(), ph = new ArrayList<Float>(), ps = new ArrayList<Float>();
+    pe.add(rp[0]);
+    pn.add(rp[1]);
+    ph.add(rh[0]);
+    ps.add(0f);
+    float s = 0;
+    for (int j = 0; j + 1 < rh.length; j++) {
+      float dx = rp[2 * j + 2] - rp[2 * j], dy = rp[2 * j + 3] - rp[2 * j + 1], d = (float) Math.hypot(dx, dy);
+      for (int b = 0; b < 2 && d > 0; b++) {
+        float c = b == 0 ? tp : len - tp;
+        if (tp > 0.05f && (b == 0 || len - tp > tp + 0.05f) && c > s + 0.05f && c < s + d - 0.05f) {
+          float t = (c - s) / d;
+          pe.add(rp[2 * j] + dx * t);
+          pn.add(rp[2 * j + 1] + dy * t);
+          ph.add(rh[j] + (rh[j + 1] - rh[j]) * t);
+          ps.add(c);
+        }
+      }
+      pe.add(rp[2 * j + 2]);
+      pn.add(rp[2 * j + 3]);
+      ph.add(rh[j + 1]);
+      ps.add(s + d);
+      s += d;
+    }
+    int m = pe.size();
+    float[][] out = {new float[2 * m], new float[m], new float[m], new float[m]};
+    for (int j = 0; j < m; j++) {
+      out[0][2 * j] = pe.get(j);
+      out[0][2 * j + 1] = pn.get(j);
+      out[1][j] = ph.get(j);
+      float u = ps.get(j), t0 = tp > 0 ? Math.min(1, u / tp) : 1, t1 = tp > 0 ? Math.min(1, (len - u) / tp) : 1;
+      out[2][j] = ((1 - t0) * w0 + t0) * ((1 - t1) * w1 + t1);
+      out[3][j] = Math.min((1 - t0) * k0 + t0, (1 - t1) * k1 + t1);
     }
     return out;
   }
@@ -950,7 +1078,7 @@ final class CloseUp {
   }
 
   // For GlClose: segments from..from+n of d as quads of 4 corners into out, CORNER floats each: a.e, a.n, b.e, b.n,
-  // across (-1, 1), end (0, 1), metres along at a, the heights at a and b. Along is kept mod a multiple of both dash
+  // across (-1, 1), end (0, 1), metres along at a, the heights at a and b, the shape codes at a and b. Along is kept mod a multiple of both dash
   // periods so a float holds it to a millimetre however far the line runs.
   static void corners(Detail d, int from, int n, float[] out) {
     float[] v = d.seg;
@@ -969,6 +1097,8 @@ final class CloseUp {
         out[o + 6] = at;
         out[o + 7] = v[s + 4];
         out[o + 8] = v[s + 5];
+        out[o + 9] = v[s + 7];
+        out[o + 10] = v[s + 8];
         o += CORNER;
       }
     }

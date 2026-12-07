@@ -35,7 +35,7 @@ public final class Render {
     boolean music = a[1].equals("1"), nav = a[2].equals("1");
     File out = new File(a[3]);
     double ahead = a.length > 6 ? Double.parseDouble(a[6]) : 200;
-    MapView.modulePath = a[5];
+    ModPath.modulePath = a[5];
     MapView.GPU = false;  // no GL here: the view draws the roads itself, as it does when the GPU layer fails
 
     JSONObject scene = new JSONObject(new String(Files.readAllBytes(new File(a[4]).toPath()), "UTF-8"));

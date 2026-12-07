@@ -359,7 +359,7 @@ public class CloseUpTest {
       }
     }
     check(same, "GPU corners carry the ends, heights, corner and along (mod both dash periods)");
-    check(CloseUp.CORNER * 4 == 36, "36 bytes a corner");
+    check(CloseUp.CORNER * 4 == 44, "44 bytes a corner");
 
     // link roads (class 3): the ramp gold only for a highway ramp (CloseUp.ramps, Peter 2026-11-05 Angel Pkwy)
     List<float[]> lk = new ArrayList<float[]>(), hw = new ArrayList<float[]>();
@@ -396,6 +396,38 @@ public class CloseUpTest {
     boolean alt = true;
     for (int i = 0; i < rp.length; i++) alt &= rp[i] == (i % 2 == 0);
     check(alt, "link: busy area judged right, in " + (t1 - t0) / 1000000 + " ms here");
+    // the flat look's deck ends (CloseUp.flat): a class 0 deck meeting class 2 streets narrows to their width over TAPER_M,
+    // its end is a joint (no end flag: round), and with the look off nothing changes (flags 3, no shape codes)
+    for (int flat = 1; flat >= 0; flat--) {
+      CloseUp.flat = flat == 1;
+      CloseUp.Lines fl = new CloseUp.Lines();
+      fl.road(line(-300, 0, -100, 0, 0, 0), 2, false, 0, 0, false);
+      fl.road(line(0, 0, 100, 0, 200, 0), 0, true, 1, 0, false);
+      fl.road(line(200, 0, 500, 0), 2, false, 0, 0, false);
+      fl.road(line(130, -200, 130, 200), 2, false, 0, 0, false);
+      CloseUp.Detail fd = CloseUp.build(fl);
+      int narrow = 0, flagged = 0, bad2 = 0;
+      for (int r : new int[] {CloseUp.range(1, 0), CloseUp.deck(1, 0)}) {
+        for (int i = fd.from[r]; i < fd.from[r + 1]; i++) {
+          float[] v = fd.seg;
+          int o = i * CloseUp.SEG;
+          if (v[o + 4] < L - 1e-3f || v[o + 5] < L - 1e-3f) continue;  // the deck's own, full-height pieces
+          if (v[o + 7] != CloseUp.CODE_ONE || v[o + 8] != CloseUp.CODE_ONE) narrow++;
+          if (v[o + 6] > 0.5f) flagged++;
+          if (CloseUp.codeW(v[o + 7]) > 1.001f || CloseUp.codeK(v[o + 8]) > 1.001f) bad2++;
+        }
+      }
+      if (flat == 1) {
+        check(fd.tapered >= 1 && narrow >= 2, "flat deck ends narrow towards the street (" + fd.tapered + " runs, " + narrow + " pieces)");
+        check(flagged == 0 && bad2 == 0, "a joint to a street is not a square end: no end flags on the deck (" + flagged + ")");
+        check(near(CloseUp.codeW(CloseUp.code(0.43f, 1)), 0.4375f, 1e-6) && near(CloseUp.codeK(CloseUp.code(1, 0.5f)), 0.5333f, 1e-3)
+              && CloseUp.code(1, 1) == CloseUp.CODE_ONE, "shape codes round-trip");
+      } else {
+        check(fd.tapered == 0 && narrow == 0, "flat off: no shaping");
+      }
+    }
+    CloseUp.flat = true;
+
     System.out.println(bad == 0 ? "all ok" : bad + " failed");
     System.exit(bad == 0 ? 0 : 1);
   }

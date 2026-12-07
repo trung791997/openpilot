@@ -28,6 +28,37 @@ final class Turn {
     return have.contains(candidate) ? candidate : FALLBACK;
   }
 
+  // The arrow the dash draws: icon() where the car screen has a file for the maneuver, else the closest file there is
+  // instead of the plain straight arrow. The car screen draws the straight arrow for these (a merge or off ramp with no
+  // such modifier, a sharp or slight depart, a sharp merge...), so this differs from icon_name only there, and only
+  // where icon() gave the fallback; icon() itself stays equal to the Python (test_dash_turn_card.py).
+  // Order: the same type with the plain side (slight/sharp left -> left), then the turn arrow for the modifier as
+  // given (turn_sharp_left), then the turn arrow for the plain side, then the type alone, then straight.
+  static String nearest(String type, String modifier, Set<String> have) {
+    String first = icon(type, modifier, have);
+    if (!first.equals(FALLBACK)) return first;
+    if (type == null) type = "";
+    if (modifier == null) modifier = "";
+    String kind = type.equals("rotary") || type.equals("exit roundabout") || type.equals("exit rotary") ? "roundabout"
+        : type.equals("new name") || type.equals("continue") || type.equals("roundabout turn") ? "turn" : type;
+    kind = kind.replace(' ', '_');
+    String suffix = modifier.equals("slightLeft") ? "slight_left" : modifier.equals("slightRight") ? "slight_right"
+        : modifier.equals("sharpLeft") ? "sharp_left" : modifier.equals("sharpRight") ? "sharp_right" : modifier;
+    suffix = suffix.replace(' ', '_');
+    if (suffix.equals("uturn") || suffix.equals("u-turn") || suffix.equals("u_turn")) return first;
+    String side = suffix.endsWith("left") ? "left" : suffix.endsWith("right") ? "right" : suffix;
+    String[] tries = {
+        "direction_" + kind + "_" + side + ".png",
+        "direction_turn_" + suffix + ".png",
+        "direction_turn_" + side + ".png",
+        "direction_" + kind + ".png"};
+    for (String t : tries) {
+      if (side.isEmpty() && t.equals(tries[0])) continue;
+      if (have.contains(t)) return t;
+    }
+    return first;
+  }
+
   // distance_text: 10 ft steps to 100 ft, 50 ft steps to 1000 ft, then tenths of a mile under 10 mi; 25 m steps to
   // 500 m, 50 m steps to 1 km, then tenths of a km under 10 km. Python's round() and format() round half to even on
   // the double's exact value, so these do too (Math.round and String.format would round 2.5 steps and x.x5 up).

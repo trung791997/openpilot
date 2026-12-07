@@ -77,6 +77,7 @@ TILE_CHUNK = 1000          # tile bytes per datagram, about 1.4 kB once base64'd
 TILE_CHUNKS_PER_TICK = 20  # 400 datagrams a second at most
 TILE_SCAN_EVERY = 1.       # s between looks for a tile the head unit lacks
 TILE_RETRY = 3.            # s after sending a tile before it goes again, if the hellos still lack it
+TRAFFIC_RESEND = 300.      # s after which a traffic tile goes again though unchanged: the head unit drops it 15 min after receipt
 # navigationd publishes once a second but can pause for a few seconds while it reroutes. A missing nav makes the
 # cluster drop the route and fall back to every nearby street in grey, so a pause shorter than this keeps the last turn.
 NAV_HOLD_NS = 10_000_000_000
@@ -564,6 +565,7 @@ class HeadUnitFeed:
     self._road_sent = 0
     self.sending_q: list[bytes] = []
     self.traffic_sent: dict[str, int] = {}  # tile -> generation the head unit has been sent
+    self.traffic_sent_at: dict[str, float] = {}  # tile -> clock() when it was last sent
     self._read, self.broadcasts, self._tiles, self.around = read, broadcasts, tiles, around
     self._cover = cover or fetch_cover
     self.clock, self.clock_ns, self.log = clock, clock_ns, log
@@ -727,7 +729,7 @@ class HeadUnitFeed:
   def _reset_peer_state(self) -> None:
     self.sent_state, self.sent_route, self.last_route = None, None, -math.inf
     self.sending, self.tile_sent = [], {}
-    self.sending_q, self.traffic_sent = [], {}
+    self.sending_q, self.traffic_sent, self.traffic_sent_at = [], {}, {}
     self.sent_cover, self.last_cover = None, -math.inf
 
   def _apply_hello(self, message: dict) -> None:
@@ -829,9 +831,12 @@ class HeadUnitFeed:
              'media': media}
     if value.get('sl') is not None:
       state['sl'] = value['sl']
+    # brake / blind spot / turn signals also ride the state (on change and once a second), so they outlive a GPS gap
+    # that stops the pose datagrams; left out unless set, as in the pose
+    state.update(self.flags_of(value))
     # pos moves every tick, so it rides along with the state but does not count as a change
     if state != self.sent_state or now - self.last_state >= STATE_EVERY:
-      self._send('s', {**state, 'pos': elapsed_of(song, time.time() * 1000) if media is not None else None})  # noqa: TID251 epoch-ms anchors
+      self._send('s', {**state, 'fl': 1, 'pos': elapsed_of(song, time.time() * 1000) if media is not None else None})  # noqa: TID251 epoch-ms anchors
       self.sent_state, self.last_state = state, now
     if media is not None and media['art']:
       self.send_cover(song['artwork'], media['art'], now)
@@ -858,18 +863,7 @@ class HeadUnitFeed:
       self._blind_logged = blind_key
       self.log('hu_feed_blind', left=blind_key[0], right=blind_key[1], pose_sent=blind_key[2])
     if pose is not None:
-      if value.get('brake'):
-        pose['b'] = 1
-      blind = value.get('blind') or (False, False)
-      if blind[0]:
-        pose['bl'] = 1
-      if blind[1]:
-        pose['br'] = 1
-      turn = value.get('turn') or (False, False)
-      if turn[0]:
-        pose['tl'] = 1
-      if turn[1]:
-        pose['tr'] = 1
+      pose.update(self.flags_of(value))
       self._send('p', pose)
       self._road_sent = 0
       if self.have is not None:
@@ -877,6 +871,24 @@ class HeadUnitFeed:
       if self.tq:
         self.send_traffic(pose['lat'], pose['lon'])
     return False
+
+  @staticmethod
+  def flags_of(value: dict) -> dict:
+    """b (brake), bl/br (blind spot), tl/tr (turn signals) as 1s, only the ones set; shared by the pose and state datagrams."""
+    flags = {}
+    if value.get('brake'):
+      flags['b'] = 1
+    blind = value.get('blind') or (False, False)
+    if blind[0]:
+      flags['bl'] = 1
+    if blind[1]:
+      flags['br'] = 1
+    turn = value.get('turn') or (False, False)
+    if turn[0]:
+      flags['tl'] = 1
+    if turn[1]:
+      flags['tr'] = 1
+    return flags
 
   @staticmethod
   def chunk_tile(kind: str, key: str, raw: bytes) -> list[bytes]:
@@ -896,10 +908,14 @@ class HeadUnitFeed:
     if self._aa_bulk_full(self.clock()):
       return
     if not self.sending_q:
+      now = self.clock()
       for key, generation, payload in self.traffic.current(keys):
+        if now - self.traffic_sent_at.get(key, now) >= TRAFFIC_RESEND:
+          self.traffic_sent.pop(key, None)  # the head unit forgets a tile 15 min after receipt: say it again
         if self.traffic_sent.get(key) != generation:
           self.sending_q = self.chunk_tile('q', key, payload)
           self.traffic_sent[key] = generation
+          self.traffic_sent_at[key] = now
           break
     budget = 0 if self.sending else TILE_CHUNKS_PER_TICK - self._road_sent
     for data in self.sending_q[:budget]:

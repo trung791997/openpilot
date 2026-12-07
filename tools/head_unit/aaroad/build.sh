@@ -1,11 +1,14 @@
 #!/bin/bash
-set -e
+set -eo pipefail
 cd "$(dirname "$0")"
 # SDK (build-tools 34.0.0 + platforms;android-17) and the Xposed API jar; override with SDK=... XPOSED_JAR=...
 SDK=${SDK:-/tmp/hu/sdk}; BT=$SDK/build-tools/34.0.0; AJ=$SDK/platforms/android-17/android.jar
 XPOSED_JAR=${XPOSED_JAR:-/tmp/hu/api-82.jar}; export PATH="$BT:$PATH"  # aapt, zipalign, apksigner from build-tools
 rm -rf out; mkdir -p out/classes out/dex
-javac -source 8 -target 8 -bootclasspath $AJ -cp "$XPOSED_JAR" -d out/classes $(find src -name '*.java') 2>&1 | grep -v "bootstrap\|^warning\|^1 warning" || true
+# javac's exit status decides; its warning noise is filtered (grep exiting 1 on no output is not an error)
+javac -source 8 -target 8 -bootclasspath $AJ -cp "$XPOSED_JAR" -d out/classes $(find src -name '*.java') > out/javac.log 2>&1 \
+  || { grep -v "bootstrap\|^warning\|^1 warning" out/javac.log || true; echo "build.sh: javac FAILED" >&2; exit 1; }
+grep -v "bootstrap\|^warning\|^1 warning" out/javac.log || true
 $BT/d8 --min-api 17 --lib $AJ --classpath "$XPOSED_JAR" --output out/dex $(find out/classes -name '*.class')
 # the turn card's arrows are the StarPilot Auto car screen's own (the files its manifest lists), copied in at build
 # time so the two screens cannot drift apart; NavArrow reads them from assets/nav/

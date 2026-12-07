@@ -46,6 +46,14 @@ final class CloseView {
   // the darker wall/fascia bands below it. *static*: a visual choice, not measured.
   static final float DECK_TOP_SHADE = 1.12f;
 
+  // 2026-12-07 (Peter: a bridge must read as one continuous ribbon). With MapView.DECK_CONTINUOUS the close-up draws every
+  // raised group (ramps and decks) FLAT on the ground, in the road's own colour and width: kerb (the two long edge
+  // lines) under the surface, then the lane lines, and no shadow, pier, wall, fascia or parapet, so nothing closes
+  // across a deck's ends and its top meets the approach with no seam. Chosen over raised-with-ramps because the deck
+  // ends are the road's own ramp ends: lifting them leaves a visible end face wherever a ramp is short or cut at a tile
+  // edge, which is what read as a slab. False = the old raised structure, untouched.
+  static final boolean FLAT = MapView.DECK_CONTINUOUS;
+
   // Peter 2026-11-08, Apple-style 3D: scales color's rgb by f (clamping each channel to 255), alpha unchanged.
   // Called only while building the shaded colour tables below (class init, not per frame or per segment).
   private static int shade(int color, float f) {
@@ -61,18 +69,27 @@ final class CloseView {
   private static final int[] FASCIA_SHADED = new int[FASCIA_AT.length];
   private static final int UNDER_SHADED = shade(UNDER_C, FASCIA_SHADE[0]);
   private static final int PIER_SHADED = shade(PIER_C, PIER_SHADE);
-  private static final int[] DECK_ROADS = new int[MapView.ROADS.length];
-  private static final int[] DECK_KERBS = new int[MapView.KERBS.length];
+  static final int[] DECK_ROADS /* package-private: the flat bridge passes (GlRoads, MapView) reuse them, MapView.DECK_LIGHT */ = new int[MapView.ROADS.length];
+  static final int[] DECK_KERBS = new int[MapView.KERBS.length];
   static {
     for (int i = 0; i < WALL_AT.length; i++) WALL_SHADED[i] = shade(WALL_C, WALL_SHADE[i]);
     for (int i = 0; i < FASCIA_AT.length; i++) FASCIA_SHADED[i] = shade(FASCIA_C, FASCIA_SHADE[i]);
-    for (int i = 0; i < MapView.ROADS.length; i++) DECK_ROADS[i] = shade(MapView.ROADS[i], DECK_TOP_SHADE);
-    for (int i = 0; i < MapView.KERBS.length; i++) DECK_KERBS[i] = shade(MapView.KERBS[i], DECK_TOP_SHADE);
+    for (int i = 0; i < MapView.ROADS.length; i++) DECK_ROADS[i] = MapView.DECK_CONTINUOUS ? MapView.ROADS[i] : shade(MapView.ROADS[i], DECK_TOP_SHADE);  // P7: deck top = ground colour
+    for (int i = 0; i < MapView.KERBS.length; i++) DECK_KERBS[i] = MapView.DECK_CONTINUOUS ? MapView.KERBS[i] : shade(MapView.KERBS[i], DECK_TOP_SHADE);
   }
 
   // One pass: range r of the detail at hs of its height, dashed (on, period world m) or solid (period 0).
   interface Pass {
     void lines(int r, float hs, float width, int color, float alpha, float on, float period);
+
+    // From now on the road lines' two ends are cut square (true) or rounded (false, the start of every frame). With FLAT only
+    // a run's true ends (CloseUp's end flags) are square; every other end, where one deck meets another, is round.
+    void butt(boolean on);
+
+    // From now on (until base <= 0) a road line's width follows its segments' shape codes (CloseUp.code: the width scale and,
+    // when kerb is true, the kerb alpha at each end of a segment): half width max(floor, base * scale) + add, over TAPER_M
+    // at a run's end that meets a narrower road, so no square shoulder shows; base and floor display metres (ROAD_M * ik).
+    void taper(float base, float floor, float add, boolean kerb);
   }
 
   // The passes, in order, for a frame with gate gr (roads, bridges, lanes) and gw (walks): the walks, the ground's
@@ -87,6 +104,29 @@ final class CloseView {
     }
     if (gr <= 0) return;
     lanes(0, 0, lane, gr, p);
+    if (FLAT) {
+      for (int g = 1; g < CloseUp.LAYERS; g++) {
+        for (int c : MapView.DRAW_ORDER) {
+          float base = MapView.ROAD_M[c] * ik, w = Math.max(floor, base) + kerb;
+          p.butt(true);  // only a run's true ends are square (the approach's own edge line carries on past them); joints are round
+          p.taper(base, floor, kerb, true);  // a deck wider than its approach narrows to it; a kerb with no road beyond fades out
+          p.lines(CloseUp.range(g, c), 0, w, MapView.KERBS[c], 1, 0, 0);
+          p.lines(CloseUp.deck(g, c), 0, w, MapView.KERBS[c], 1, 0, 0);
+          p.butt(false);
+        }
+        p.butt(true);  // the surface too: no rounded end bulging past the approach, which carries on in the same colour and width
+        for (int c : MapView.DRAW_ORDER) {
+          float base = MapView.ROAD_M[c] * ik, w = Math.max(floor, base);
+          p.taper(base, floor, 0, false);
+          p.lines(CloseUp.range(g, c), 0, w, MapView.ROADS[c], 1, 0, 0);
+          p.lines(CloseUp.deck(g, c), 0, w, MapView.ROADS[c], 1, 0, 0);
+        }
+        p.butt(false);
+        p.taper(0, 0, 0, false);
+        lanes(g, 0, lane, gr, p);
+      }
+      return;
+    }
     for (int g = 1; g < CloseUp.LAYERS; g++) {
       for (int c : MapView.DRAW_ORDER) {
         float w = Math.max(floor, MapView.ROAD_M[c] * ik) + casing;
@@ -282,18 +322,91 @@ final class CloseView {
 
   private Pass pass(final Canvas canvas, final CloseUp.Detail d, final float ce, final float cn, final float ch,
                     final float sh, final float ik) {
+    paint.setStrokeCap(Paint.Cap.ROUND);
+    buttOn = false;
+    tOn = false;
     return new Pass() {
+      @Override
+      public void butt(boolean on) {
+        buttOn = on;
+        paint.setStrokeCap(on ? Paint.Cap.BUTT : Paint.Cap.ROUND);
+      }
+
+      @Override
+      public void taper(float base, float floor, float add, boolean kerb) {
+        tOn = base > 0;
+        tBase = base;
+        tFloor = floor;
+        tAdd = add;
+        tKerb = kerb;
+      }
+
       @Override
       public void lines(int r, float hs, float width, int color, float alpha, float on, float period) {
         if (d.empty(r) || alpha <= 0) return;
+        circN = 0;
+        shpN = 0;
         float s = build(d, r, hs, on, period, ce, cn, ch, sh, ik);
-        if (path.isEmpty()) return;
+        if (path.isEmpty() && circN == 0 && shpN == 0) return;
         paint.setColor(color);
         paint.setAlpha(Math.round(255 * Math.min(1, alpha)));
         paint.setStrokeWidth(width * s);
-        canvas.drawPath(path, paint);
+        if (!path.isEmpty()) canvas.drawPath(path, paint);
+        if (circN == 0 && shpN == 0) return;
+        // the flat look's round joints and shaped (tapered or fading) segments: filled, so the stroke state is put back after
+        paint.setStyle(Paint.Style.FILL);
+        for (int k = 0; k < circN; k += 3) canvas.drawCircle(circ[k], circ[k + 1], circ[k + 2] > 0 ? circ[k + 2] : width / 2, paint);
+        for (int k = 0; k < shpN; k += SHP) shaped(canvas, shp, k, width, alpha);
+        paint.setStyle(Paint.Style.STROKE);
       }
     };
+  }
+
+  // ---- the flat look's joints and shaped segments (CloseView.FLAT, Pass.butt and Pass.taper)
+  private boolean buttOn, tOn, tKerb;
+  private float tBase, tFloor, tAdd;
+  private float[] circ = new float[3 * 64];  // x, z, radius (0: the line's own half width) of the round joints to fill
+  private int circN;
+  private static final int SHP = 7;  // per shaped segment: ax, az, bx, bz, end flags, shape code at a, at b
+  private float[] shp = new float[SHP * 64];
+  private int shpN;
+  private static final int SLICES = 6;  // a fading kerb steps in this many alpha bands per segment, as MapView.strokeCT's bands
+
+  private void circle(float x, float z, float r) {
+    if (circN + 3 > circ.length) circ = java.util.Arrays.copyOf(circ, circ.length * 2);
+    circ[circN++] = x;
+    circ[circN++] = z;
+    circ[circN++] = r;
+  }
+
+  // A segment whose ends have shape codes (CloseUp.code) as a polygon: half width at each end from its width scale, alpha
+  // from its kerb alpha (stepped in SLICES bands), a round joint at each end that is not a true one (and is opaque there).
+  private void shaped(Canvas canvas, float[] q, int o, float fullWidth, float alpha) {
+    float ax = q[o], az = q[o + 1], bx = q[o + 2], bz = q[o + 3], dx = bx - ax, dz = bz - az, l = (float) Math.hypot(dx, dz);
+    int fl = (int) (q[o + 4] + 0.5f);
+    float wa = CloseUp.codeW(q[o + 5]), wb = CloseUp.codeW(q[o + 6]);
+    float ka = tKerb ? CloseUp.codeK(q[o + 5]) : 1, kb = tKerb ? CloseUp.codeK(q[o + 6]) : 1;
+    float ra = (Math.max(tFloor, tBase * wa) + tAdd) / 2, rb = (Math.max(tFloor, tBase * wb) + tAdd) / 2;
+    if (l <= 1e-5f) return;
+    float nx = -dz / l, nz = dx / l;
+    int sl = ka < 1 || kb < 1 ? SLICES : 1;
+    int a0 = paint.getAlpha();
+    for (int k = 0; k < sl; k++) {
+      float u0 = (float) k / sl, u1 = (float) (k + 1) / sl, um = (u0 + u1) / 2;
+      float r0 = ra + (rb - ra) * u0, r1 = ra + (rb - ra) * u1;
+      float x0 = ax + dx * u0, z0 = az + dz * u0, x1 = ax + dx * u1, z1 = az + dz * u1;
+      path.rewind();
+      path.moveTo(x0 + nx * r0, z0 + nz * r0);
+      path.lineTo(x1 + nx * r1, z1 + nz * r1);
+      path.lineTo(x1 - nx * r1, z1 - nz * r1);
+      path.lineTo(x0 - nx * r0, z0 - nz * r0);
+      path.close();
+      paint.setAlpha(Math.round(a0 * (ka + (kb - ka) * um)));
+      canvas.drawPath(path, paint);
+    }
+    paint.setAlpha(a0);
+    if ((fl & 1) == 0 && ka >= 1) canvas.drawCircle(ax, az, ra, paint);
+    if ((fl & 2) == 0 && kb >= 1) canvas.drawCircle(bx, bz, rb, paint);
   }
 
   // Range r into path, each point lifted by hs of its height; returns the width factor at the highest point.
@@ -302,6 +415,7 @@ final class CloseView {
     path.rewind();
     float[] v = d.seg;
     float top = 1, lx = Float.NaN, lz = Float.NaN;
+    float pex = Float.NaN, pez = 0;  // a subpath's end that is not a true run end, to be given a round joint
     for (int i = d.from[r]; i < d.from[r + 1]; i++) {
       int o = i * CloseUp.SEG;
       float de = v[o] - ce, dn = v[o + 1] - cn;
@@ -324,11 +438,31 @@ final class CloseView {
       }
       segsDrawn++;
       if (period <= 0) {
+        int fl = buttOn ? (int) (v[o + 6] + 0.5f) : 3;
+        if (buttOn && tOn && (v[o + 7] != CloseUp.CODE_ONE || v[o + 8] != CloseUp.CODE_ONE)) {  // shaped: a polygon, not in the path
+          if (shpN + SHP > shp.length) shp = java.util.Arrays.copyOf(shp, shp.length * 2);
+          shp[shpN] = ax; shp[shpN + 1] = az; shp[shpN + 2] = bx; shp[shpN + 3] = bz;
+          shp[shpN + 4] = fl; shp[shpN + 5] = v[o + 7]; shp[shpN + 6] = v[o + 8];
+          shpN += SHP;
+          lx = Float.NaN;
+          continue;
+        }
         boolean joined = ax == lx && az == lz;
         if (clip(ax, az, bx, bz)) {
           float dx = bx - ax, dz = bz - az;
-          if (!joined || t0 > 0) path.moveTo(ax + t0 * dx, az + t0 * dz);
+          if (!joined || t0 > 0) {
+            if (buttOn && pex == pex) circle(pex, pez, 0);
+            pex = Float.NaN;
+            if (buttOn && (fl & 1) == 0 && t0 <= 0) circle(ax, az, 0);  // a deck joining another here: round, not a stub
+            path.moveTo(ax + t0 * dx, az + t0 * dz);
+          }
           path.lineTo(ax + t1 * dx, az + t1 * dz);
+          if (buttOn && (fl & 2) == 0 && t1 >= 1) {
+            pex = bx;
+            pez = bz;
+          } else {
+            pex = Float.NaN;
+          }
           lx = t1 >= 1 ? bx : Float.NaN;
           lz = bz;
         } else {
@@ -348,6 +482,7 @@ final class CloseView {
         path.lineTo(x0 + t1 * (x1 - x0), z0 + t1 * (z1 - z0));
       }
     }
+    if (buttOn && pex == pex) circle(pex, pez, 0);
     return top;
   }
 

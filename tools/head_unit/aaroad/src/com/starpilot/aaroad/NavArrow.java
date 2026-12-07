@@ -2,6 +2,9 @@ package com.starpilot.aaroad;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import java.io.InputStream;
 import java.util.Enumeration;
 import java.util.HashSet;
@@ -18,13 +21,14 @@ final class NavArrow {
   static final String DIR = "assets/nav/";
 
   private static Set<String> have;
-  private static String shownName;
-  private static Bitmap shown;
+  // the arrows already read, scaled, by file name and size: the turn card asks for its own and the following
+  // maneuver's every redraw. A missing one is kept as null so a failed read is tried (and logged) once. Few: it is cleared at 6.
+  private static final java.util.HashMap<String, Bitmap> cache = new java.util.HashMap<String, Bitmap>();
 
-  // The arrow for a maneuver, read from the module apk the first time it is asked for; the last one is kept, as the
-  // next maneuver changes a few times a minute at most. null if the apk has no arrows (an older build) or on any error.
-  static synchronized Bitmap get(String type, String modifier) {
-    String path = MapView.modulePath;
+  // The arrow for a maneuver, read from the module apk the first time it is asked for; the last few are kept, scaled once to px square (the card draws it at 1:1 instead of
+  // scaling the 200 px file down on every frame). null if the apk has no arrows (an older build) or on any error.
+  static synchronized Bitmap get(String type, String modifier, int px) {
+    String path = ModPath.modulePath;
     if (path == null) return null;
     ZipFile zip = null;
     String n = null;
@@ -39,20 +43,29 @@ final class NavArrow {
         if (have.isEmpty()) Xlog.log("aaroad: no turn arrows in the module apk");
       }
       if (have.isEmpty()) return null;
-      n = Turn.icon(type, modifier, have);
-      if (n.equals(shownName)) return shown;
+      n = Turn.nearest(type, modifier, have);
+      String key = n + "@" + px;
+      if (cache.containsKey(key)) return cache.get(key);
       if (zip == null) zip = new ZipFile(path);
       InputStream in = zip.getInputStream(zip.getEntry(DIR + n));
       Bitmap b = BitmapFactory.decodeStream(in);
       in.close();
-      shownName = n;
-      shown = b;
+      if (b != null && px > 0 && (b.getWidth() != px || b.getHeight() != px)) {
+        Bitmap sc = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
+        new Canvas(sc).drawBitmap(b, null, new RectF(0, 0, px, px), new Paint(Paint.FILTER_BITMAP_FLAG));
+        b.recycle();
+        b = sc;
+      }
+      if (cache.size() >= 6) cache.clear();
+      cache.put(key, b);
       return b;
     } catch (Throwable t) {
       Xlog.log("aaroad: turn arrow not loaded: " + t);  // once: the failed name is kept as shown, with no picture
       if (have == null) have = new HashSet<String>();
-      shownName = n;
-      shown = null;
+      if (n != null) {
+        if (cache.size() >= 6) cache.clear();
+        cache.put(n + "@" + px, null);
+      }
       return null;
     } finally {
       try {

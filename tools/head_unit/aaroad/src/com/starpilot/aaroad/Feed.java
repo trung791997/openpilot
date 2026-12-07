@@ -116,6 +116,8 @@ final class Feed {
     // (0 = not a lane to take); empty when the comma sends none. toward: where the maneuver leads ("Garland"), or "".
     final int[] lanes, take;
     final String toward;
+    // the maneuver after this one (hu_feed 'then': same keys as the step), or null when the comma sends none
+    Nav then;
 
     Nav(String type, String modifier, String text, String road, int exit, int degrees, boolean left, double distance, long at) {
       this(type, modifier, text, road, exit, degrees, left, distance, at, NO_LANES, NO_LANES, "");
@@ -154,16 +156,23 @@ final class Feed {
         lanes[i] = arrows;
         take[i] = Lanes.lit(arrows, row.optInt(1, 0) != 0, row.optInt(2, 0), modifier);
       }
-      return new Nav(nav.optString("type", ""), modifier, nav.optString("text", ""),
-                     nav.optString("road", ""), nav.optInt("exit", 0), nav.optInt("degrees", 0), nav.optBoolean("left"),
-                     nav.optDouble("distance", -1), at, lanes, take, nav.optString("toward", ""));
+      Nav out = new Nav(nav.optString("type", ""), modifier, nav.optString("text", ""),
+                        nav.optString("road", ""), nav.optInt("exit", 0), nav.optInt("degrees", 0), nav.optBoolean("left"),
+                        nav.optDouble("distance", -1), at, lanes, take, nav.optString("toward", ""));
+      JSONObject next = nav.optJSONObject("then");  // JSON null (no following maneuver) or absent gives null
+      if (next != null && next.optString("type", "").length() > 0) {
+        out.then = of(next, at);
+      }
+      return out;
     }
   }
 
   // Everything MapView reads; written only by the feed thread.
   static volatile boolean wanted;  // the nav page is showing
   static volatile double lat, lon, hdg, spd;
-  static volatile long poseAt;     // SystemClock.uptimeMillis() of the fix the pose stands for
+  static volatile long poseAt;     // SystemClock.uptimeMillis() the pose datagram arrived; its lat/lon is already carried to then
+  static volatile long fixAt;      // uptime of the GPS fix under that pose (poseAt less its "age"); for display of fix quality only
+  static volatile long flagsAt;    // uptime of the datagram (pose, or state with "fl") the brake/blind/turn flags below came on
   static volatile Pose pose;       // the same fix as one piece, so a reader on another thread never mixes two
   static volatile boolean brake;   // the pose's "b": the driver on the pedal or openpilot braking firmly; the rear lights
   static volatile boolean blindLeft, blindRight;  // the pose's "bl"/"br": that side's blind spot warns (car or V-ASM); the side glows
@@ -193,10 +202,10 @@ final class Feed {
   private static final Object HANDLE_LOCK = new Object();
   private static volatile Relayed aaLink;
   private static volatile long aaSeenAt;
-  private static final Map<String, String[]> tileParts = new HashMap<String, String[]>();
+  private static final Map<String, Chunks> tileParts = new HashMap<String, Chunks>();
   private static final Map<Long, JSONObject[]> routeParts = new HashMap<Long, JSONObject[]>();
   private static long coverPartsId;
-  private static String[] coverParts;
+  private static Chunks coverParts;
   private static volatile InetAddress comma;
   private static volatile long commaAt;
   private static boolean noNetworkLogged;
@@ -224,7 +233,11 @@ final class Feed {
             if (link == null) link = relay();
             Xlog.log("aaroad: map feed listening" + (link instanceof Relayed ? " through Honda Hack" : ""));
             logged = false;
-            pump(link);
+            try {
+              pump(link);
+            } finally {
+              if (link instanceof Relayed) closeQuietly((Relayed) link);  // a dead relay's socket, before the next connect
+            }
           } catch (Throwable e) {
             if (!logged) Xlog.log("aaroad: map feed down, retrying: " + e);
             logged = true;
@@ -353,11 +366,23 @@ final class Feed {
     }
   }
 
+  private static void closeQuietly(Relayed r) {
+    try {
+      r.sock.close();
+    } catch (Throwable ignored) {
+    }
+  }
+
   private static Link relay() throws Exception {
     Relayed r = new Relayed();
-    r.sock.connect(new LocalSocketAddress(Relay.NAME));
-    r.in = new DataInputStream(r.sock.getInputStream());
-    r.out = new DataOutputStream(r.sock.getOutputStream());
+    try {
+      r.sock.connect(new LocalSocketAddress(Relay.NAME));
+      r.in = new DataInputStream(r.sock.getInputStream());
+      r.out = new DataOutputStream(r.sock.getOutputStream());
+    } catch (Exception e) {
+      closeQuietly(r);  // the loop retries every 2 s; each failed connect used to leave its LocalSocket (an fd) open
+      throw e;
+    }
     return r;
   }
 
@@ -437,22 +462,18 @@ final class Feed {
       lon = m.getDouble("lon");
       hdg = m.getDouble("hdg");
       spd = m.optDouble("spd", 0);
-      poseAt = now - (long) (m.optDouble("age", 0) * 1000);
+      // hu_feed's carry() has already moved lat/lon on to the moment of sending by "age" at the car's speed, so the
+      // pose stands for now; counting the age again here (poseAt = now - age) had MapView extrapolate it twice
+      // and the car jumped ahead and back (2026-12-07). fixAt keeps the GPS fix's own age (<= 1 s by carry()).
+      poseAt = now;
+      fixAt = now - (long) (m.optDouble("age", 0) * 1000);
       pose = new Pose(lat, lon, hdg, spd, poseAt);
-      brake = m.optInt("b", 0) == 1;  // left out unless braking, and by a comma from before 2026-10-31
-      boolean bl = m.optInt("bl", 0) == 1, br = m.optInt("br", 0) == 1;  // left out unless that side warns, and by a comma from before 2026-11-08
-      boolean tl = m.optInt("tl", 0) == 1, tr = m.optInt("tr", 0) == 1;  // left out unless that side signals, and by a comma from before 2026-11-14
-      if (bl != blindLeft || br != blindRight || tl != turnLeft || tr != turnRight) {
-        // evidence for "the dash never glowed" (2026-11-14): when each flag flipped and how old the pose it came on was
-        Xlog.log("aaroad: pose flags blind " + blindLeft + "/" + blindRight + " -> " + bl + "/" + br
-            + ", turn " + turnLeft + "/" + turnRight + " -> " + tl + "/" + tr + ", pose age " + (now - poseAt) + " ms");
-      }
-      blindLeft = bl;
-      blindRight = br;
-      turnLeft = tl;
-      turnRight = tr;
+      applyFlags(m, now);
     } else if (t.equals("s")) {
       stateAt = now;
+      // "fl": 1 marks a comma whose state datagram carries the flags too (2026-12-07), so a flag missing from it
+      // means off; an older comma leaves the flags to its poses
+      if (m.optInt("fl", 0) == 1) applyFlags(m, now);
       mode = m.optString("mode", "off");
       metric = m.optBoolean("metric");
       JSONObject nav = m.optJSONObject("nav");
@@ -481,6 +502,46 @@ final class Feed {
       onTraffic(m);
     } else if (t.equals("a")) {
       onCover(m);
+    }
+  }
+
+  // b / bl,br / tl,tr: brake, blind spot, turn signals; left out unless set, and by a comma from before 2026-10-31 /
+  // 2026-11-08 / 2026-11-14. They come in the pose and (fl) the 1 Hz state datagram; the newest wins, stamped flagsAt.
+  private static void applyFlags(JSONObject m, long now) {
+    brake = m.optInt("b", 0) == 1;
+    boolean bl = m.optInt("bl", 0) == 1, br = m.optInt("br", 0) == 1;
+    boolean tl = m.optInt("tl", 0) == 1, tr = m.optInt("tr", 0) == 1;
+    if (bl != blindLeft || br != blindRight || tl != turnLeft || tr != turnRight) {
+      // evidence for "the dash never glowed" (2026-11-14): when each flag flipped and how old the pose it came on was
+      Xlog.log("aaroad: flags blind " + blindLeft + "/" + blindRight + " -> " + bl + "/" + br
+          + ", turn " + turnLeft + "/" + turnRight + " -> " + tl + "/" + tr + ", pose age " + (now - poseAt) + " ms");
+    }
+    blindLeft = bl;
+    blindRight = br;
+    turnLeft = tl;
+    turnRight = tr;
+    flagsAt = now;
+  }
+
+  // The chunks of one tile or cover, each base64-decoded once as it arrives (they used to be decoded again, all of
+  // them, on every chunk). A repeat of a chunk replaces it without counting twice.
+  private static final class Chunks {
+    final byte[][] part;
+    int got;
+
+    Chunks(int n) {
+      part = new byte[n][];
+    }
+
+    // the whole payload once every chunk is in, else null
+    byte[] put(int i, String b64) {
+      byte[] d = Base64.decode(b64, Base64.DEFAULT);
+      if (part[i] == null) got++;
+      part[i] = d;
+      if (got < part.length) return null;
+      ByteArrayOutputStream raw = new ByteArrayOutputStream();
+      for (byte[] p : part) raw.write(p, 0, p.length);
+      return raw.toByteArray();
     }
   }
 
@@ -525,47 +586,39 @@ final class Feed {
     String key = m.getString("k");
     int i = m.getInt("i"), n = m.getInt("n");
     if (n <= 0 || n > 2100 || i < 0 || i >= n || tiles.containsKey(key)) return;
-    String[] parts = tileParts.get(key);
-    if (parts == null || parts.length != n) {
+    Chunks parts = tileParts.get(key);
+    if (parts == null || parts.part.length != n) {
       if (tileParts.size() > 4) tileParts.clear();
-      parts = new String[n];
+      parts = new Chunks(n);
       tileParts.put(key, parts);
     }
-    parts[i] = m.getString("b");
-    ByteArrayOutputStream raw = new ByteArrayOutputStream();
-    for (String p : parts) {
-      if (p == null) return;
-      raw.write(Base64.decode(p, Base64.DEFAULT));
-    }
+    byte[] raw = parts.put(i, m.getString("b"));
+    if (raw == null) return;
     tileParts.remove(key);
     String[] xy = key.split("/");
-    Tile tile = decode(Integer.parseInt(xy[0]), Integer.parseInt(xy[1]), raw.toByteArray());
+    Tile tile = decode(Integer.parseInt(xy[0]), Integer.parseInt(xy[1]), raw);
     tiles.put(key, tile);
     evict(tile);
     tilesVersion++;
   }
 
   // Live traffic for one tile (hello "tq": 1), chunked like a road tile; TrafficLayer decodes and keeps it.
-  private static final Map<String, String[]> trafficParts = new HashMap<String, String[]>();
+  private static final Map<String, Chunks> trafficParts = new HashMap<String, Chunks>();
 
   private static void onTraffic(JSONObject m) throws Exception {
     String key = m.getString("k");
     int i = m.getInt("i"), n = m.getInt("n");
     if (n <= 0 || n > 2100 || i < 0 || i >= n) return;
-    String[] parts = trafficParts.get(key);
-    if (parts == null || parts.length != n) {
+    Chunks parts = trafficParts.get(key);
+    if (parts == null || parts.part.length != n) {
       if (trafficParts.size() > 4) trafficParts.clear();
-      parts = new String[n];
+      parts = new Chunks(n);
       trafficParts.put(key, parts);
     }
-    parts[i] = m.getString("b");
-    ByteArrayOutputStream raw = new ByteArrayOutputStream();
-    for (String p : parts) {
-      if (p == null) return;
-      raw.write(Base64.decode(p, Base64.DEFAULT));
-    }
+    byte[] raw = parts.put(i, m.getString("b"));
+    if (raw == null) return;
     trafficParts.remove(key);
-    TrafficLayer.receive(key, raw.toByteArray());
+    TrafficLayer.receive(key, raw);
   }
 
   // The album cover, a small JPEG in a few datagrams; only the latest one is kept.
@@ -573,18 +626,13 @@ final class Feed {
     long id = m.getLong("id");
     int i = m.getInt("i"), n = m.getInt("n");
     if (n <= 0 || n > 64 || i < 0 || i >= n || (id == coverId && cover != null)) return;  // repeats every 30 s
-    if (coverParts == null || coverPartsId != id || coverParts.length != n) {
-      coverParts = new String[n];
+    if (coverParts == null || coverPartsId != id || coverParts.part.length != n) {
+      coverParts = new Chunks(n);
       coverPartsId = id;
     }
-    coverParts[i] = m.getString("b");
-    ByteArrayOutputStream raw = new ByteArrayOutputStream();
-    for (String p : coverParts) {
-      if (p == null) return;
-      raw.write(Base64.decode(p, Base64.DEFAULT));
-    }
+    byte[] b = coverParts.put(i, m.getString("b"));
+    if (b == null) return;
     coverParts = null;
-    byte[] b = raw.toByteArray();
     Bitmap bmp = BitmapFactory.decodeByteArray(b, 0, b.length);
     if (bmp == null) return;
     cover = bmp;
