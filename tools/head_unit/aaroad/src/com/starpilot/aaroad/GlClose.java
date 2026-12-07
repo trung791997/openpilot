@@ -64,9 +64,9 @@ final class GlClose implements CloseView.Pass {
 
   private static final String FS =
       "precision mediump float;\n"
-      + "uniform vec4 uColor; uniform vec4 uCam; uniform vec2 uDash; uniform float uButt;\n"
+      + "uniform vec4 uColor; uniform vec4 uCamF; uniform vec2 uDash; uniform float uButt;\n"
       + "varying mediump vec4 vA; varying mediump vec4 vB; varying mediump vec4 vC; varying mediump float vK;\n"
-      + "vec2 c2(float w, float num) { float dz = w * w * uCam.w; return vec2((num / w * uCam.z - uCam.y) / uCam.x * dz, dz); }\n"
+      + "vec2 c2(float w, float num) { float dz = w * w * uCamF.w; return vec2((num / w * uCamF.z - uCamF.y) / uCamF.x * dz, dz); }\n"
       + "void main() {\n"
       + "  vec2 vPA = vA.xy, vU = vA.zw, vRs = vC.xy, vKs = vC.zw;\n"
       + "  float vL = vB.x, vW = vB.y, vNum = vB.z, vAl = vB.w;\n"
@@ -78,7 +78,7 @@ final class GlClose implements CloseView.Pass {
       + "  vec2 g = vPA - vU * tc;\n"
       + "  float d = length(g);\n"
       + "  vec2 n = g / max(d, 1e-3);\n"
-      + "  float fp = length(vec2(n.x * vW / uCam.x, dot(n, c2(vW, vNum))));\n"
+      + "  float fp = length(vec2(n.x * vW / uCamF.x, dot(n, c2(vW, vNum))));\n"
       // the radius and the kerb alpha run linearly from a's to b's (equal at both ends unless Pass.taper is on)
       + "  float u = tc / max(vL, 1e-5);\n"
       + "  float r = mix(vRs.x, vRs.y, u);\n"
@@ -87,7 +87,7 @@ final class GlClose implements CloseView.Pass {
       + "  gl_FragColor = vec4(uColor.rgb, uColor.a * a);\n"
       + "}\n";
 
-  private int prog, pP, pW, pV, pCam, pR, pH, pColor, pDash, pButt, pTp, aSeg, aC, aH, aT;
+  private int prog, pP, pW, pV, pCam, pCamF, pR, pH, pColor, pDash, pButt, pTp, aSeg, aC, aH, aT;
   private int vbo, back;
   private int capV, capB;  // each buffer's store, bytes: a high-water mark, only ever grown
   private int ptrPage = -1;  // the 16384-quad page the attribute pointers are set for in this pass; -1 none
@@ -110,6 +110,7 @@ final class GlClose implements CloseView.Pass {
     pW = GLES20.glGetUniformLocation(prog, "uW");
     pV = GLES20.glGetUniformLocation(prog, "uV");
     pCam = GLES20.glGetUniformLocation(prog, "uCam");
+    pCamF = GLES20.glGetUniformLocation(prog, "uCamF");
     pR = GLES20.glGetUniformLocation(prog, "uR");
     pH = GLES20.glGetUniformLocation(prog, "uH");
     pColor = GLES20.glGetUniformLocation(prog, "uColor");
@@ -256,6 +257,7 @@ final class GlClose implements CloseView.Pass {
     GLES20.glUniform4f(pW, ch * ik, sh * ik, (-ce * ch + cn * sh) * ik, (-ce * sh - cn * ch) * ik);
     GLES20.glUniform4f(pV, v0, v1, v2, 0);
     GLES20.glUniform4f(pCam, v0, v1, v7, qa);
+    GLES20.glUniform4f(pCamF, v0, v1, v7, qa);
     GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
     GLES20.glEnableVertexAttribArray(aSeg);
     GLES20.glEnableVertexAttribArray(aC);

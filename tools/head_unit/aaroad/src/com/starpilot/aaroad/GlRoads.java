@@ -89,11 +89,11 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
 
   // ground units per screen pixel at the fragment: c1 across the screen, c2 down it (a step down also slides sideways)
   private static final String FOOT =
-      "vec2 c2(float w, float num) { float dz = w * w * uCam.w; return vec2((num / w * uCam.z - uCam.y) / uCam.x * dz, dz); }\n";
+      "vec2 c2(float w, float num) { float dz = w * w * uCamF.w; return vec2((num / w * uCamF.z - uCamF.y) / uCamF.x * dz, dz); }\n";
 
   private static final String LINE_FS =
       "precision mediump float;\n"
-      + "uniform vec4 uColor; uniform float uR; uniform vec4 uCam; uniform float uCarpet; uniform float uTpr;\n"
+      + "uniform vec4 uColor; uniform float uRF; uniform vec4 uCamF; uniform float uCarpet; uniform float uTpr;\n"
       + "varying vec2 vPA; varying vec2 vU; varying float vL; varying float vW; varying float vNum;\n"
       + "varying float vRel; varying vec2 vAC; varying vec2 vE;\n"
       + FOOT
@@ -109,8 +109,8 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
       + "  }\n"
       + "  float d = length(g);\n"
       + "  vec2 n = g / max(d, 1e-3);\n"
-      + "  float fp = length(vec2(n.x * vW / uCam.x, dot(n, c2(vW, vNum))));\n"
-      + "  float a = clamp((uR - d) / max(fp, 1e-3) + 0.5, 0.0, 1.0);\n"
+      + "  float fp = length(vec2(n.x * vW / uCamF.x, dot(n, c2(vW, vNum))));\n"
+      + "  float a = clamp((uRF - d) / max(fp, 1e-3) + 0.5, 0.0, 1.0);\n"
       + "  if (a <= 0.0) discard;\n"
       // P2: uTpr > 0 fades the alpha to zero over 1 / uTpr metres at each end of the piece (casing and shadow only)
       + "  if (uTpr > 0.0) a *= clamp(min(vE.x, vE.y) * uTpr, 0.0, 1.0);\n"
@@ -155,7 +155,7 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
 
   private static final String FAST_FS =
       "precision mediump float;\n"
-      + "uniform vec4 uColor; uniform float uR; uniform vec4 uCam; uniform float uCarpet; uniform float uTpr;\n"
+      + "uniform vec4 uColor; uniform float uRF; uniform vec4 uCamF; uniform float uCarpet; uniform float uTpr;\n"
       + "varying vec2 vPA; varying vec2 vU; varying float vL; varying float vW; varying float vS; varying float vIn2;\n"
       + "varying float vRel; varying vec2 vAC; varying vec2 vE;\n"
       + "void main() {\n"
@@ -173,11 +173,11 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
       + "  if (d2 < vIn2) {\n"
       + "    gl_FragColor = tp < 1.0 ? vec4(uColor.rgb, uColor.a * tp) : uColor;\n"
       + "  } else {\n"
-      // edge: fp = |(n.x A, n.c2)| with n = g / dd, so (uR - d) / fp = (uR - d) * dd / |(g.x A, g.c2)| (no normalise)
+      // edge: fp = |(n.x A, n.c2)| with n = g / dd, so (uRF - d) / fp = (uRF - d) * dd / |(g.x A, g.c2)| (no normalise)
       + "    float d = sqrt(d2), dd = max(d, 1e-3);\n"
-      + "    float dz = vW * vW * uCam.w;\n"
-      + "    float len = length(vec2(g.x * vW / uCam.x, dot(g, vec2(vS * dz, dz))));\n"
-      + "    float a = clamp((uR - d) * dd / max(len, 1e-3 * dd) + 0.5, 0.0, 1.0);\n"
+      + "    float dz = vW * vW * uCamF.w;\n"
+      + "    float len = length(vec2(g.x * vW / uCamF.x, dot(g, vec2(vS * dz, dz))));\n"
+      + "    float a = clamp((uRF - d) * dd / max(len, 1e-3 * dd) + 0.5, 0.0, 1.0);\n"
       + "    if (a <= 0.0) discard;\n"
       + "    gl_FragColor = vec4(uColor.rgb, uColor.a * a * tp);\n"
       + "  }\n"
@@ -199,15 +199,15 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
   // a one-pixel line where the view's unsmoothed hairline grid falls: within half a pixel along the steeper axis
   private static final String GRID_FS =
       "precision mediump float;\n"
-      + "uniform vec4 uColor; uniform vec4 uCam; uniform vec4 uRot; uniform float uStep;\n"
+      + "uniform vec4 uColor; uniform vec4 uCamF; uniform vec4 uRotF; uniform float uStep;\n"
       + "varying vec2 vG; varying float vW; varying float vNum;\n"
       + FOOT
       + "float px(vec2 n, vec2 a, vec2 b) { return max(abs(dot(n, a)), abs(dot(n, b))); }\n"
       + "void main() {\n"
-      + "  vec2 a = vec2(vW / uCam.x, 0.0), b = c2(vW, vNum);\n"
+      + "  vec2 a = vec2(vW / uCamF.x, 0.0), b = c2(vW, vNum);\n"
       + "  float h = 0.5 * uStep;\n"
       + "  float de = abs(mod(vG.x + h, uStep) - h), dn = abs(mod(vG.y + h, uStep) - h);\n"
-      + "  if (de >= 0.5 * px(vec2(uRot.x, uRot.y), a, b) && dn >= 0.5 * px(vec2(-uRot.y, uRot.x), a, b)) discard;\n"
+      + "  if (de >= 0.5 * px(vec2(uRotF.x, uRotF.y), a, b) && dn >= 0.5 * px(vec2(-uRotF.y, uRotF.x), a, b)) discard;\n"
       + "  gl_FragColor = uColor;\n"
       + "}\n";
 
@@ -301,8 +301,8 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
   private EGLContext ctx = EGL14.EGL_NO_CONTEXT;
   private EGLSurface surf = EGL14.EGL_NO_SURFACE;
   private int line, grid, fade, text, vbo, ibo, quad, unit, tex;
-  private int lP, lW, lV, lCam, lR, lCut, lColor, lCarpet, lTpr, lSeg, lC, lE;
-  private int gP, gV, gRot, gCam, gColor, gStep, gA;
+  private int lP, lW, lV, lCamF, lRF, lCam, lR, lCut, lColor, lCarpet, lTpr, lSeg, lC, lE;
+  private int gP, gV, gRot, gCam, gRotF, gCamF, gColor, gStep, gA;
   private int fRect, fSize, fAxis, fA, fRgb, fP;
   private int tRect, tSize, tUV, tTex, tP;
   private Bitmap atlas;
@@ -730,6 +730,8 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     lV = GLES20.glGetUniformLocation(line, "uV");
     lCam = GLES20.glGetUniformLocation(line, "uCam");
     lR = GLES20.glGetUniformLocation(line, "uR");
+    lCamF = GLES20.glGetUniformLocation(line, "uCamF");
+    lRF = GLES20.glGetUniformLocation(line, "uRF");
     lCut = GLES20.glGetUniformLocation(line, "uCut");
     lColor = GLES20.glGetUniformLocation(line, "uColor");
     lCarpet = GLES20.glGetUniformLocation(line, "uCarpet");
@@ -741,6 +743,8 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     gV = GLES20.glGetUniformLocation(grid, "uV");
     gRot = GLES20.glGetUniformLocation(grid, "uRot");
     gCam = GLES20.glGetUniformLocation(grid, "uCam");
+    gRotF = GLES20.glGetUniformLocation(grid, "uRotF");
+    gCamF = GLES20.glGetUniformLocation(grid, "uCamF");
     gColor = GLES20.glGetUniformLocation(grid, "uColor");
     gStep = GLES20.glGetUniformLocation(grid, "uStep");
     gA = GLES20.glGetAttribLocation(grid, "aP");
@@ -756,13 +760,16 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     tTex = GLES20.glGetUniformLocation(text, "uTex");
     tP = GLES20.glGetAttribLocation(text, "aP");
     if (lSeg < 0 || lC < 0 || lE < 0 || gA < 0 || fP < 0 || tP < 0) return "shader attributes missing";
-    // the labels' texture: texels laid one to one on screen pixels, so nearest
+    // the labels' texture: texels laid one to one on screen pixels, so nearest. At a render scale below 1 the quad is
+    // drawn at SCALE x its texel size, and nearest would drop texel rows and columns (the halo and the fill then
+    // fall apart and a label looks drawn twice, 2026-12-07), so it is filtered linearly there.
     int[] t = new int[1];
     GLES20.glGenTextures(1, t, 0);
     tex = t[0];
     GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST);
-    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST);
+    int labelFilter = SCALE != 1f ? GLES20.GL_LINEAR : GLES20.GL_NEAREST;
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, labelFilter);
+    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, labelFilter);
     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
     GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
     // the signal icons' sprites, drawn once by the view's own routine (SignalIcon.draw) and laid one texel to a pixel
@@ -1008,6 +1015,7 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
       alpha *= minorA;
     }
     GLES20.glUniform1f(lR, width / 2);
+    GLES20.glUniform1f(lRF, width / 2);
     GLES20.glUniform4f(lColor, (color >> 16 & 0xff) / 255f, (color >> 8 & 0xff) / 255f, (color & 0xff) / 255f, alpha);
     // diagnostics only: the bucket this group's draws are counted in (pass, one-way, dimmed, class or route level)
     int acct = acctBase + (g >= ROUTE ? g - ROUTE & 7 : (g / MapView.OW_OFF & 1) << 4 | (g % MapView.OW_OFF / MapView.DIM_OFF & 1) << 3 | g % MapView.BRIDGE);
@@ -1169,7 +1177,9 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     } else {
       GLES20.glUniform4f(gV, v[0], v[1], v[2], 0);
       GLES20.glUniform4f(gRot, ch, sh, phE, phN);
+      GLES20.glUniform4f(gRotF, ch, sh, phE, phN);
       GLES20.glUniform4f(gCam, v[0], v[1], v[7], qa);
+      GLES20.glUniform4f(gCamF, v[0], v[1], v[7], qa);
       GLES20.glUniform1f(gStep, MapView.GRID_DM);
       GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quad);
       GLES20.glEnableVertexAttribArray(gA);
@@ -1199,6 +1209,7 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     GLES20.glUniform4f(lW, ch * ik, sh * ik, (-ce * ch + cn * sh) * ik, (-ce * sh - cn * ch) * ik);
     GLES20.glUniform4f(lV, v[0], v[1], v[2], 0);
     GLES20.glUniform4f(lCam, v[0], v[1], v[7], qa);
+    GLES20.glUniform4f(lCamF, v[0], v[1], v[7], qa);
     float cx = ((cutE - ce) * ch - (cutN - cn) * sh) * ik, cz = ((cutE - ce) * sh + (cutN - cn) * ch) * ik;
     GLES20.glUniform4f(lCut, Float.isNaN(cut) ? 0 : cut, ik, cx, cz);
     GLES20.glUniform1f(lCarpet, 0);

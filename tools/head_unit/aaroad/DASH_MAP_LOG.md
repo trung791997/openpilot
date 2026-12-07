@@ -507,3 +507,16 @@ Peter: a bridge looks like one piece stacked on a road, not a continuous line; G
 - `CAR_CENTERED = false` is the old code path. It is `static final`, read from the system property `aaroad.centre` ("0" = off), which only the desktop harness sets; on the car the property is absent so it is true.
 - Harness: `RealRender` `RR_CENTRE=before|after` (+ `RR_POINT`, `RR_OFF`): pose 3 m right of the centreline, straight / curve / divided at 5-30 m/s, with and without a route, right and left turn approaches; prints the car's measured lateral offset. Also fixed its `MapView.modulePath` -> `ModPath.modulePath`.
 - Result (m right of centreline, raw pose +3.00): before +3.00 everywhere; after 0.00 on straight, curve, divided, with and without a route; turn approach right 0.00 (120 m), +0.28 (70), +3.16 (40), +4.00 (15, past); left mirrors -4.00.
+
+## 2026-12-07 (off-car emulator rig `emu/`, first GL run)
+*Android emulator API 21 arm64 (ANGLE/SwiftShader GLES 3.1), real Dallas tiles, UDP feed replay. Not Tegra 3, not Dalvik 4.2.2, no Xposed.*
+- New `emu/` (host app, shim, `feed_replay.py` with 5 scenarios, `run.sh`, `sidebyside.py`, `shader_fix_try.sh`, README). `src/` untouched.
+- **Defect:** GPU path does not link on a strict driver: `Precisions of uniform 'uR'/'uRot'/'uCam' differ between VERTEX and FRAGMENT shaders` for GlRoads LINE, FAST, GRID and GlClose. App logs `gpu roads off: shader compile failed` and falls back to software roads. The car log would not say why (`GlProbe.program/shader` do not log the info log).
+- **Suggested fix (not applied):** `mediump` on the shared uniforms in the vertex shaders: GlRoads.java:67, :127, :189, GlClose.java:26. On a patched copy all 7 programs link, "gpu roads on" is logged, and the GL frames render in all 5 scenarios.
+- Unverified: Tegra 3 compile/link, varying packing, precision, timing.
+
+## 2026-12-07 - GL shader link fix and label smear
+
+- Strict GLSL ES 1.00 drivers refused 4 of 7 programs ("Precisions of uniform 'uR' differ between VERTEX and FRAGMENT shaders"): a uniform declared in both stages had highp in the vertex shader and mediump in the fragment shader. Fix: in the fragment shaders only, the shared uniforms are renamed with an F suffix (GlRoads LINE_FS/FAST_FS `uCamF`, `uRF`; GRID_FS `uCamF`, `uRotF`, and the shared FOOT helper; GlClose FS `uCamF`), and the Java looks up and sets each F location wherever the original is set. No precision qualifier and no vertex shader changed.
+- Street labels looked drawn twice on the GPU path: the label atlas was sampled with GL_NEAREST while the quad is drawn at SCALE (0.75) of its texel size, so rows and columns of the halo and fill were dropped unevenly. The label texture is now GL_LINEAR when SCALE != 1.
+- emu/run.sh rebuilds out/aaroad-emu.apk when any ../src or emu/src java file is newer.
