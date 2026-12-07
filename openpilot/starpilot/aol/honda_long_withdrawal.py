@@ -58,9 +58,13 @@ def brake_lateral_current(self, sm, cp, cs, axis, now_ns, *, latched, brake_sour
       source_ns = self.honda_native_first_ns
     elif first is not None and first.longitudinalAllowed:
       self.honda_native_first_ns = 0
+  # Card's parsed edge can still be 0 on the first brake/CANCEL frame: the native-first read set above bridges it,
+  # keeping the 30 ms wait from that read (started is False until a parsed edge anchors honda_brake_ns).
+  bridged = not source_ns and bool(self.honda_native_first_ns)
+  source_ns = source_ns or self.honda_native_first_ns
   native = long_withdrawal_lateral_current(self, sm, cp, cs, axis, now_ns,
     latched=latched, source_ns=source_ns, started=bool(self.honda_brake_ns), require_long_request=True)
-  if native is not None and not native_first:
+  if native is not None and not native_first and not bridged:
     self.honda_brake_ns = source_ns
   if native is None:  # diagnostics only: never read by control logic
     diag.note(self, 'brake', sm, cp, cs, axis, now_ns, latched=latched, source_ns=source_ns,
