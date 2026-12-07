@@ -76,6 +76,7 @@ SIMULATION = "SIMULATION" in os.environ
 TESTING_CLOSET = "TESTING_CLOSET" in os.environ
 
 AOL_STALE_ALERT_NS = STALE_ALERT_NS  # stale carState must last this long before commIssue sounds; commands go at 30 ms
+AOL_LEASE_LATE_TOLERANCE_NS = 15_000_000  # a driver disable may overrun a 30 ms output lease by this much and still end as a plain disable (issue 140)
 LONGITUDINAL_PERSONALITY_MAP = {v: k for k, v in log.LongitudinalPersonality.schema.enumerants.items()}
 
 ThermalStatus = log.DeviceState.ThermalStatus
@@ -1670,6 +1671,24 @@ class SelfdriveD:
       self.aol_stale_alert_deferred = True
       self.aol_fault_reason = 'availabilityPause'
       return True
+    # Issue 140: one late SelfdriveD step during a driver cancel or pedal press, with a fresh carState waiting.
+    # Only when long/ACC was engaged at the start of this step: lateral-only AOL keeps the upstream rule that a
+    # fresh pedal edge after lease expiry is critical (test_held_override_renewal new_edge).
+    # The lease is never renewed; only its lapse stops escalating. fresh_successor already excludes
+    # IMMEDIATE_DISABLE (so cruiseDisabled never reaches here). A user disable is required, SOFT_DISABLE blocks it,
+    # and every disable-type event present must be a whitelisted user disable.
+    if (fresh_successor and getattr(self, 'aol_step_started_enabled', False) and
+        now_ns - proof[3] <= AOL_LEASE_LATE_TOLERANCE_NS and
+        self.events.contains(ET.USER_DISABLE) and not self.events.contains(ET.SOFT_DISABLE) and
+        all(not e.userDisable or (not e.softDisable and not e.immediateDisable and
+            e.name in (EventName.buttonCancel, EventName.pedalPressed)) for e in self.events.to_msg())):
+      self.aol_axis_decision = AxisDecision()
+      self.state_machine.state = log.SelfdriveState.OpenpilotState.disabled
+      self.enabled = self.active = False
+      self.aol_availability_long_inhibit = True
+      if ET.ENABLE in self.state_machine.current_alert_types:
+        self.state_machine.current_alert_types.remove(ET.ENABLE)
+      return True
     # A retained source cannot renew an expired output lease.
     self.aol_axis_decision = AxisDecision()
     was_enabled = self.enabled
@@ -2164,6 +2183,8 @@ class SelfdriveD:
     self.aol_lag_takeover_alert = False
     self.aol_soft_takeover_alert = False
     initial_state = (self.state_machine.state, self.state_machine.soft_disable_timer, self.enabled, self.active)
+    # state_machine.update (below) clears self.enabled on a USER_DISABLE before the axis proof is published.
+    self.aol_step_started_enabled = bool(self.enabled)
     previous_deferred = getattr(self, 'aol_axis_publication_deferred', False)
     self.aol_axis_publication_deferred = False
     self.aol_step_deferral_checked = False
