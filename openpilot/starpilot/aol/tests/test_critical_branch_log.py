@@ -36,3 +36,17 @@ def test_age_expression_failure_never_propagates():
   sd = bare()
   with patch('openpilot.selfdrive.selfdrived.selfdrived.cloudlog'):
     sd._log_aol_critical('native_missing', 0, lambda: dict(wire_age_ns=sd.sm.logMonoTime['aolSafetyWire']))  # no sm
+
+
+def test_flags_logged_as_bools_and_a_failing_flag_expression_keeps_the_log():
+  sd = bare()
+  with patch('openpilot.selfdrive.selfdrived.selfdrived.cloudlog') as log, \
+       patch('openpilot.selfdrive.selfdrived.selfdrived.time.monotonic', side_effect=[10.0, 12.0]):
+    sd._log_aol_critical('authority_lost', 0, lambda: dict(source_age_ns=2_000_000),
+                         lambda: dict(lost_permission=True, upgraded=0, native_lat_allowed=None))
+    sd._log_aol_critical('authority_lost', 0, lambda: dict(source_age_ns=2_000_000),
+                         lambda: dict(x=sd.missing_attribute))
+  first, second = [c.kwargs for c in log.event.call_args_list]
+  assert first['lost_permission'] is True and first['upgraded'] is False and 'native_lat_allowed' not in first
+  assert first['source_age_ns'] == 2.0
+  assert second['flags_error'] is True and second['source_age_ns'] == 2.0

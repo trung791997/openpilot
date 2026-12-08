@@ -1374,7 +1374,7 @@ class SelfdriveD:
   def aol_stale_source_alert_due(source_ns, now_ns):
     return not 0 < source_ns <= now_ns or now_ns - source_ns >= AOL_STALE_ALERT_NS
 
-  def _log_aol_critical(self, branch, now_ns, ages=None):
+  def _log_aol_critical(self, branch, now_ns, ages=None, flags=None):
     """Diagnostic only (never gates anything): name the branch that raised an AOL critical fault.
 
     Route 000000cc--31744ab7a6 (segs 5/18): a one-tick selfdrived stall ended in a red controlsMismatch
@@ -1390,6 +1390,12 @@ class SelfdriveD:
       last[branch] = mono
       fields = {name: round(int(value) / 1e6, 3) for name, value in (ages() if ages else {}).items()
                 if value is not None}
+      # `flags` is a callable returning {name: bool}, logged as-is (route 00000144 seg 8: an authority_lost
+      # red with no record of which loss condition set it).
+      try:
+        fields.update({name: bool(value) for name, value in (flags() if flags else {}).items() if value is not None})
+      except Exception:
+        fields['flags_error'] = True
       cloudlog.event('aol_critical', branch=branch, was_enabled=bool(self.enabled),
                      fault_reason=str(getattr(self, 'aol_fault_reason', '')), **fields)
     except Exception:
@@ -2388,6 +2394,10 @@ class SelfdriveD:
         self.aol_stale_alert_deferred = True
         self.aol_publication_retained_intent = retained_intent
       if self.initialized and (upgraded or lost_active_aol or lost_companion or lost_permission):
+        # Diagnostic only: the raw loss inputs, before lost_active_aol is overwritten below.
+        self.aol_loss_flags = dict(upgraded=bool(upgraded), lost_active_aol=bool(lost_active_aol),
+                                   lost_companion=bool(lost_companion), lost_permission=bool(lost_permission),
+                                   lost_honda_lateral_grant=bool(lost_honda_lateral_grant))
         lost_active_aol = True
         self.aol_authority_lost = True
       elif source_current and not intent.allowedLatch:
@@ -2415,7 +2425,13 @@ class SelfdriveD:
       if self.aol_authority_lost or pause:
         self.events.add(EventName.controlsMismatch)
         self._log_aol_critical('authority_lost' if self.aol_authority_lost else 'transport_pause', now_ns,
-          lambda: dict(source_age_ns=(now_ns - self.aol_car_state_log_ns) if self.aol_car_state_log_ns else None))
+          lambda: dict(source_age_ns=(now_ns - self.aol_car_state_log_ns) if self.aol_car_state_log_ns else None),
+          lambda: dict(getattr(self, 'aol_loss_flags', {}),
+                       prev_lat=previous.lateral_active, prev_long=previous.longitudinal_active,
+                       native_lat_allowed=native.lateralAllowed if native is not None else None,
+                       native_long_allowed=native.longitudinalAllowed if native is not None else None,
+                       driver_override=driver_override, brake=CS.brakePressed, gas=CS.gasPressed,
+                       steering_pressed=CS.steeringPressed, cruise_enabled=CS.cruiseState.enabled))
         lost_active_aol |= pause
     was_enabled = self.enabled
     if self.aol_replay and source_current and was_enabled and (
