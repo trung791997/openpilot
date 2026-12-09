@@ -8,8 +8,9 @@ import java.nio.FloatBuffer;
 // The close-up look on the GPU layer (GlRoads): the scene's CloseUp detail in its own two buffers, drawn in
 // CloseView.passes' order between the bridges and the carpet, as the view draws it in software.
 //
-// Each segment is a quad of 4 corners, 9 floats a corner: a.e, a.n, b.e, b.n; across (-1, 1), end (0, 1), metres
-// along at a (mod the dash period); the heights at a and b. The vertex shader turns the ends into the car's frame as
+// Each segment is a quad of 4 corners, 11 floats a corner: a.e, a.n, b.e, b.n; across (-1, 1), end (0, 1), metres
+// along at a (mod the dash period); the heights at a and b; the shape codes at a and b (CloseUp.code: width scale and
+// kerb alpha, read only while Pass.taper is on). The vertex shader turns the ends into the car's frame as
 // GlRoads' does, then lifts each by its height: a point hd display metres up is drawn where the camera's ray through
 // it meets the ground (CloseUp.lift), and the half width grows by the same factor. The fragment shader is GlRoads'
 // without the carpet, plus dashes: a fragment more than ON past each PERIOD along is dropped.
@@ -22,14 +23,19 @@ final class GlClose implements CloseView.Pass {
   private static final int MAX_QUADS = 16384;  // GlRoads': the index buffer's quads
 
   private static final String VS =
-      "uniform mat4 uP; uniform vec4 uW; uniform vec4 uV; uniform vec4 uCam; uniform float uR; uniform vec4 uH;\n"
-      + "attribute vec4 aSeg; attribute vec3 aC; attribute vec2 aH;\n"
-      + "varying vec2 vPA; varying vec2 vU; varying float vL; varying float vW; varying float vNum;\n"
-      + "varying float vR; varying float vAl; varying float vK;\n"
+      "uniform mat4 uP; uniform vec4 uW; uniform vec4 uV; uniform vec4 uCam; uniform float uR; uniform vec4 uH; uniform vec4 uTp;\n"
+      + "attribute vec4 aSeg; attribute vec3 aC; attribute vec2 aH; attribute vec2 aT;\n"
+      // 4 varying rows (GLSL ES 1.00 guarantees 8; the old Tegra may not pack): vA = (vPA, vU), vB = (vL, vW, vNum, vAl),
+      // vC = (vRs, vKs), vK. Declared mediump in both stages, as the fragment shader reads them.
+      + "varying mediump vec4 vA; varying mediump vec4 vB; varying mediump vec4 vC; varying mediump float vK;\n"
       + "vec2 car(vec2 p) { return vec2(uW.x * p.x - uW.y * p.y + uW.z, uW.y * p.x + uW.x * p.y + uW.w); }\n"
       // uH: x display metres up per world metre of height (0 on the ground), y the camera's height, z its foot's z
       + "float up(float h) { return uH.y / max(uH.y - h * uH.x, 1.0); }\n"
       + "vec2 lift(vec2 p, float s) { return vec2(p.x * s, uH.z + (p.y - uH.z) * s); }\n"
+      // uTp: x the base half-width source (display metres, 0 = shapes off), y the floor, z the added width, w 1 = kerb fade
+      // a shape code is width * 32 * 16 + kerb * 15 (CloseUp.code); the flat looks' tapered ends and fading kerbs
+      + "float shW(float c) { return floor(c / 16.0 + 0.001) / 32.0; }\n"
+      + "float shK(float c) { return (c - floor(c / 16.0 + 0.001) * 16.0) / 15.0; }\n"
       + "void main() {\n"
       + "  float sa = up(aH.x), sb = up(aH.y);\n"
       + "  vec2 a = lift(car(aSeg.xy), sa), b = lift(car(aSeg.zw), sb), d = b - a;\n"
@@ -37,36 +43,51 @@ final class GlClose implements CloseView.Pass {
       + "  vec2 u = l > 1e-5 ? d / l : vec2(1.0, 0.0);\n"
       + "  vec2 e = aC.y < 0.5 ? a : b;\n"
       + "  float w = abs(uCam.z * e.y + 1.0);\n"
-      + "  vR = uR * max(sa, sb);\n"
+      + "  float sm = max(sa, sb);\n"
+      + "  float ra = uR, rb = uR, ka = 1.0, kb = 1.0, s0 = sm, s1 = sm;\n"
+      + "  if (uTp.x > 0.0) {\n"
+      + "    ra = (max(uTp.y, uTp.x * shW(aT.x)) + uTp.z) * 0.5; rb = (max(uTp.y, uTp.x * shW(aT.y)) + uTp.z) * 0.5;\n"
+      + "    if (uTp.w > 0.5) { ka = shK(aT.x); kb = shK(aT.y); }\n"
+      + "    s0 = sa; s1 = sb;\n"
+      + "  }\n"
+      + "  vec2 rs = vec2(ra * s0, rb * s1);\n"
+      + "  float vR = max(rs.x, rs.y);\n"
       + "  float m = vR + 2.0 * (w / uCam.x + w * w * abs(uCam.w) * 2.0);\n"
       + "  vec2 p = e + u * (aC.y < 0.5 ? -m : m) + vec2(-u.y, u.x) * (aC.x * m);\n"
-      + "  vPA = p - a; vU = u; vL = l;\n"
-      + "  vAl = aC.z; vK = length(uW.xy) * 0.5 * (sa + sb);  // display metres per world metre here\n"
+      + "  vA = vec4(p - a, u);\n"
+      + "  vC = vec4(rs, ka, kb);\n"
+      + "  vK = length(uW.xy) * 0.5 * (sa + sb);  // display metres per world metre here\n"
       + "  vec4 c = uP * vec4(p, 0.0, 1.0);\n"
-      + "  vW = c.w; vNum = uV.x * p.x + uV.y * p.y + uV.z;\n"
+      + "  vB = vec4(l, c.w, uV.x * p.x + uV.y * p.y + uV.z, aC.z);\n"
       + "  gl_Position = c;\n"
       + "}\n";
 
   private static final String FS =
       "precision mediump float;\n"
-      + "uniform vec4 uColor; uniform vec4 uCam; uniform vec2 uDash;\n"
-      + "varying vec2 vPA; varying vec2 vU; varying float vL; varying float vW; varying float vNum;\n"
-      + "varying float vR; varying float vAl; varying float vK;\n"
-      + "vec2 c2(float w, float num) { float dz = w * w * uCam.w; return vec2((num / w * uCam.z - uCam.y) / uCam.x * dz, dz); }\n"
+      + "uniform vec4 uColor; uniform vec4 uCamF; uniform vec2 uDash; uniform float uButt;\n"
+      + "varying mediump vec4 vA; varying mediump vec4 vB; varying mediump vec4 vC; varying mediump float vK;\n"
+      + "vec2 c2(float w, float num) { float dz = w * w * uCamF.w; return vec2((num / w * uCamF.z - uCamF.y) / uCamF.x * dz, dz); }\n"
       + "void main() {\n"
+      + "  vec2 vPA = vA.xy, vU = vA.zw, vRs = vC.xy, vKs = vC.zw;\n"
+      + "  float vL = vB.x, vW = vB.y, vNum = vB.z, vAl = vB.w;\n"
       + "  float t = dot(vPA, vU), tc = clamp(t, 0.0, vL);\n"
       // uDash: x the period, y the dash, in world metres; x 0 solid
       + "  if (uDash.x > 0.0 && (t < 0.0 || t > vL || mod(vAl + tc / vK, uDash.x) > uDash.y)) discard;\n"
+      // uButt 1: a road line's first and last segments (vAl 1 / 2 / 3 = start / end / both, CloseUp's end flags) end square
+      + "  if (uButt > 0.5 && ((mod(floor(vAl + 0.5), 2.0) > 0.5 && t < 0.0) || (vAl > 1.5 && t > vL))) discard;\n"
       + "  vec2 g = vPA - vU * tc;\n"
       + "  float d = length(g);\n"
       + "  vec2 n = g / max(d, 1e-3);\n"
-      + "  float fp = length(vec2(n.x * vW / uCam.x, dot(n, c2(vW, vNum))));\n"
-      + "  float a = clamp((vR - d) / max(fp, 1e-3) + 0.5, 0.0, 1.0);\n"
+      + "  float fp = length(vec2(n.x * vW / uCamF.x, dot(n, c2(vW, vNum))));\n"
+      // the radius and the kerb alpha run linearly from a's to b's (equal at both ends unless Pass.taper is on)
+      + "  float u = tc / max(vL, 1e-5);\n"
+      + "  float r = mix(vRs.x, vRs.y, u);\n"
+      + "  float a = clamp((r - d) / max(fp, 1e-3) + 0.5, 0.0, 1.0) * mix(vKs.x, vKs.y, u);\n"
       + "  if (a <= 0.0) discard;\n"
       + "  gl_FragColor = vec4(uColor.rgb, uColor.a * a);\n"
       + "}\n";
 
-  private int prog, pP, pW, pV, pCam, pR, pH, pColor, pDash, aSeg, aC, aH;
+  private int prog, pP, pW, pV, pCam, pCamF, pR, pH, pColor, pDash, pButt, pTp, aSeg, aC, aH, aT;
   private int vbo, back;
   private int capV, capB;  // each buffer's store, bytes: a high-water mark, only ever grown
   private int ptrPage = -1;  // the 16384-quad page the attribute pointers are set for in this pass; -1 none
@@ -83,20 +104,24 @@ final class GlClose implements CloseView.Pass {
 
   // On the GL thread with the context current: false if the program did not build (the close-up look stays off).
   boolean setup() {
-    prog = GlProbe.program(VS, FS);
-    if (prog == 0) return false;
+    prog = build(VS, FS);
+    if (prog == 0) return false;  // GlRoads then drops the close-up (close = null) and draws the flat map without it
     pP = GLES20.glGetUniformLocation(prog, "uP");
     pW = GLES20.glGetUniformLocation(prog, "uW");
     pV = GLES20.glGetUniformLocation(prog, "uV");
     pCam = GLES20.glGetUniformLocation(prog, "uCam");
+    pCamF = GLES20.glGetUniformLocation(prog, "uCamF");
     pR = GLES20.glGetUniformLocation(prog, "uR");
     pH = GLES20.glGetUniformLocation(prog, "uH");
     pColor = GLES20.glGetUniformLocation(prog, "uColor");
     pDash = GLES20.glGetUniformLocation(prog, "uDash");
+    pButt = GLES20.glGetUniformLocation(prog, "uButt");
+    pTp = GLES20.glGetUniformLocation(prog, "uTp");
     aSeg = GLES20.glGetAttribLocation(prog, "aSeg");
     aC = GLES20.glGetAttribLocation(prog, "aC");
     aH = GLES20.glGetAttribLocation(prog, "aH");
-    if (aSeg < 0 || aC < 0 || aH < 0) return false;
+    aT = GLES20.glGetAttribLocation(prog, "aT");
+    if (aSeg < 0 || aC < 0 || aH < 0 || aT < 0) return false;
     int[] b = new int[2];
     GLES20.glGenBuffers(2, b, 0);
     vbo = b[0];
@@ -106,6 +131,39 @@ final class GlClose implements CloseView.Pass {
     buf = ByteBuffer.allocateDirect(PACK_SEGS * 4 * STRIDE).order(ByteOrder.nativeOrder());
     fb = buf.asFloatBuffer();
     return GLES20.glGetError() == GLES20.GL_NO_ERROR;
+  }
+
+  // GlProbe.program with the failure logged (GlProbe's returns 0 silently): the shader or link info log goes to Xlog.
+  private static int build(String vs, String fs) {
+    int v = shader(GLES20.GL_VERTEX_SHADER, vs), f = shader(GLES20.GL_FRAGMENT_SHADER, fs);
+    if (v == 0 || f == 0) return 0;
+    int p = GLES20.glCreateProgram();
+    GLES20.glAttachShader(p, v);
+    GLES20.glAttachShader(p, f);
+    GLES20.glLinkProgram(p);
+    int[] ok = new int[1];
+    GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0);
+    if (ok[0] == 0) {
+      Xlog.log("aaroad: close-up program link failed: " + GLES20.glGetProgramInfoLog(p));
+      GLES20.glDeleteProgram(p);
+      return 0;
+    }
+    return p;
+  }
+
+  private static int shader(int type, String src) {
+    int s = GLES20.glCreateShader(type);
+    GLES20.glShaderSource(s, src);
+    GLES20.glCompileShader(s);
+    int[] ok = new int[1];
+    GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0);
+    if (ok[0] == 0) {
+      Xlog.log("aaroad: close-up " + (type == GLES20.GL_VERTEX_SHADER ? "vertex" : "fragment") + " shader failed: "
+          + GLES20.glGetShaderInfoLog(s));
+      GLES20.glDeleteShader(s);
+      return 0;
+    }
+    return s;
   }
 
   // Whether s's own detail is up (GlRoads fades the flat overpasses only then, so one is always drawn).
@@ -193,20 +251,35 @@ final class GlClose implements CloseView.Pass {
     ik = f.ik;
     ptrPage = -1;
     GLES20.glUseProgram(prog);
+    GLES20.glUniform1f(pButt, 0);
+    GLES20.glUniform4f(pTp, 0, 0, 0, 0);
     GLES20.glUniformMatrix4fv(pP, 1, false, proj, 0);
     GLES20.glUniform4f(pW, ch * ik, sh * ik, (-ce * ch + cn * sh) * ik, (-ce * sh - cn * ch) * ik);
     GLES20.glUniform4f(pV, v0, v1, v2, 0);
     GLES20.glUniform4f(pCam, v0, v1, v7, qa);
+    GLES20.glUniform4f(pCamF, v0, v1, v7, qa);
     GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
     GLES20.glEnableVertexAttribArray(aSeg);
     GLES20.glEnableVertexAttribArray(aC);
     GLES20.glEnableVertexAttribArray(aH);
+    GLES20.glEnableVertexAttribArray(aT);
   }
 
   private void end() {
     GLES20.glDisableVertexAttribArray(aSeg);
     GLES20.glDisableVertexAttribArray(aC);
     GLES20.glDisableVertexAttribArray(aH);
+    GLES20.glDisableVertexAttribArray(aT);
+  }
+
+  @Override
+  public void butt(boolean on) {
+    GLES20.glUniform1f(pButt, on ? 1 : 0);
+  }
+
+  @Override
+  public void taper(float base, float floor, float add, boolean kerb) {
+    GLES20.glUniform4f(pTp, Math.max(0, base), floor, add, kerb ? 1 : 0);
   }
 
   @Override
@@ -228,6 +301,7 @@ final class GlClose implements CloseView.Pass {
         GLES20.glVertexAttribPointer(aSeg, 4, GLES20.GL_FLOAT, false, STRIDE, base * 4 * STRIDE);
         GLES20.glVertexAttribPointer(aC, 3, GLES20.GL_FLOAT, false, STRIDE, base * 4 * STRIDE + 16);
         GLES20.glVertexAttribPointer(aH, 2, GLES20.GL_FLOAT, false, STRIDE, base * 4 * STRIDE + 28);
+        GLES20.glVertexAttribPointer(aT, 2, GLES20.GL_FLOAT, false, STRIDE, base * 4 * STRIDE + 36);
         ptrPage = page;
       }
       GLES20.glDrawElements(GLES20.GL_TRIANGLES, q * 6, GLES20.GL_UNSIGNED_SHORT, (st - base) * 12);

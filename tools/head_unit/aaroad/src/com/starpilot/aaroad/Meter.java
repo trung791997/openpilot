@@ -39,13 +39,13 @@ final class Meter {
         try {
           ViewGroup navi = navi(v);
           if (navi == null || mapped.containsKey(navi)) return;
-          mapped.put(navi, Boolean.TRUE);
-          if (!(navi.getParent() instanceof ViewGroup)) return;
+          if (!(navi.getParent() instanceof ViewGroup)) return;  // not attached yet: retry on a later text
           ViewGroup root = (ViewGroup) navi.getParent();
           String pkg = v.getResources().getResourcePackageName(v.getId());
           MapView map = new MapView(root.getContext(), navi, pkg);
           root.addView(map, 0,
               new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+          mapped.put(navi, Boolean.TRUE);  // only once the map is in: a throw before this retries on the next text
           // The roads on the GPU, under the map (Peter 2026-10-30); without it the map draws them itself as before.
           if (MapView.GPU) {
             try {

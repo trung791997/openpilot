@@ -270,7 +270,9 @@ final class Under {
       }
     }
     if (!seed || !risk) return OWN;
-    for (int pass = 0; pass < 8; pass++) {
+    // each pass grows the chain by at least one piece along (its order in CAND decides how many more); the flat look's tapered
+    // ends cut a run into up to two more pieces, so the cap is 4x what it was
+    for (int pass = 0; pass < 32; pass++) {
       boolean grew = false;
       for (int a = 0; a < nc; a++) {
         int i = CAND[a], o = i * CloseUp.SEG;

@@ -29,7 +29,7 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
 
   @Override
   public void initZygote(StartupParam startupParam) {
-    MapView.modulePath = startupParam.modulePath;  // the map's car icon is read from the module apk
+    ModPath.modulePath = startupParam.modulePath;  // the map's car icon is read from the module apk
   }
 
   @Override
@@ -63,37 +63,51 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
     } catch (Throwable t) {
       Xlog.log("aaroad: aa vendor tunnel hook failed: " + t);
     }
-    Class<?> nfm = XposedHelpers.findClass(NFM, lpparam.classLoader);
+    final Class<?> nfm;
+    try {
+      nfm = XposedHelpers.findClass(NFM, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("aaroad: " + NFM + " not found: " + t);
+      return;
+    }
 
-    XposedHelpers.findAndHookMethod(nfm, "setGuidancePointName", new XC_MethodHook() {
-      @Override
-      protected void afterHookedMethod(MethodHookParam param) {
-        try {
-          String road = road(param.thisObject);
-          if (road != null) param.setResult(encode(road, charset(param.thisObject)));
-        } catch (Throwable t) {
-          Xlog.log(t);
+    try {
+      XposedHelpers.findAndHookMethod(nfm, "setGuidancePointName", new XC_MethodHook() {
+        @Override
+        protected void afterHookedMethod(MethodHookParam param) {
+          try {
+            String road = road(param.thisObject);
+            if (road != null) param.setResult(encode(road, charset(param.thisObject)));
+          } catch (Throwable t) {
+            Xlog.log(t);
+          }
         }
-      }
-    });
+      });
+    } catch (Throwable t) {
+      Xlog.log("aaroad: hook setGuidancePointName failed: " + t);
+    }
 
-    XposedHelpers.findAndHookMethod(nfm, "setNavGuide",
-        "com.mitsubishielectric.ada.appservice.navigation.NavGuide", new XC_MethodHook() {
-      @Override
-      protected void afterHookedMethod(MethodHookParam param) {
-        try {
-          String road = road(param.thisObject);
-          if (road == null) return;
-          String cs = charset(param.thisObject);
-          int code = "UTF-16BE".equals(cs) ? 1 : "GB18030".equals(cs) ? 2 : 0;
-          Object guide = param.args[0];
-          XposedHelpers.callMethod(guide, "setGuidanceRoadNameCode", code);
-          XposedHelpers.callMethod(guide, "setGuidanceRoadNameNum", fit(road, cs).length());
-        } catch (Throwable t) {
-          Xlog.log(t);
+    try {
+      XposedHelpers.findAndHookMethod(nfm, "setNavGuide",
+          "com.mitsubishielectric.ada.appservice.navigation.NavGuide", new XC_MethodHook() {
+        @Override
+        protected void afterHookedMethod(MethodHookParam param) {
+          try {
+            String road = road(param.thisObject);
+            if (road == null) return;
+            String cs = charset(param.thisObject);
+            int code = "UTF-16BE".equals(cs) ? 1 : "GB18030".equals(cs) ? 2 : 0;
+            Object guide = param.args[0];
+            XposedHelpers.callMethod(guide, "setGuidanceRoadNameCode", code);
+            XposedHelpers.callMethod(guide, "setGuidanceRoadNameNum", fit(road, cs).length());
+          } catch (Throwable t) {
+            Xlog.log(t);
+          }
         }
-      }
-    });
+      });
+    } catch (Throwable t) {
+      Xlog.log("aaroad: hook setNavGuide failed: " + t);
+    }
     XC_MethodHook streetOnly = new XC_MethodHook() {
       @Override
       protected void beforeHookedMethod(MethodHookParam param) {
@@ -119,21 +133,29 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
     };
     for (String m : new String[] {"setPresentLocationName", "setPresentLocationNameCharacterNum",
                                   "setPresentLocationNameState"}) {
-      XposedHelpers.findAndHookMethod(nfm, m, streetOnly);
+      try {
+        XposedHelpers.findAndHookMethod(nfm, m, streetOnly);
+      } catch (Throwable t) {
+        Xlog.log("aaroad: hook " + m + " failed: " + t);
+      }
     }
 
-    XposedHelpers.findAndHookMethod(nfm, "onNextTurn", String.class, int.class, int.class, byte[].class,
-        int.class, int.class, new XC_MethodHook() {
-      @Override
-      protected void beforeHookedMethod(MethodHookParam param) {
-        // the raw text too: a turn with no street (2026-10-30, parking lot) left no way to tell what the phone sent
-        // once a change: the phone repeats the same turn text every second or so (the I-35 drive logged 5,677 of them)
-        String raw = (String) param.args[0], line = street(raw) + "\u0000" + raw;
-        if (line.equals(lastStreetLine)) return;
-        lastStreetLine = line;
-        Xlog.log("aaroad: street \"" + street(raw) + "\" from \"" + raw + "\"");
-      }
-    });
+    try {
+      XposedHelpers.findAndHookMethod(nfm, "onNextTurn", String.class, int.class, int.class, byte[].class,
+          int.class, int.class, new XC_MethodHook() {
+        @Override
+        protected void beforeHookedMethod(MethodHookParam param) {
+          // the raw text too: a turn with no street (2026-10-30, parking lot) left no way to tell what the phone sent
+          // once a change: the phone repeats the same turn text every second or so (the I-35 drive logged 5,677 of them)
+          String raw = (String) param.args[0], line = street(raw) + "\u0000" + raw;
+          if (line.equals(lastStreetLine)) return;
+          lastStreetLine = line;
+          Xlog.log("aaroad: street \"" + street(raw) + "\" from \"" + raw + "\"");
+        }
+      });
+    } catch (Throwable t) {
+      Xlog.log("aaroad: hook onNextTurn failed: " + t);
+    }
 
     // Panel off (Peter 2026-11-07 drive): each turn it sends makes Honda Hack's receiver in the cluster process
     // re-read its settings three times on the cluster's main thread, each read starting a thread. At 17:54 one of

@@ -263,13 +263,17 @@ public class GlCullTest {
 
     void pack(ByteBuffer bytes) {
       FloatBuffer fb = bytes.asFloatBuffer();
-      float[] tmp = new float[4 * 7];
+      float[] tmp = new float[4 * GlCull.FLOATS];
       for (int i = 0; i < cPts.length; i++) {
         float[] q = cPts[i];
-        double along = cAt[i];
+        double along = cAt[i], tot = 0;
+        for (int j = 0; j + 3 < q.length; j += 2) {
+          double de = q[j + 2] - q[j], dn = q[j + 3] - q[j + 1];
+          tot += Math.sqrt(de * de + dn * dn);
+        }
         for (int j = 0; j + 3 < q.length; j += 2) {
           for (int c = 0; c < 4; c++) {
-            int o = c * 7;
+            int o = c * GlCull.FLOATS;
             tmp[o] = q[j];
             tmp[o + 1] = q[j + 1];
             tmp[o + 2] = q[j + 2];
@@ -277,6 +281,8 @@ public class GlCullTest {
             tmp[o + 4] = (c & 1) == 0 ? -1 : 1;
             tmp[o + 5] = c >> 1;
             tmp[o + 6] = (float) along;
+            tmp[o + 7] = (float) (along - cAt[i]);  // P2: metres from the piece's start, and to its end
+            tmp[o + 8] = (float) ((float) tot - (along - cAt[i]));
           }
           fb.put(tmp);
           along += Math.hypot(q[j + 2] - q[j], q[j + 3] - q[j + 1]);

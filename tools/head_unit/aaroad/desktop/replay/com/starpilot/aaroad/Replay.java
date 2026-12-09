@@ -31,7 +31,7 @@ public final class Replay {
 
   public static void main(String[] a) throws Exception {
     File passF = new File(a[0]), tilesDir = new File(a[1]), out = new File(a[3]);
-    MapView.modulePath = a[2];
+    ModPath.modulePath = a[2];
     MapView.GPU = false;
     double xla = Double.parseDouble(System.getProperty("x.lat", "33.1168")), xlo = Double.parseDouble(System.getProperty("x.lon", "-96.6703"));
     double pngT = Double.parseDouble(System.getProperty("png.t", "-1"));

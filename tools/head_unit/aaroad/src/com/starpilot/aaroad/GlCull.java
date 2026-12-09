@@ -14,7 +14,8 @@ import java.nio.FloatBuffer;
 // frame a candidate's centre is turned into the car's frame and dropped if its reach misses the view box; the old
 // corner test, written without the calls, runs on the rest, in buffer order, so the runs drawn are the same as before.
 final class GlCull {
-  static final int FLOATS = 7, STRIDE = FLOATS * 4;  // per corner: a.e, a.n, b.e, b.n, across, end, along at a
+  // per corner: a.e, a.n, b.e, b.n, across, end, along at a, then (P2 DECK_END_TAPER) metres from the piece's start to a and from a to its end
+  static final int FLOATS = 9, STRIDE = FLOATS * 4;
   // display metres past the view box's circle; more than half the widest road plus the float error of the tests
   static final float MARGIN = 60;
   static final float SLACK = 1.3f;  // the candidates' circle against the view's: rebuilt once the view moves 0.3 of it
@@ -42,7 +43,7 @@ final class GlCull {
   final int[] cStart, cCount;  // each piece's first segment in the buffer and its segments
   private final float[] bx0, by0, bx1, by1, cx, cy, cr;  // box, centre, and the radius the old test can reach
   private final float[][] pts;
-  private final float[] at;
+  private final float[] at, len;  // len: each piece's own length in metres (the sum of its segments)
 
   // the cull's result: runs of neighbouring pieces, group g's from rFrom[g] to rFrom[g + 1]
   final int[] rStart, rLen, rFrom;
@@ -77,6 +78,7 @@ final class GlCull {
     cr = new float[n];
     pts = new float[n][];
     at = new float[n];
+    len = new float[n];
     int k = 0, sg = 0;
     int[] ids = new int[Math.max(roadPts.length, routePts.length)];
     float diag = 0;
@@ -108,6 +110,12 @@ final class GlCull {
         cr[k] = d / 2 * ROOT2;
         pts[k] = p[i];
         at[k] = a[i];
+        double tl = 0;
+        for (int q = 0; q + 3 < p[i].length; q += 2) {
+          double de = p[i][q + 2] - p[i][q], dn = p[i][q + 3] - p[i][q + 1];
+          tl += Math.sqrt(de * de + dn * dn);
+        }
+        len[k] = (float) tl;
         cStart[k] = sg;
         cCount[k] = p[i].length / 2 - 1;
         sg += cCount[k++];
@@ -163,7 +171,7 @@ final class GlCull {
     int per = 4 * FLOATS, room = tmp.length / per * per, o = 0;
     for (int i = 0; i < count; i++) {
       float[] q = pts[i];
-      double along = at[i];
+      double along = at[i], tot = len[i];
       for (int j = 0; j + 3 < q.length; j += 2) {
         if (o == room) {
           fb.put(tmp, 0, o);
@@ -178,6 +186,8 @@ final class GlCull {
           tmp[o + 4] = (c & 1) == 0 ? -1 : 1;
           tmp[o + 5] = c >> 1;
           tmp[o + 6] = al;
+          tmp[o + 7] = (float) (along - at[i]);
+          tmp[o + 8] = (float) (tot - (along - at[i]));
           o += FLOATS;
         }
         double de = be - ae, dn = bn - an;

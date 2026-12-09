@@ -14,12 +14,26 @@ fed by the comma device running openpilot. It shows:
   white maneuver arrow on the map.
 
 This branch holds only that feature, taken from a working openpilot fork
-(`trung791997/openpilot`, commit `5044693486`; first extracted at `f5738be617`). It is meant to be read by a person or an LLM porting
+(`trung791997/openpilot`, commit `000e3fa449`; earlier snapshots at `5044693486` and `f5738be617`). It is meant to be read by a person or an LLM porting
 the feature into another fork. File paths match the source fork, so they map one to one.
 
 **Status.** It runs on one car. Most of the code has static and desktop tests only. The comments
 record what was seen on the car and what was not. It is not a drop-in package: the comma side
 depends on modules from the source fork (see "Comma side").
+
+## What's new since `5044693486`
+
+- Bridges drawn as continuous decks; flat close-up decks with tapered ends.
+- Car centred on the map.
+- Nav cards: long names ellipsised, a "then" row for the next maneuver, speed sign sized to the card.
+- GL fixes: shader link failure on the car (fragment uniforms `uCamF`/`uRF`/`uRotF`), `GL_LINEAR` label atlas, and
+  fill-rate cuts (`GRID_LINES`, `ROAD_FAST`, render scale 0.75).
+- openpilot's planned path on the map (`Lateral`, `ModPath`).
+- Stop signs, roundabouts with exit numbers, and U-turns.
+- Robustness: a try/catch per hook, `Meter` retries a late meter page.
+- Feed: pose stamped at send time, flags in the 1 Hz state datagram, traffic tiles resent every 300 s.
+- Comma side: `hu_feed` falls back to Mapbox speed limits when no other source has one.
+- Tooling: the emulator rig (`emu/`) and the real-tile desktop renderer (`desktop/render_real.sh`).
 
 ## Demo
 
@@ -60,49 +74,115 @@ the car.
 An Xposed module written in plain Java, with no Gradle. `tools/head_unit/aaroad/README.md` has the
 full details.
 
-**Build your own apk.** No apk is published; build it yourself (about a minute). You need a JDK (17 works),
-`python3`, the Android SDK command-line tools, and the Xposed API jar.
+### Build the Xposed module (`aaroad.apk`)
+
+No apk is published; build it yourself. It takes about a minute and needs no Gradle or Android Studio.
+
+**Prerequisites**
+
+| Tool | Notes |
+|---|---|
+| JDK 17 | `javac`, `keytool`. On macOS: `brew install openjdk@17`, then `export PATH=$(brew --prefix openjdk@17)/bin:$PATH` |
+| Android SDK | build-tools `34.0.0` and platform `android-17` (the head unit runs Android 4.2.2, API 17) |
+| Xposed API 82 jar | compile-only; Honda Hack's bridge provides it at run time |
+| `python3`, `curl`, `zip` | used by `build.sh` and the setup steps |
+
+**1. Install the SDK pieces** (`sdkmanager` ships with Android's command-line tools; Android Studio's SDK works too):
 
 ```bash
-# 1. Android SDK: build-tools 34.0.0 and the API 17 platform (sdkmanager is in Android's command-line tools)
-export SDK=$HOME/android-sdk
+export SDK=$HOME/android-sdk          # or $HOME/Library/Android/sdk on a Mac with Android Studio
 sdkmanager --sdk_root=$SDK "build-tools;34.0.0" "platforms;android-17"
+```
 
-# 2. Xposed API 82 (compile-only; the device's Xposed provides it at runtime)
+**2. Fetch the Xposed API jar:**
+
+```bash
 export XPOSED_JAR=$HOME/api-82.jar
 curl -L -o $XPOSED_JAR https://api.xposed.info/de/robv/android/xposed/api/82/api-82.jar
+```
 
-# 3. Build: writes tools/head_unit/aaroad/out/aaroad.apk
+**3. Build** (from the repo root, or `cd tools/head_unit/aaroad && ./build.sh`):
+
+```bash
 tools/head_unit/aaroad/build.sh
 ```
 
-`build.sh` puts build-tools on `PATH` itself (`aapt`, `d8`, `zipalign`, `apksigner`); `javac` and `keytool` come
-from your JDK. Without `SDK` / `XPOSED_JAR` set it looks in `/tmp/hu/sdk` and `/tmp/hu/api-82.jar`. The turn-card
-arrows are copied in from `openpilot/starpilot/ui/assets/navigation/` (included on this branch; set `NAV=` to use
-your own).
+The apk lands at `tools/head_unit/aaroad/out/aaroad.apk`.
 
-The first build makes `tools/head_unit/aaroad/debug.keystore` (git-ignored). Keep it: Android refuses an update
-signed with a different key, so losing it means uninstalling before the next install. An apk someone else built
-is signed with their key, so switching between builds also needs an uninstall first.
+**Environment variables read by `build.sh`**
 
-**Install.** Run `adb install` on the apk, then reboot the head unit (Xposed modules load in zygote).
-To uninstall, run `pm uninstall cn.autohack.coolui`, then reboot.
+| Variable | Default | Meaning |
+|---|---|---|
+| `SDK` | `/tmp/hu/sdk` | Android SDK root; must hold `build-tools/34.0.0` and `platforms/android-17` |
+| `XPOSED_JAR` | `/tmp/hu/api-82.jar` | Xposed API 82 jar |
+| `NAV` | `../../../openpilot/starpilot/ui` | where the turn-card arrows come from (`navigation-assets.json` and its PNGs; included on this branch) |
 
-**Code layout** (`src/com/starpilot/aaroad/`):
+**What `build.sh` does**, in order (it stops at the first error, `set -eo pipefail`):
 
-- `Hook.java` is the entry point. It hooks the Mitsubishi Android Auto app.
-- `Meter.java` and `Panel.java` add the map into Honda Hack's meter page.
+1. Deletes `out/`.
+2. `javac -source 8 -target 8` over `src/`, against `android.jar` (API 17) and the Xposed jar. Errors go to
+   `out/javac.log`, and the script prints `build.sh: javac FAILED`; read that log first.
+3. `d8 --min-api 17` turns the classes into `classes.dex`.
+4. Copies `assets/` and the nav arrows into `out/assets/`.
+5. `aapt package` with `AndroidManifest.xml` and `res/`, then adds `classes.dex`.
+6. `zipalign -f 4`.
+7. Creates `debug.keystore` if missing (RSA 2048, alias `aaroad`, store and key password `android`).
+8. `apksigner` signs with v1 and v2 schemes (min SDK 17) and verifies the result.
+
+`build.sh` puts build-tools on `PATH` itself; `javac` and `keytool` come from your JDK.
+
+**Keep the keystore.** The first build writes `tools/head_unit/aaroad/debug.keystore` (git-ignored). Android refuses an
+update signed with a different key, so keep that file to upgrade in place. If you lose it, or switch to an apk someone
+else built, uninstall the old one first. Never commit a keystore.
+
+**Install** (head unit in Park):
+
+```bash
+adb install -r tools/head_unit/aaroad/out/aaroad.apk
+```
+
+Then reboot the head unit: Xposed modules load in zygote, so a new apk takes effect only after a reboot.
+To remove it, run `pm uninstall cn.autohack.coolui` on the head unit, then reboot.
+
+**Logs:** `/data/data/cn.autohack.hondahack/log/error.log` (needs `su`).
+
+**Tests.** `test/*.java` are plain-Java tests that run against stub Android classes on a desktop JDK (one `main` per
+test class). `MapReplayBench` needs a bench harness that is not included. See `tools/head_unit/aaroad/README.md`.
+
+**Emulator rig** (`tools/head_unit/aaroad/emu/`). Runs the drawing code in an Android emulator (AVD `aaroad_hu`)
+without Xposed and replays recorded feeds:
+
+```bash
+tools/head_unit/aaroad/emu/run.sh <cruise|overpass|right-turn|left-turn|gps-stale-brake|all> <sw|gl|glfix|all> [OUTDIR]
+```
+
+Screenshots go to `OUTDIR/shots/<scenario>_<mode>.png`. It is API 21 ART on SwiftShader, not the car's Dalvik on
+Tegra 3, so it catches logic and shader errors but not the car's speed. See `emu/README.md`.
+
+**Desktop renderers** (`tools/head_unit/aaroad/desktop/`). `render.sh` rebuilds the demo images above from a
+synthetic scene. `render_real.sh TILES_DIR OUT_DIR WORK_DIR [filter] [crossings]` renders real Mapbox tiles you
+fetched yourself (`fetch_real_tiles.py`; your own token, read from your environment). Both need JDK 17,
+`ANDROID_JAR`, and `XPOSED_JAR` (or `XPOSED_STUB_SRC`). See `desktop/README.md`.
+
+### Code layout (`src/com/starpilot/aaroad/`)
+
+- `Hook.java` is the entry point. It hooks the Mitsubishi Android Auto app, with a try/catch around each hook so
+  one failure does not take the others down.
+- `Meter.java` and `Panel.java` add the map into Honda Hack's meter page (`Meter` retries if the page is late).
 - `Feed.java` receives the comma feed (UDP, or frames handed over by `VendorTunnel`).
 - `VendorTunnel.java` binds to the Mitsubishi AA app's raw vendor channel (13) in the main androidauto
   process only (not `:logoutprocess`), strips the 2-byte `SP` (0x5350) prefix and passes each JSON
   datagram to `Feed`. `Hook.java` installs it.
 - `Relay.java` runs in Honda Hack's process. When the meter process may not open sockets, it bridges
   the feed over the local socket `aaroad.feed`, framed as a u16 length followed by the datagram.
-- The map and its GLES2 layers are `MapView`, `GlRoads`, `CloseUp`, `CloseView`, `Gl3d`, `GlCull`
-  and `GlClose`.
-- Each of `Lanes`, `Signals`, `Shield`, `Snap`, `Under`, `Blink`, `SignalIcon`, `Turn` and `NavArrow`
-  draws one feature.
-- Logs go to `/data/data/cn.autohack.hondahack/log/error.log` (needs su).
+- The map and its GLES2 layers are `MapView`, `GlRoads`, `CloseUp`, `CloseView`, `Gl3d`, `GlCull`,
+  `GlClose` and `GlProbe` (GPU capability probe).
+- Each of `Lanes`, `Signals`, `Shield`, `Snap`, `Under`, `Blink`, `SignalIcon`, `Turn`, `NavArrow`,
+  `ManeuverArrow`, `RoundaboutGeom`, `RoundaboutIcon` and `TrafficLayer` draws one feature.
+- `Lateral` and `ModPath` draw openpilot's planned path.
+- `FreeView` is the map with no route; `Liveness` tracks feed age; `Events` and `Perf` count frames and events;
+  `AsyncLog` and `Xlog` write logs off the draw thread; `NavFake` drives a fake route for testing; `Cast` is a
+  small helper.
 
 **Other files.**
 
@@ -115,7 +195,7 @@ To uninstall, run `pm uninstall cn.autohack.coolui`, then reboot.
 **The feed server.** It is `openpilot/starpilot/system/starport/hu_feed.py` (`HeadUnitFeed`), and its
 docstring is the protocol reference. It has no process of its own. In the source fork the Android
 Auto daemon `starportd` starts it on comma hardware and hands it to the AA supervisor
-(`starport/daemon.py` lines 258-266, at `5044693486`):
+(`starport/daemon.py` lines 270-273, at `000e3fa449`):
 
 ```python
 from openpilot.starpilot.system.starport.hu_feed import HeadUnitFeed
@@ -130,7 +210,7 @@ channel 13 you also need the AA session wiring below.
 **Channel-13 sender (AA session wiring).** `hu_feed.py` exposes `attach_aa()`, `detach_aa()`,
 `receive_aa(data)` and `drain_aa(limit)`; while a head unit answers over the tunnel, `aa_active()` is true
 and frames are queued for AA instead of sent over UDP (nav/state/pose first, tiles rate-limited). The
-AA side is included here, copied unchanged from `5044693486`:
+AA side is included here, copied unchanged from `000e3fa449`:
 
 - `starport/session.py`: `VENDOR_EXTENSION_SERVICE = 12`, `VENDOR_TUNNEL_KIND = 0x5350`,
   `VENDOR_TUNNEL_BURST = 8`. When the head unit's service discovery lists the vendor extension service,
@@ -144,7 +224,7 @@ AA side is included here, copied unchanged from `5044693486`:
   (nav/state/pose ahead of tile chunks). Read them with
   `git show <commit> -- openpilot/starpilot/system/starport/{session,supervisor,daemon}.py`.
 
-**Wi-Fi during projection.** `5044693486` also changes `starport/network.py` (not on this branch) so the
+**Wi-Fi during projection.** `000e3fa449` also changes `starport/network.py` (not on this branch) so the
 comma yields wlan0 while aa0 projects and turns off AA Wi-Fi power save; `wifi_rejoin.py` (included)
 honours that. Without it the map still works, but wlan0 and aa0 contend for the radio.
 
@@ -160,14 +240,14 @@ It needs `starport/scan_quiet.py` (included) and `DATA_DIR` and `boot_id` from `
 
 ## Missing components
 
-**Included from `5044693486`** (copied unchanged): the whole `starportd` package,
+**Included from `000e3fa449`** (copied unchanged): the whole `starportd` package,
 `openpilot/starpilot/system/starport/` — every module (`daemon.py`, `supervisor.py`, `session.py`, `hu_feed.py`,
 `wire.py`, `touch.py`, `nav_status.py`, `identity.py`, the Bluetooth/USB/network/projection/encoder modules and the
 rest), its `SConscript`, `LICENSE`, and `hw/` (the encoder source `starport_encoder.cc` / `rgba_to_nv12.h`, its test,
 and the prebuilt `libstarport_encoder.so`, which is **aarch64** — rebuild it with the `SConscript` for any other
 target; the `SConscript` is not wired into a build on this branch). Only Python syntax was checked; nothing was run.
 
-**Also included from `5044693486`** (copied unchanged, 58 files): every fork `starpilot/` module that the
+**Also included from `000e3fa449`** (copied unchanged): every fork `starpilot/` module that the
 `starport/` package imports directly — `aol/runtime`, `bluetooth/owner`, `conditional_mode/policy`,
 `drive_state/{evidence,owner}`, `galaxy/{evidence,hotspot_netlink,settings,spotify_setup}`, `gps/{head_unit,source}`,
 `models/jetlink_status`, `navigation/{guidance_hold,offline_roads,owner,road_tiles,wire}`, `saved_source`,
@@ -178,8 +258,14 @@ target; the `SConscript` is not wired into a build on this branch). Only Python 
 
 **Still not on this branch.** `starportd` will not import until each exists or is replaced. Following imports past
 the first level reaches ~480 fork files (car, lateral, longitudinal and flm control code included), so the rest is
-listed, not copied — check out `5044693486` (bob-unify-car) for the full tree. A port that has its own AA stack only
+listed, not copied — check out `000e3fa449` (bob-unify-car) for the full tree. A port that has its own AA stack only
 needs the hu_feed hooks in `session.py` / `supervisor.py` described above.
+
+Nine fork modules that the copied files import are also left out, because their own imports reach further into
+the fork: `speed_limits/speed_domain`, `speed_limits/vision/stop_observation`, `ui/lead_display_filter`,
+`ui/long_state`, `ui/onroad_google_map`, `ui/onroad_rear_fog`, `ui/onroad_signal`, `ui/onroad_weather` and
+`ui/weather` (they need `speed_limits/acceptance`, `car/honda/icbm_caller`, `navigation/google_tiles`,
+`car/ford/rear_fog`, `ui/network_signal`, `ui/onroad_widget_style` and `storage`).
 
 - stock openpilot: `cereal` (`messaging`, `services`, `visionipc`), `msgq.visionipc`,
   `common/{params,basedir,constants,hardware,swaglog,utils,version}`, `common/transformations/camera`,
@@ -209,7 +295,7 @@ needs the hu_feed hooks in `session.py` / `supervisor.py` described above.
   - `speed_limits/vision/observation.py`;
   - `soloist/now_playing.py` and `soloist/paths.py`.
 
-Read them at https://github.com/trung791997/openpilot/tree/5044693486/openpilot/starpilot.
+Read them at https://github.com/trung791997/openpilot/tree/000e3fa449/openpilot/starpilot.
 
 **cereal services it reads:**
 
@@ -244,12 +330,13 @@ Every message carries `v` (version) and `t` (kind).
 | kind `t` | direction, rate | body |
 |---|---|---|
 | `b` beacon | comma broadcasts, 1 Hz, on every interface except `lo` and `aa*` | `port` |
-| `h` hello | head unit to comma, about 1 Hz | `have`: tiles held; `rt`: newest tile format it reads |
+| `h` hello | head unit to comma, about 1 Hz | `have`: tiles held; `rt`: newest tile format it reads; `tq`: 1 if it draws traffic |
 | `s` state | 1 Hz and on change | `mode`, `metric`, `nav`, `limit`, `media`, `pos` |
 | `r` route | on change, and every few seconds | `id`, `i`, `n`, `pts` (`[lat, lon]` list), optional `c` traffic per point |
 | `p` pose | 20 Hz | `lat`, `lon`, `hdg`, `spd`, `age`, `b` brake, `bl`/`br` blind spot, `tl`/`tr` turn signals, `held` |
 | `m` road tile | 3x3 tiles around the car, nearest first | `k` `"x/y"` (zoom 14), `i`, `n`, `b` base64 piece |
 | `a` album cover | on change | `id`, `i`, `n`, `b` base64 piece of a JPEG |
+| `q` traffic tile | on change and every 300 s, only to a head unit whose hello has `"tq": 1` | `k` `"x/y"`, `i`, `n`, `b` base64 piece |
 
 The comma:
 

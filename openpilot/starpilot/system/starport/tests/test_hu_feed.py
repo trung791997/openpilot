@@ -540,6 +540,17 @@ def test_limit_detail_names_the_source_and_the_new_limit_waiting_for_the_driver(
     'src': '', 'pend': 15.65, 'psrc': 'vision', 'auto': 0}
 
 
+def test_map_limit_is_the_route_limit_or_the_valid_road_match_for_the_stock_planner():
+  from types import SimpleNamespace as N
+  base = dict(enabled=True, status='noDestination', controlValid=True, speedLimit=15.6464)
+  assert hf.map_limit(N(**base)) == 15.65
+  assert hf.map_limit(N(**{**base, 'controlValid': False})) is None  # road match not trusted yet
+  assert hf.map_limit(N(**{**base, 'status': 'guiding', 'controlValid': False})) == 15.65  # route's own limit
+  assert hf.map_limit(N(**{**base, 'speedLimit': 0.})) is None
+  assert hf.map_limit(N(**{**base, 'enabled': False})) is None
+  assert hf.map_limit(N(**{**base, 'status': 'arrived'})) is None
+
+
 def test_state_carries_limit_detail_only_when_there_is_one():
   feed, sock, now, value = make(snapshot(sl={'src': 'vision', 'pend': None, 'psrc': '', 'auto': 0}))
   sock.hello()
@@ -887,3 +898,58 @@ def test_aa_tunnel_prioritizes_state_and_pose_over_tile_burst():
   assert kinds[:3] == ['b', 's', 'p']
   assert kinds.count('m') == 2
   assert len(feed._aa_bulk) == 18
+
+
+def test_flags_ride_the_state_too_and_survive_a_gps_gap():
+  feed, sock, now, _ = make(snapshot(brake=True, blind=(True, False), turn=(False, True)))
+  sock.hello()
+  feed.tick()
+  state = [m for m, a in sock.sent if m['t'] == 's'][-1]
+  assert state['b'] == 1 and state['bl'] == 1 and state['tr'] == 1 and 'br' not in state and 'tl' not in state
+  assert state['fl'] == 1                                         # marks the flags in the state as authoritative
+  quiet, qsock, _, _ = make(snapshot())
+  qsock.hello()
+  quiet.tick()
+  qstate = [m for m, a in qsock.sent if m['t'] == 's'][-1]
+  assert not {'b', 'bl', 'br', 'tl', 'tr'} & set(qstate)
+  # a fix too old to carry: no pose datagram, yet the state still says the signal is on
+  old, osock, _, _ = make(snapshot(fix=(1, 33.0, -117.0, 90.0), turn=(True, False)))
+  osock.hello()
+  old.tick()
+  assert 'p' not in osock.kinds()
+  assert [m for m, a in osock.sent if m['t'] == 's'][-1]['tl'] == 1
+
+
+def test_a_flag_change_resends_the_state_at_once():
+  value = snapshot()
+  feed, sock, now, _ = make(value)
+  sock.hello()
+  feed.tick()
+  sock.sent.clear()
+  now[0] += 0.05
+  feed.tick()
+  assert 's' not in sock.kinds()
+  value['turn'] = (True, False)
+  now[0] += 0.05
+  feed.tick()
+  assert [m for m, a in sock.sent if m['t'] == 's'][-1]['tl'] == 1
+
+
+def test_an_unchanged_traffic_tile_is_resent_after_five_minutes():
+  feed, sock, now, _ = make()
+  feed.traffic = FakeTraffic({'1/2': (1, b'x')})
+  sock.hello(tq=1)
+  feed.tick()
+  now[0] += 0.05
+  sock.hello(tq=1)
+  feed.tick()
+  assert [m['k'] for m, _ in sock.sent if m['t'] == 'q'] == ['1/2']
+  sock.sent.clear()
+  now[0] += hf.TRAFFIC_RESEND - 10
+  sock.hello(tq=1)
+  feed.tick()
+  assert 'q' not in sock.kinds()
+  now[0] += 20
+  sock.hello(tq=1)
+  feed.tick()
+  assert [m['k'] for m, _ in sock.sent if m['t'] == 'q'] == ['1/2']

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Builds emu/out/aaroad-emu.apk: the real src/ tree + emu/src (EmuActivity) + the XposedBridge shim, same steps as ../build.sh.
+set -eo pipefail
+cd "$(dirname "$0")"
+SDK=${SDK:-$HOME/Library/Android/sdk}; BT=$SDK/build-tools/34.0.0; AJ=$SDK/platforms/android-17/android.jar
+XPOSED_JAR=${XPOSED_JAR:-/private/tmp/claude-501/-Users-peternguyen-firmware-analysis-kit/e987e80a-b750-4258-b7fb-fcd259190fcc/scratchpad/xposed_dl/api-82.jar}
+export PATH=/opt/homebrew/opt/openjdk@17/bin:$BT:$PATH
+OUT=${EMU_OUT:-out}; SRC=${SRC:-../src}
+rm -rf $OUT; mkdir -p $OUT/classes $OUT/dex
+# the shim is compiled from source and listed with the app's files; the jar is compile-time only (Hook/Meter name its hook classes)
+javac -source 8 -target 8 -bootclasspath $AJ -cp "$XPOSED_JAR" -d $OUT/classes \
+  $(find "$SRC" -name '*.java') $(find src shim -name '*.java') > $OUT/javac.log 2>&1 \
+  || { grep -v "bootstrap\|^warning\|^1 warning" $OUT/javac.log || true; echo "emu/build.sh: javac FAILED" >&2; exit 1; }
+grep -v "bootstrap\|^warning\|^1 warning" $OUT/javac.log || true
+# only the shim's XposedBridge goes in the dex; the other Xposed classes (hook classes, never loaded here) stay off the classpath
+$BT/d8 --min-api 17 --lib $AJ --classpath "$XPOSED_JAR" --output $OUT/dex $(find $OUT/classes -name '*.class')
+NAV=${NAV:-../../../../openpilot/starpilot/ui}
+cp -r ../assets $OUT/assets && mkdir -p $OUT/assets/nav
+python3 -c 'import json,sys; print("\n".join(f["file"] for f in json.load(open(sys.argv[1]))["files"]))' $NAV/navigation-assets.json \
+  | while read -r f; do cp "$NAV/assets/navigation/$f" $OUT/assets/nav/; done
+aapt package -f -M AndroidManifest.xml -S res -A $OUT/assets -I $AJ -F $OUT/unsigned.apk
+(cd $OUT/dex && aapt add ../unsigned.apk classes.dex >/dev/null)
+zipalign -f 4 $OUT/unsigned.apk $OUT/aligned.apk
+KS=../debug.keystore
+apksigner sign --ks $KS --ks-pass pass:android --v1-signing-enabled true --v2-signing-enabled true --min-sdk-version 17 --out $OUT/aaroad-emu.apk $OUT/aligned.apk
+apksigner verify --min-sdk-version 17 $OUT/aaroad-emu.apk && ls -l $OUT/aaroad-emu.apk

@@ -114,6 +114,17 @@ class CurrentSpeedHud:
   def __init__(self, fonts: BitmapFonts):
     self.fonts = fonts
 
+  NUMBER_TO_UNIT = 20  # gap between the number's ink and the unit's ink; the lead pill sits the same gap below the unit
+
+  def below(self, content: rl.Rectangle, state: OnroadState) -> tuple[float, float]:
+    """(centre x, ink bottom of the unit line) of the readout render() draws for this content, so others can sit under it."""
+    speed = str(round((state.speed_mps or 0.) * (3.6 if state.metric else 2.2369362921)))
+    dx, dy = offset(state.customization, "large", "current_speed")
+    _, old_bottom = self.fonts.vertical_ink(speed, FontRole.BOLD, 176)
+    unit = 'km/h' if state.metric else 'mph'
+    unit_top, unit_bottom = self.fonts.vertical_ink(unit, FontRole.NORMAL, 28)
+    return content.x + 610 + dx + 290, content.y + 42 + dy + old_bottom + self.NUMBER_TO_UNIT + unit_bottom - unit_top
+
   def render(self, content: rl.Rectangle, state: OnroadState) -> None:
     if state.speed_mps is None:
       return
@@ -127,7 +138,7 @@ class CurrentSpeedHud:
     unit = 'km/h' if state.metric else 'mph'
     unit_top, _ = self.fonts.vertical_ink(unit, FontRole.NORMAL, 28)
     red, green, blue, alpha = rgba(state.customization, 'text', 'large', 'current_speed')
-    _center(self.fonts, unit, FontRole.NORMAL, 28, rect, content.y + 42 + dy + old_bottom + 20 - unit_top,
+    _center(self.fonts, unit, FontRole.NORMAL, 28, rect, content.y + 42 + dy + old_bottom + self.NUMBER_TO_UNIT - unit_top,
             rl.Color(red, green, blue, int(alpha * 200 / 255)))
 
 
