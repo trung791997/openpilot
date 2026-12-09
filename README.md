@@ -224,9 +224,19 @@ AA side is included here, copied unchanged from `000e3fa449`:
   (nav/state/pose ahead of tile chunks). Read them with
   `git show <commit> -- openpilot/starpilot/system/starport/{session,supervisor,daemon}.py`.
 
-**Wi-Fi during projection.** `000e3fa449` also changes `starport/network.py` (not on this branch) so the
-comma yields wlan0 while aa0 projects and turns off AA Wi-Fi power save; `wifi_rejoin.py` (included)
-honours that. Without it the map still works, but wlan0 and aa0 contend for the radio.
+**Wi-Fi during projection.** `starport/network.py` (included) gives wlan0 to the head unit's projection
+Wi-Fi while aa0 projects, as a never-default profile, and turns off AA Wi-Fi power save; `wifi_rejoin.py`
+honours that.
+
+**Internet: use a SIM card for wireless starport.** The comma has one Wi-Fi radio. During wireless
+projection that radio is joined to the head unit, so it cannot also be on a phone hotspot. Without a
+SIM, the comma's only internet path is the hotspot, and the radio keeps switching between the head
+unit and the hotspot: projection drops and reconnects, and Mapbox tiles, routes and traffic stall.
+With an active SIM, internet goes over cellular (the projection profile is never-default and ignores
+its DNS, so cellular keeps the default route), and wlan0 stays on the head unit. For the same reason,
+prefer the channel-13 transport for the dash feed: it rides inside the AA session, so the 20 Hz map
+messages do not add a second Wi-Fi stream. The UDP fallback needs comma and head unit on one shared
+Wi-Fi and is where map traffic and projection contend for the radio.
 
 **Traffic.** `openpilot/starpilot/navigation/traffic_tiles.py` fetches Mapbox Traffic v1 tiles
 (zoom 14, 3x3 around the car, every 5 minutes at most) with the comma's Mapbox token, keeps only the
@@ -235,8 +245,8 @@ them as `q` messages to head units that say `"tq":1` in their hello. It imports 
 the source fork. The head unit drops traffic older than 15 minutes.
 
 **Hotspot rejoin.** `starport/wifi_rejoin.py` keeps the comma on the phone hotspot that the feed uses.
-It needs `starport/scan_quiet.py` (included) and `DATA_DIR` and `boot_id` from `starport/identity.py`
-(not included).
+It needs `starport/scan_quiet.py` and `starport/identity.py` (both included). It is the no-SIM path and
+is subject to the radio contention above.
 
 ## Missing components
 
