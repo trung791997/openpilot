@@ -3,14 +3,13 @@
 from openpilot.starpilot.saved_source import read_saved
 
 KEY = "AlphaHondaXcpRadarAssist"
-LABEL = "XCP Radar Lag Removal (Bosch-A) (Beta)"
+LABEL = "XCP Radar Assist (Bosch-A) (Beta)"
 REASON = (
   "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
   "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
-  "openpilot only sees the object list the camera publishes, which is filtered and reacts later. " +
-  "On: reads XCP in its own process and blends it into verified radar tracks, so openpilot sees a " +
-  "lead slowing down or speeding up sooner (earlier, smoother braking and less overshoot when " +
-  "following). Off: no XCP reads at all. Applies on the next drive."
+  "openpilot only sees the object list the camera publishes. " +
+  "On: reads XCP in its own process and blends the radar's own speed and acceleration into " +
+  "verified radar tracks. Off: no XCP reads at all. Applies on the next drive."
 )
 
 

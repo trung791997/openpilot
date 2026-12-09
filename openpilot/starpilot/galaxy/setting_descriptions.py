@@ -18,10 +18,9 @@ DESCRIPTIONS = {
   'AlphaHondaXcpRadarAssist': (
     "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
     "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
-    "openpilot only sees the object list the camera publishes, which is filtered and reacts later. " +
-    "On: reads XCP in its own process and blends it into verified radar tracks, so openpilot sees a " +
-    "lead slowing down or speeding up sooner (earlier, smoother braking and less overshoot when " +
-    "following). Off: no XCP reads at all."),
+    "openpilot only sees the object list the camera publishes. " +
+    "On: reads XCP in its own process and blends the radar's own speed and acceleration into " +
+    "verified radar tracks. Off: no XCP reads at all."),
   'AlphaLongitudinalEnabled': ('Requests StarPilot speed control instead of factory ACC. May disable Automatic Emergency Braking. ' +
                               'Applies after the next startup; exact vehicle takeover checks remain required.'),
   'lane_change:enabled': 'Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin.',

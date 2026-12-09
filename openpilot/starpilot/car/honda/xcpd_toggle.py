@@ -1,6 +1,6 @@
 """Capability and start condition for running the Bosch-A XCP radar reader (xcpd) as its own process.
 
-There is one user-facing toggle, AlphaHondaXcpRadarAssist ("XCP Radar Lag Removal (Beta)"). On starts xcpd and lets radard
+There is one user-facing toggle, AlphaHondaXcpRadarAssist ("XCP Radar Assist (Beta)"). On starts xcpd and lets radard
 fuse; Off runs neither. xcpd's capability (excluding radarless and CAN FD) gates the combined row.
 """
 
@@ -19,7 +19,7 @@ def enabled(params) -> bool:
 
 
 def capability(cp, params=None) -> tuple | None:
-  """Same Bosch-A car set as XCP Radar Lag Removal, additionally excluding radarless and CAN FD Honda Bosch."""
+  """Same Bosch-A car set as XCP Radar Assist, additionally excluding radarless and CAN FD Honda Bosch."""
   binding = _assist_capability(cp, params)
   if binding is None:
     return None
