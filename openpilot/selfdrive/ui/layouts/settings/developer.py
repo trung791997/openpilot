@@ -6,6 +6,7 @@ from openpilot.starpilot.car.ford.longitudinal_preferences import release_long_a
 from opendbc.car.volkswagen.meb_modes import MEB_CARS, settings_capable as meb_settings_capable
 from openpilot.starpilot.car.volkswagen.preferences import stock_long_requested
 from openpilot.selfdrive.ui.widgets.ssh_key import ssh_key_item
+from openpilot.selfdrive.monitoring import silent_mode
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.list_view import button_item, toggle_item
@@ -108,6 +109,14 @@ class DeveloperLayout(Widget):
       callback=self._on_cellular_disabled,
     )
 
+    self._silent_dm_toggle = toggle_item(
+      lambda: tr(silent_mode.LABEL),
+      description=lambda: tr(silent_mode.FULL_DESCRIPTION),
+      initial_state=self._params.get_bool(silent_mode.KEY),
+      callback=self._on_silent_dm,
+      enabled=ui_state.is_offroad,
+    )
+
     self._scroller = Scroller([
       button_item("Arabesque", lambda: tr("OPEN"), callback=on_open_arabesque,
                   enabled=lambda: on_open_arabesque is not None and arabesque_available()),
@@ -120,6 +129,7 @@ class DeveloperLayout(Widget):
       self._alpha_long_toggle,
       self._ui_debug_toggle,
       self._cellular_disabled_toggle,
+      self._silent_dm_toggle,
     ], line_separator=True, spacing=0)
 
     # Toggles should be not available to change in onroad state
@@ -169,6 +179,7 @@ class DeveloperLayout(Widget):
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("ShowDebugInfo", self._ui_debug_toggle),
       ("CellularDisabled", self._cellular_disabled_toggle),
+      (silent_mode.KEY, self._silent_dm_toggle),
     ):
       value = (not stock_long_requested(self._params) if key == "AlphaLongitudinalEnabled" and meb_settings_capable(ui_state.CP)
                else self._params.get_bool(key))
@@ -181,6 +192,9 @@ class DeveloperLayout(Widget):
 
   def _on_cellular_disabled(self, state: bool):
     self._params.put_bool("CellularDisabled", state, block=True)
+
+  def _on_silent_dm(self, state: bool):
+    self._params.put_bool(silent_mode.KEY, state, block=True)
 
   def _on_enable_adb(self, state: bool):
     self._params.put_bool("AdbEnabled", state, block=True)

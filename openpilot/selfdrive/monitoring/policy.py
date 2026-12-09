@@ -24,7 +24,7 @@ def to_percent(v):
 # ******************************************************************************************
 
 class DRIVER_MONITOR_SETTINGS:
-  def __init__(self, night_star_timing=True):
+  def __init__(self, testing_mode=True):
     # https://eur-lex.europa.eu/legal-content/EN/TXT/PDF/?uri=OJ:L_202501899
     self._ALERT_MIN_SPEED = 2.8  # 10 km/h
 
@@ -46,9 +46,9 @@ class DRIVER_MONITOR_SETTINGS:
     self._TIMEOUT_RECOVERY_FACTOR_MAX = 5.
     self._TIMEOUT_RECOVERY_FACTOR_MIN = 1.25
 
-    if night_star_timing:
-      # Night Star port (night-star7 only, never the clean branch): vfn's DM timing. The warning spacing near terminal is
-      # kept, but the awareness window is stretched to 24 h so it effectively never decays, and lockout never trips.
+    if testing_mode:
+      # Silent Driver Monitoring (DmSilentMode, Developer setting, on by default): vfn's DM timing. The warning spacing near
+      # terminal is kept, but the awareness window is stretched to 24 h so it effectively never decays, and lockout never trips.
       self._WHEELTOUCH_POLICY_ALERT_1_TIMEOUT = 86400. - 15.
       self._WHEELTOUCH_POLICY_ALERT_2_TIMEOUT = 86400. - 6.
       self._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT = 86400.
@@ -100,6 +100,18 @@ class DRIVER_MONITOR_SETTINGS:
     self._WHEELPOS_DATA_AVG = 0.03
     self._WHEELPOS_DATA_VAR = 3*5.5e-5
     self._WHEELPOS_MAX_COUNT = -1
+
+def monitoring_settings_for(params):
+  """Build the driver monitoring settings from the saved Silent Driver Monitoring preference (DmSilentMode).
+
+  On (the default) selects the 24-hour timing, so monitoring is silent; off keeps the stock warning schedule.
+  An unset key means the registry default (on): get_bool alone reads an unset key as off, which replay and any
+  process started before the manager fills defaults would see. dmonitoringd reads this once at start, so a change
+  takes effect on the next start.
+  """
+  saved = params.get("DmSilentMode", return_default=True)
+  return DRIVER_MONITOR_SETTINGS(testing_mode=True if saved is None else bool(saved))
+
 
 class DriverPose:
   def __init__(self, settings):

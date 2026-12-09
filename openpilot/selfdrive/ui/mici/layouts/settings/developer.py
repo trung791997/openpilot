@@ -6,6 +6,7 @@ from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle, Big
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigInputDialog, BigConfirmationCircleButton
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
+from openpilot.selfdrive.monitoring import silent_mode
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.starpilot.car.hyundai.aol import ioniq6_alpha_long_available
 from openpilot.starpilot.car.ford.longitudinal_preferences import release_long_available as ford_release_long_available
@@ -121,6 +122,9 @@ class DeveloperLayoutMici(NavScroller):
                                                 description="Hang up cellular data and don't redial. The modem stays registered and the " +
                                                             "SIM is untouched. Remote access over cellular data is unavailable while this is enabled.")
 
+    self._silent_dm_toggle = BigParamControl(silent_mode.LABEL, silent_mode.KEY, description=silent_mode.FULL_DESCRIPTION)
+    self._silent_dm_toggle.set_enabled(lambda: ui_state.is_offroad())
+
     self._scroller.add_widgets([
       self._adb_toggle,
       self._ssh_toggle,
@@ -131,6 +135,7 @@ class DeveloperLayoutMici(NavScroller):
       self._debug_mode_toggle,
       self._navigation_toggle,
       self._cellular_off_toggle,
+      self._silent_dm_toggle,
     ])
 
     # Toggle lists
@@ -142,6 +147,7 @@ class DeveloperLayoutMici(NavScroller):
       ("ShowDebugInfo", self._debug_mode_toggle),
       ("NavigationEnabled", self._navigation_toggle),
       ("CellularDisabled", self._cellular_off_toggle),
+      (silent_mode.KEY, self._silent_dm_toggle),
     )
     onroad_blocked_toggles = (self._adb_toggle, self._joystick_toggle)
     release_blocked_toggles = (self._joystick_toggle, self._alpha_long_toggle, self._navigation_toggle)

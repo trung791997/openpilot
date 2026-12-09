@@ -1,12 +1,12 @@
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_DMON
-from openpilot.selfdrive.monitoring.policy import DriverMonitoring, DRIVER_MONITOR_SETTINGS
+from openpilot.selfdrive.monitoring.policy import DriverMonitoring, DRIVER_MONITOR_SETTINGS, monitoring_settings_for
 from opendbc.car.structs import car
 from types import SimpleNamespace
 
 EventName = log.OnroadEvent.EventName
-dm_settings = DRIVER_MONITOR_SETTINGS(night_star_timing=False)  # Night Star port: these cases check the stock timing
+dm_settings = DRIVER_MONITOR_SETTINGS(testing_mode=False)  # Silent Driver Monitoring off: these cases check the stock timing
 
 TEST_TIMESPAN = 120  # seconds
 DISTRACTED_SECONDS_TO_ORANGE = dm_settings._VISION_POLICY_ALERT_2_TIMEOUT + 1
@@ -247,11 +247,51 @@ class TestMonitoring(OpenpilotTestCase):
     assert alert_lvls[int((INVISIBLE_SECONDS_TO_RED-1+DT_DMON*s._HI_STD_FALLBACK_TIME+0.1)/DT_DMON)] == 3
 
 
-def test_night_star_timing_is_the_default():
-  # Night Star port: the default policy runs vfn's 24 h timing; the stock warning spacing near terminal is kept
+def test_silent_timing_is_the_default():
+  # Silent Driver Monitoring is on by default: the 24 h timing; the stock warning spacing near terminal is kept
   settings = DRIVER_MONITOR_SETTINGS()
   assert settings._VISION_POLICY_ALERT_3_TIMEOUT == settings._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT == 86400.
   assert settings._VISION_POLICY_ALERT_3_TIMEOUT - settings._VISION_POLICY_ALERT_2_TIMEOUT == 6.
   assert settings._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT - settings._WHEELTOUCH_POLICY_ALERT_1_TIMEOUT == 15.
   assert settings._MAX_ALERT_3 == settings._MAX_NO_RESPONSE == 86400
   assert DriverMonitoring().settings._LOCKOUT_TIMES == [int(86400 / DT_DMON)]
+
+
+class SavedPreference:
+  """Params stand-in: `saved` is what is stored (None = key never written), `default` is the registry default."""
+  def __init__(self, saved, default=True):
+    self.saved, self.default = saved, default
+
+  def get(self, key, block=False, return_default=False):
+    assert key == "DmSilentMode"
+    return self.saved if self.saved is not None else (self.default if return_default else None)
+
+
+def test_saved_preference_selects_the_timing():
+  stock = monitoring_settings_for(SavedPreference(False))
+  silent = monitoring_settings_for(SavedPreference(True))
+  assert stock._VISION_POLICY_ALERT_3_TIMEOUT == 13. and stock._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT == 25.
+  assert stock._VISION_POLICY_ALERT_1_TIMEOUT == 5. and stock._VISION_POLICY_ALERT_2_TIMEOUT == 8.
+  assert stock._WHEELTOUCH_POLICY_ALERT_1_TIMEOUT == 5. and stock._WHEELTOUCH_POLICY_ALERT_2_TIMEOUT == 15.
+  assert stock._MAX_ALERT_3 == 2 and stock._MAX_NO_RESPONSE == 1
+  assert stock._LOCKOUT_TIMES == [int(60 * n / DT_DMON) for n in (1, 5, 15, 30)]
+  assert silent._VISION_POLICY_ALERT_3_TIMEOUT == silent._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT == 86400.
+  assert silent._LOCKOUT_TIMES == [int(86400 / DT_DMON)]
+
+
+def test_unset_key_resolves_to_silent():
+  # replay and any process started before the manager fills defaults see an unset key: that is the default (on)
+  unset = monitoring_settings_for(SavedPreference(None))
+  assert unset._VISION_POLICY_ALERT_3_TIMEOUT == 86400.
+  assert unset._MAX_ALERT_3 == 86400
+
+
+def test_registry_default_is_on_and_unset_param_is_silent(tmp_path):
+  from openpilot.common.params import Params
+  params = Params(str(tmp_path))
+  assert params.get_default_value("DmSilentMode") is True
+  assert monitoring_settings_for(params)._MAX_ALERT_3 == 86400
+  params.put_bool("DmSilentMode", False, block=True)
+  assert monitoring_settings_for(params)._MAX_ALERT_3 == 2
+  params.put_bool("DmSilentMode", True, block=True)
+  assert monitoring_settings_for(params)._MAX_ALERT_3 == 86400

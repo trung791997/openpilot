@@ -3,6 +3,7 @@
 Rows and their availability still come from the canonical feature owners.
 This presentation catalog supplies the purpose before any genuine prerequisite.
 """
+from openpilot.selfdrive.monitoring import silent_mode
 from openpilot.starpilot.ui.long_profile_feature import CATEGORY_HELP, VALUE_HELP
 from openpilot.starpilot.ui.feature_settings_state import SLC_OFFSET_KEYS
 
@@ -103,6 +104,7 @@ DESCRIPTIONS = {
   'AlwaysAllowUploads': 'Allows queued full logs and videos to upload over metered networks. This uses mobile data.',
   'UploadRlogs': ('Uploads the full rlog of every finished segment while driving, on any connection including phone hotspots. ' +
                   'Uses a lot of mobile data and some CPU. When off, rlogs still upload once parked.'),
+  'DmSilentMode': silent_mode.DESCRIPTION,
   'UseVOACC': ('Use vision-only adaptive cruise control instead of radar-assisted lead detection. ' +
                'Requires StarPilot longitudinal control. Applies next drive; radar faults and safety checks remain active.'),
   'ToyotaRadarMode': 'Chooses the supported Toyota front radar configuration, including the optional ARS510 retrofit.',
@@ -207,6 +209,7 @@ DESCRIPTIONS = {
 
 # These are initialization explanations, not a second defaults table.
 INITIALIZATION = {
+  'DmSilentMode': silent_mode.APPLIES,
   'StarPortNewSetup': 'Applies the next time the setup screen opens.',
   'StarPortAllowHevc': 'Applies from the next StarPort connection.',
   'StarPortHeadUnitExperiments': 'Applies from the next StarPort connection.',

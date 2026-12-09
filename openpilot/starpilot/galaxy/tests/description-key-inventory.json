@@ -22,6 +22,7 @@
   "DeveloperSidebar",
   "DisableOpenpilotLongitudinal",
   "DisableSeatbeltCheck",
+  "DmSilentMode",
   "DisengageOnAccelerator",
   "DisengageVolume",
   "DriverCamera",

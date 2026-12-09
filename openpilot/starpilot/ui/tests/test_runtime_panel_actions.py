@@ -948,7 +948,7 @@ def test_compact_developer_fps_is_live_onroad_but_physical_controls_keep_native_
        patch.object(developer.gui_app, 'texture', return_value=NS(width=64, height=64)), \
        patch.object(developer, 'BigButton'), patch.object(developer, 'BigToggle', side_effect=lambda *a, **k: Mock()), \
        patch.object(developer, 'BigCircleParamControl', side_effect=lambda *a, **k: Mock()), \
-       patch.object(developer, 'BigParamControl') as debug, \
+       patch.object(developer, 'BigParamControl', side_effect=lambda *a, **k: Mock()) as debug, \
        patch.object(developer.gui_app, 'set_show_touches') as touches, patch.object(developer.gui_app, 'set_show_fps') as fps:
     page = developer.DeveloperLayoutMici()
     assert page._adb_toggle.set_enabled.call_args.args[0]() is False

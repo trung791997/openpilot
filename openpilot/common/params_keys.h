@@ -413,4 +413,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
+    // Silent Driver Monitoring: on = 24-hour timing, no warnings or lockout; off = stock timing (selfdrive/monitoring/policy.py).
+    // dmonitoringd reads this once at start, so a change applies on the next drive.
+    {"DmSilentMode", {PERSISTENT, BOOL, "1"}},
 };

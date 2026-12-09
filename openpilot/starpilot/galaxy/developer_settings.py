@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+from openpilot.selfdrive.monitoring import silent_mode
 from openpilot.starpilot.longitudinal.voacc import KEY, DESCRIPTION
 from openpilot.starpilot.ui.calibration_reset import calibration_reset
 from openpilot.starpilot.saved_document import commit_exact
@@ -26,6 +27,7 @@ STARPORT_EXPERIMENTS_KEY = "StarPortHeadUnitExperiments"
 STARPORT_EXPERIMENTS_DESCRIPTION = ("Shows experimental fixes for specific cars and dongles, each with its own switch. Turn off to use the " +
                                     "standard connection for every car. Applies from the next StarPort connection.")
 STARPORT_EXPERIMENT_PREFIX = "StarPortExperiment:"
+SILENT_DM_KEY = silent_mode.KEY
 DRIVER_MONITORING_RESET = "reset_driver_monitoring"
 DRIVER_MONITORING_RESET_DESCRIPTION = "Clear saved wheel-side detection. Automatic detection restarts on the next drive."
 
@@ -99,13 +101,20 @@ class DeveloperSettingsOwner:
                                  calibration_raw if calibration_readable else None, available=calibration_available,
                                  reason=CALIBRATION_RESET_DESCRIPTION if calibration_available else
                                         "Park the vehicle and wait for any pending reset to finish.")
+    silent_raw, silent_readable = read_saved(self.params, SILENT_DM_KEY, 8)
+    silent_valid = silent_readable and silent_raw in (None, b"0", b"1")  # an unwritten key is the default, on
+    silent_on = silent_raw != b"0"
+    silent_row = FeatureRow(SILENT_DM_KEY, silent_mode.LABEL, ("On" if silent_on else "Off") if silent_valid else "Invalid saved value",
+                            silent_raw, ("Off", "On") if silent_valid else (), available=parked and silent_valid,
+                            reason=(silent_mode.FULL_DESCRIPTION if parked else "Park the vehicle to change this setting.") if silent_valid
+                                   else "Invalid saved value", default_value="On")
     firmware_rows = (() if self.panda_wake is None else
                      tuple(replace(item, vehicle_fingerprint=item.capability[0])
                            for item in self.panda_wake.rows(parked) if item.key == "IgnoreIgnitionLine"))
     starport_rows = self._starport_rows(parked)
     summary = "Changes apply next drive. Panda firmware changes require a device restart." if firmware_rows else "Changes apply next drive."
     return FeatureSettingsState("developer", "Developer driving options", summary,
-                                (row, reset_row, calibration_row, *firmware_rows, *starport_rows), parked)
+                                (row, reset_row, calibration_row, silent_row, *firmware_rows, *starport_rows), parked)
 
   def apply(self, request):
     if request.key == CALIBRATION_RESET:
@@ -140,6 +149,12 @@ class DeveloperSettingsOwner:
       return self._apply_experiment_rule(request)
     if request.key == STARPORT_NEW_SETUP_KEY:
       return self._apply_new_setup(request)
+    if request.key == SILENT_DM_KEY:
+      if request.value not in ("Off", "On") or request.expected not in (None, b"0", b"1"):
+        return False
+      result = commit_exact(self.params, key=request.key, max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                            expected=request.expected, authorized=self.authorized, temp_prefix=".silent-dm-")
+      return result.committed and result.verified
     if request.key != KEY or request.value not in ("Off", "On") or request.expected not in (None, b"0", b"1"):
       return False
     result = commit_exact(self.params, key=request.key, max_bytes=8, raw=b"1" if request.value == "On" else b"0",

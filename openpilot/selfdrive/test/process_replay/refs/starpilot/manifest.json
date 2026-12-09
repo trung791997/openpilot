@@ -1505,7 +1505,7 @@
 "official_baseline_sha256":"ee9d6ad021d2fb2fb1f00592ab8dc6420b2fb91ca7756536b6ef2692d4fb8843",
 "config_sha256":"125182e544b12d878ed847c0d17beee6e4eef8c5e11eef388b1b99093f518cb3",
 "car_fingerprint":"HYUNDAI_SONATA",
-"contract":"Deliberate Night Star 24 h driver-monitoring timing (policy.py night_star_timing): awareness does not drain and no alert levels are raised. Owner-confirmed. Not on Honda-PTM-Clean, which keeps stock DM timing and drops this entry.",
+"contract":"Deliberate Night Star 24 h driver-monitoring timing, now the on-by-default Silent Driver Monitoring switch (policy.py monitoring_settings_for, param DmSilentMode, default on): awareness does not drain and no alert levels are raised. Owner-confirmed. Not on Honda-PTM-Clean, which keeps stock DM timing and drops this entry.",
 "producing_source_snapshot":"honda-ptm-89363c45-ci"
 },
 {
@@ -1523,7 +1523,7 @@
 "official_baseline_sha256":"0bdff092474cf3208b705e982aa2d9df5c6ff8e66bb35fdd93926a90dfd4c09a",
 "config_sha256":"125182e544b12d878ed847c0d17beee6e4eef8c5e11eef388b1b99093f518cb3",
 "car_fingerprint":"TOYOTA_PRIUS",
-"contract":"Deliberate Night Star 24 h driver-monitoring timing (policy.py night_star_timing): awareness does not drain and no alert levels are raised. Owner-confirmed. Not on Honda-PTM-Clean, which keeps stock DM timing and drops this entry.",
+"contract":"Deliberate Night Star 24 h driver-monitoring timing, now the on-by-default Silent Driver Monitoring switch (policy.py monitoring_settings_for, param DmSilentMode, default on): awareness does not drain and no alert levels are raised. Owner-confirmed. Not on Honda-PTM-Clean, which keeps stock DM timing and drops this entry.",
 "producing_source_snapshot":"honda-ptm-89363c45-ci"
 },
 {

@@ -12,8 +12,10 @@ from unittest.mock import patch
 from openpilot.starpilot.galaxy.developer_settings import (CALIBRATION_RESET, DRIVER_MONITORING_RESET, STARPORT_EXPERIMENT_PREFIX,
                                                           STARPORT_EXPERIMENTS_KEY,
                                                           STARPORT_HEADING_KEY, STARPORT_HEVC_KEY,
-                                                          STARPORT_NEW_SETUP_KEY, STARPORT_WIFI_KEY, DeveloperSettingsOwner)
+                                                          STARPORT_NEW_SETUP_KEY, STARPORT_WIFI_KEY, SILENT_DM_KEY, DeveloperSettingsOwner)
 from openpilot.starpilot.galaxy.settings import AuthorityContext, ContextSource, SettingsChanged, SettingsGateway
+from openpilot.selfdrive.monitoring import silent_mode
+from openpilot.starpilot.galaxy.setting_descriptions import description
 from openpilot.starpilot.longitudinal.voacc import KEY, selected
 from openpilot.starpilot.system.starport import new_setup
 from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
@@ -288,6 +290,47 @@ class DeveloperSettingsTest(unittest.TestCase):
     keys = [row.key for row in self.owner.snapshot().rows]
     self.assertNotIn(STARPORT_EXPERIMENTS_KEY, keys)
     self.assertNotIn(STARPORT_EXPERIMENTS_KEY, keys)
+
+
+class SilentDriverMonitoringSettingsTest(unittest.TestCase):
+  setUp = DeveloperSettingsTest.setUp
+
+  def row(self):
+    return next(row for row in self.owner.snapshot().rows if row.key == SILENT_DM_KEY)
+
+  def test_row_is_listed_default_on_with_shared_text(self):
+    row = self.row()
+    self.assertEqual((row.label, row.value, row.default_value, row.available), ("Silent Driver Monitoring", "On", "On", True))
+    self.assertEqual(row.choices, ("Off", "On"))
+    text = description(row)
+    self.assertIn("never warns and never locks you out", text)
+    self.assertIn("5, 8 and 13 s", text)
+    self.assertTrue(text.endswith("Applies on the next drive."))
+    self.assertEqual(text.count("Applies on the next drive."), 1)
+
+  def test_save_off_then_on_exact_and_parked_only(self):
+    path = Path(self.params.get_param_path(SILENT_DM_KEY))
+    self.assertTrue(self.owner.apply(FeatureSettingsRequest(SILENT_DM_KEY, None, "Off")))
+    self.assertEqual(path.read_bytes(), b"0")
+    self.assertEqual(self.row().value, "Off")
+    self.assertFalse(self.owner.apply(FeatureSettingsRequest(SILENT_DM_KEY, None, "On")))  # stale source
+    self.parked = False
+    self.assertFalse(self.row().available)
+    self.assertFalse(self.owner.apply(FeatureSettingsRequest(SILENT_DM_KEY, b"0", "On")))
+    self.parked = True
+    self.assertFalse(self.owner.apply(FeatureSettingsRequest(SILENT_DM_KEY, b"0", "yes")))
+    self.assertTrue(self.owner.apply(FeatureSettingsRequest(SILENT_DM_KEY, b"0", "On")))
+    self.assertEqual(path.read_bytes(), b"1")
+
+  def test_invalid_saved_value_is_not_editable(self):
+    Path(self.params.get_param_path(SILENT_DM_KEY)).write_bytes(b"garbage")
+    self.assertFalse(self.row().available)
+    self.assertEqual(self.row().value, "Invalid saved value")
+
+  def test_shared_text_matches_the_device_ui_and_the_contract(self):
+    self.assertEqual(silent_mode.KEY, "DmSilentMode")
+    self.assertTrue(silent_mode.DESCRIPTION.startswith("On: driver monitoring still watches you, but never warns"))
+    self.assertIn("(5, 15 and 25 s without)", silent_mode.DESCRIPTION)
 
 
 class CalibrationResetSettingsTest(unittest.TestCase):
