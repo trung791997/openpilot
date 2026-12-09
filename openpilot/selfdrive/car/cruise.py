@@ -69,8 +69,26 @@ def read_engage_66(params) -> bool:
   return value is not False
 
 
-def engage_initial_speed(saved: object, experimental_mode: bool, stock_planner: bool, engage_66: bool = True) -> object:
-  return E2E_ENGAGE_SPEED_KPH if engage_66 and experimental_mode and stock_planner else saved
+ENGAGE_SPEED_KEY = "ExperimentalEngageSpeedMph"
+ENGAGE_SPEED_MIN_MPH = 30
+ENGAGE_SPEED_MAX_MPH = 66
+ENGAGE_SPEED_DEFAULT_MPH = 66
+
+
+def read_engage_speed_mph(params) -> int:
+  """The saved engage speed, or 66 when unset, unreadable, out of range, not an int, or unknown to an older params library."""
+  try:
+    value = params.get(ENGAGE_SPEED_KEY, return_default=True)
+  except Exception:
+    return ENGAGE_SPEED_DEFAULT_MPH
+  if type(value) is int and ENGAGE_SPEED_MIN_MPH <= value <= ENGAGE_SPEED_MAX_MPH:
+    return value
+  return ENGAGE_SPEED_DEFAULT_MPH
+
+
+def engage_initial_speed(saved: object, experimental_mode: bool, stock_planner: bool, engage_66: bool = True,
+                         engage_mph: int = ENGAGE_SPEED_DEFAULT_MPH) -> object:
+  return int(round(engage_mph * CV.MPH_TO_KPH)) if engage_66 and experimental_mode and stock_planner else saved
 
 
 # Peter's call (2026-10-22): with the stock planner in Chill, a fresh engage keeps the current speed even

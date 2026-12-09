@@ -65,8 +65,10 @@ DESCRIPTIONS = {
   'ForceStops': 'Improves stopping behavior at traffic lights and enables automatic stopping at detected stop signs. Press the accelerator to continue.',
   'ForceStopDistanceOffset': 'Moves the planned stopping point. Positive values stop farther forward; negative values stop earlier.',
   'LeadApproachBuffer': 'Gradually adds following distance when approaching a slower or braking lead vehicle.',
-  'ExperimentalEngage66Mph': ('With the upstream planner in Experimental mode, engaging sets 66 mph or the current speed if faster. ' +
-                              'Off uses the saved initial cruise speed.'),
+  'ExperimentalEngage66Mph': ('With the upstream planner in Experimental mode, engaging sets the Experimental engage speed below ' +
+                              '(30-66 mph) or the current speed if faster. Off uses the saved initial cruise speed.'),
+  'ExperimentalEngageSpeedMph': ('The speed a fresh engage sets with the upstream planner in Experimental mode, 30 to 66 mph, ' +
+                                 'or the current speed if faster. Used when Engage at set speed in Experimental is on.'),
   'ExperimentalSpeedNudge': ('Gently recovers toward set speed when Experimental mode hesitates on a clear road. ' +
                             'Leads, stops, curve limits and driver overrides retain priority.'),
   'SetSpeedAssist': ('In Experimental mode, pulls toward your set speed and following distance when the driving model holds back. ' +

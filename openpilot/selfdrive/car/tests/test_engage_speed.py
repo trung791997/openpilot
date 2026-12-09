@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 from openpilot.common.constants import CV
 from openpilot.common.params import Params, UnknownKeyName
-from openpilot.selfdrive.car.cruise import (E2E_ENGAGE_SPEED_KPH, ENGAGE_66_KEY, VCruiseHelper, engage_initial_speed,
-                                            engage_keeps_speed, read_engage_66)
+from openpilot.selfdrive.car.cruise import (E2E_ENGAGE_SPEED_KPH, ENGAGE_66_KEY, ENGAGE_SPEED_KEY, VCruiseHelper, engage_initial_speed,
+                                            engage_keeps_speed, read_engage_66, read_engage_speed_mph)
 from opendbc.car.structs import car
 
 
@@ -95,3 +95,46 @@ def test_read_engage_66_stays_on_with_a_params_library_that_lacks_the_key():
     def get(self, key, return_default=False):
       raise UnknownKeyName(key)
   assert read_engage_66(OldParams())
+
+
+def test_engage_speed_uses_the_slider_value():
+  assert engage_initial_speed(40, True, True, True, 45) == int(round(45 * CV.MPH_TO_KPH))
+  assert engage_initial_speed(40, True, True, True, 30) == int(round(30 * CV.MPH_TO_KPH))
+  assert engage_initial_speed(40, True, True) == E2E_ENGAGE_SPEED_KPH  # legacy calls unchanged
+  assert engage_initial_speed(40, True, True, True) == E2E_ENGAGE_SPEED_KPH
+  assert engage_initial_speed(40, True, True, True, 66) == E2E_ENGAGE_SPEED_KPH
+  assert engage_initial_speed(40, True, True, False, 45) == 40  # toggle off: saved speed
+  assert engage_initial_speed(40, False, True, True, 45) == 40  # Chill
+  assert engage_initial_speed(40, True, False, True, 45) == 40  # StarPilot planner
+  assert round(_engage(30, engage_initial_speed(40, True, True, True, 45))) == 45
+  assert round(_engage(60, engage_initial_speed(40, True, True, True, 45))) == 60  # current speed if faster
+
+
+def test_read_engage_speed_mph_bounds_and_fallbacks(tmp_path):
+  params = Params(str(tmp_path))
+  assert read_engage_speed_mph(params) == 66  # unset
+  for value in (30, 45, 66):
+    params.put(ENGAGE_SPEED_KEY, value, block=True)
+    assert read_engage_speed_mph(params) == value
+  for value in (29, 67, 0, -5, 1000):
+    params.put(ENGAGE_SPEED_KEY, value, block=True)
+    assert read_engage_speed_mph(params) == 66  # out of range falls back, not clamped
+
+
+def test_read_engage_speed_mph_rejects_wrong_types_and_old_libraries():
+  class Fake:
+    def __init__(self, value):
+      self.value = value
+
+    def get(self, key, return_default=False):
+      return self.value
+
+  for value in ("45", 45.0, True, None, b"45"):
+    assert read_engage_speed_mph(Fake(value)) == 66
+  assert read_engage_speed_mph(Fake(30)) == 30
+  assert read_engage_speed_mph(Fake(66)) == 66
+
+  class Raising:
+    def get(self, key, return_default=False):
+      raise UnknownKeyName(key)
+  assert read_engage_speed_mph(Raising()) == 66
