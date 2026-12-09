@@ -249,6 +249,8 @@ is subject to the radio contention in "Known issues".
   prefer the channel-13 transport for the dash feed: it rides inside the AA session, so the 20 Hz map
   messages do not add a second Wi-Fi stream. The UDP fallback needs comma and head unit on one shared
   Wi-Fi and is where map traffic and projection contend for the radio.
+  **Workaround:** for now the only fix is an active SIM. Without one, use wired starport (USB). Wired
+  starport has no JetLink or eGPU support.
 
 ## Missing components
 
