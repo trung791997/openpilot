@@ -28,10 +28,12 @@ class TestUpstreamPlanner(unittest.TestCase):
       np.testing.assert_equal(np.diag(stock.solver.costs[0, 'W']), [3., 0., 0., 0., 200., 5.])
       stock.set_weights(personality=log.LongitudinalPersonality.aggressive)
       np.testing.assert_equal(np.diag(stock.solver.costs[0, 'W']), [3., 0., 0., 0., 100., 2.5])
-      np.testing.assert_equal(stock.solver.costs[mpc.N, 'Zl'], stock.solver.costs[0, 'Zl'])
+      # comma's OCP has no terminal slack (long_stock, ns_e = 0): Zl is set on stages 0..N-1 only
+      self.assertNotIn((mpc.N, 'Zl'), stock.solver.costs)
+      np.testing.assert_equal(stock.solver.costs[mpc.N - 1, 'Zl'], stock.solver.costs[0, 'Zl'])
       stock.set_weights(prev_accel_constraint=False)
       self.assertEqual(stock.solver.costs[0, 'W'][4, 4], 0)
-      self.assertEqual(mpc.get_T_FOLLOW(log.LongitudinalPersonality.relaxed), 1.75)
+      self.assertEqual(mpc.get_T_FOLLOW(log.LongitudinalPersonality.relaxed), 1.45)  # commaai#39440: relaxed = standard
       self.assertEqual(mpc.get_T_FOLLOW(log.LongitudinalPersonality.standard), 1.45)
       self.assertEqual(mpc.get_T_FOLLOW(log.LongitudinalPersonality.aggressive), 1.25)
       with self.assertRaises(TypeError):

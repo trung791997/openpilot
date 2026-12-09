@@ -25,7 +25,7 @@ def starpilot(cp):
 
 class EngageInit:
   build = None
-  floor = -1.2  # A_CRUISE_MIN / the default cruise_min
+  floor = -0.5  # upstream A_CRUISE_MIN (commaai#39060; was -1.2); the forceDecel floor A_FORCE_DECEL_MIN is -1.2
 
   def make(self, cp, law):
     """Stock Brake Feel is permanent now; law=False builds the same planner with the law switched off as the reference."""

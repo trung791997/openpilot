@@ -257,9 +257,9 @@ class TestUpstreamPlanner(unittest.TestCase):
     self.assertTrue(stock.bosch_a_long.stock_feel)  # always on for Bosch-A
     seen = []
     original = stock.mpc.update
-    def spy(radarstate, personality=None, **kwargs):
+    def spy(modelV2, radarstate, personality=None, **kwargs):
       seen.append(kwargs)
-      return original(radarstate, personality=personality, **kwargs)
+      return original(modelV2, radarstate, personality=personality, **kwargs)
     stock.mpc.update = spy
     outputs, _ = run(stock)
     self.assertEqual(len(seen), len(outputs))
@@ -278,9 +278,9 @@ class TestUpstreamPlanner(unittest.TestCase):
       stock = upstream(BOSCH_A)
     seen = []
     original = stock.mpc.update
-    def spy(radarstate, personality=None, **kwargs):
+    def spy(modelV2, radarstate, personality=None, **kwargs):
       seen.append(kwargs)
-      return original(radarstate, personality=personality, **kwargs)
+      return original(modelV2, radarstate, personality=personality, **kwargs)
     stock.mpc.update = spy
     outputs, _ = run(stock, personality=log.LongitudinalPersonality.aggressive)
     self.assertEqual(len(outputs), 6)
@@ -291,9 +291,9 @@ class TestUpstreamPlanner(unittest.TestCase):
     stock = upstream(BOSCH_A)  # the real freshness check rejects the fake sm
     seen = []
     original = stock.mpc.update
-    def spy(radarstate, personality=None, **kwargs):
+    def spy(modelV2, radarstate, personality=None, **kwargs):
       seen.append(kwargs['lead_paths'])
-      return original(radarstate, personality=personality, **kwargs)
+      return original(modelV2, radarstate, personality=personality, **kwargs)
     stock.mpc.update = spy
     run(stock, frames=2)
     self.assertEqual(seen, [(None, None), (None, None)])
@@ -303,9 +303,9 @@ class TestUpstreamPlanner(unittest.TestCase):
       stock = mpc.LongitudinalMpc()
     radar = submaster(0)['radarState']
     for bad in (float('nan'), float('inf'), -0.1, mpc.ACCEL_MAX + 0.1):
-      stock.update(radar, acceleration_max=bad)
+      stock.update(None, radar, acceleration_max=bad)
       np.testing.assert_array_equal(stock.params[:, 1], mpc.ACCEL_MAX)
-    stock.update(radar, acceleration_max=0.5)
+    stock.update(None, radar, acceleration_max=0.5)
     np.testing.assert_array_equal(stock.params[:, 1], 0.5)
 
   def test_plannerd_builds_the_planner_without_toggles(self):
