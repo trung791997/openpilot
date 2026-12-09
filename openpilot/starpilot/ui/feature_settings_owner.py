@@ -577,11 +577,13 @@ class FeatureSettingsOwner:
         request.vehicle_fingerprint is not None):
       return False
     try:
-      number = int(request.value)
+      parsed = float(request.value)
     except ValueError:
       return False
-    if str(number) != request.value or not ENGAGE_SPEED_MIN_MPH <= number <= ENGAGE_SPEED_MAX_MPH:
+    # The stepper sends float strings such as "65.0".
+    if not math.isfinite(parsed) or parsed != int(parsed) or not ENGAGE_SPEED_MIN_MPH <= parsed <= ENGAGE_SPEED_MAX_MPH:
       return False
+    number = int(parsed)
     def authorized() -> bool:
       return self.authority("preferences") and self._readable(ENGAGE_SPEED_KEY) and self._raw(ENGAGE_SPEED_KEY) == request.expected
     result = commit_exact(self.params, key=ENGAGE_SPEED_KEY, max_bytes=8, raw=str(number).encode(), expected=request.expected,
