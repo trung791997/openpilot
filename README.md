@@ -228,16 +228,6 @@ AA side is included here, copied unchanged from `000e3fa449`:
 Wi-Fi while aa0 projects, as a never-default profile, and turns off AA Wi-Fi power save; `wifi_rejoin.py`
 honours that.
 
-**Internet: use a SIM card for wireless starport.** The comma has one Wi-Fi radio. During wireless
-projection that radio is joined to the head unit, so it cannot also be on a phone hotspot. Without a
-SIM, the comma's only internet path is the hotspot, and the radio keeps switching between the head
-unit and the hotspot: projection drops and reconnects, and Mapbox tiles, routes and traffic stall.
-With an active SIM, internet goes over cellular (the projection profile is never-default and ignores
-its DNS, so cellular keeps the default route), and wlan0 stays on the head unit. For the same reason,
-prefer the channel-13 transport for the dash feed: it rides inside the AA session, so the 20 Hz map
-messages do not add a second Wi-Fi stream. The UDP fallback needs comma and head unit on one shared
-Wi-Fi and is where map traffic and projection contend for the radio.
-
 **Traffic.** `openpilot/starpilot/navigation/traffic_tiles.py` fetches Mapbox Traffic v1 tiles
 (zoom 14, 3x3 around the car, every 5 minutes at most) with the comma's Mapbox token, keeps only the
 moderate, heavy and severe roads, and packs them into a small `SPTQ` payload. `hu_feed.py` sends
@@ -246,7 +236,19 @@ the source fork. The head unit drops traffic older than 15 minutes.
 
 **Hotspot rejoin.** `starport/wifi_rejoin.py` keeps the comma on the phone hotspot that the feed uses.
 It needs `starport/scan_quiet.py` and `starport/identity.py` (both included). It is the no-SIM path and
-is subject to the radio contention above.
+is subject to the radio contention in "Known issues".
+
+## Known issues
+
+- **Wireless starport without a SIM card disconnects repeatedly.** The comma has one Wi-Fi radio. During wireless
+  projection that radio is joined to the head unit, so it cannot also be on a phone hotspot. Without a
+  SIM, the comma's only internet path is the hotspot, and the radio keeps switching between the head
+  unit and the hotspot: projection drops and reconnects, and Mapbox tiles, routes and traffic stall.
+  With an active SIM, internet goes over cellular (the projection profile is never-default and ignores
+  its DNS, so cellular keeps the default route), and wlan0 stays on the head unit. For the same reason,
+  prefer the channel-13 transport for the dash feed: it rides inside the AA session, so the 20 Hz map
+  messages do not add a second Wi-Fi stream. The UDP fallback needs comma and head unit on one shared
+  Wi-Fi and is where map traffic and projection contend for the radio.
 
 ## Missing components
 
