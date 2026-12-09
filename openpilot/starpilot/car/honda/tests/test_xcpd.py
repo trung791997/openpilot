@@ -165,7 +165,7 @@ def test_xcp_sendcan_schema_and_service_list():
 def test_xcpd_disabled_by_param_exits_without_pubmaster():
   stop = threading.Event()
   msg_mod = _ScriptedMessaging(bytearray(NUM_SLOTS * STRIDE), stop, [1_000_000_000])
-  params = _FakeParams({"AlphaHondaXcpDaemon": False, "CarParams": _bosch_a_cp_bytes()})
+  params = _FakeParams({"AlphaHondaXcpRadarAssist": False, "CarParams": _bosch_a_cp_bytes()})
   run_xcpd(params=params, messaging_mod=msg_mod, stop_event=stop, sender_lock_path=None, shm_path=None, assist_shm_path=None)
   assert msg_mod.pm_creations == []
   assert msg_mod.drain_calls == 0
@@ -181,7 +181,7 @@ def test_xcpd_non_bosch_a_sends_zero_frames():
     stop = threading.Event()
     msg_mod = _ScriptedMessaging(bytearray(NUM_SLOTS * STRIDE), stop, [1_000_000_000])
     msg_mod.car_state_queue.append(SimpleNamespace(carState=SimpleNamespace(vEgo=0.0)))
-    params = _FakeParams({"AlphaHondaXcpDaemon": True, "CarParams": _bosch_a_cp_bytes(**kwargs)})
+    params = _FakeParams({"AlphaHondaXcpRadarAssist": True, "CarParams": _bosch_a_cp_bytes(**kwargs)})
     run_xcpd(
       params=params,
       messaging_mod=msg_mod,
@@ -200,7 +200,7 @@ def test_xcpd_startup_interlock_waits_for_carparams_and_carstate():
   # Scenario A: CarParams already written, carState absent -> must wait and send 0 CTOs
   stop = threading.Event()
   msg_mod = _ScriptedMessaging(bytearray(NUM_SLOTS * STRIDE), stop, [1_000_000_000])
-  params = _FakeParams({"AlphaHondaXcpDaemon": True, "CarParams": _bosch_a_cp_bytes()})
+  params = _FakeParams({"AlphaHondaXcpRadarAssist": True, "CarParams": _bosch_a_cp_bytes()})
   threading.Timer(0.08, stop.set).start()
   run_xcpd(
     params=params,
@@ -220,7 +220,7 @@ def test_xcpd_startup_interlock_waits_for_carparams_and_carstate():
 
   class _DelayedParams(_FakeParams):
     def __init__(self) -> None:
-      super().__init__({"AlphaHondaXcpDaemon": True})
+      super().__init__({"AlphaHondaXcpRadarAssist": True})
       self.calls = 0
 
     def get(self, key: str, *_args, **_kwargs):
@@ -263,7 +263,7 @@ def test_xcpd_emits_only_xcp_sendcan_and_logs_reads(monkeypatch, tmp_path):
   msg_mod.radar_tracks_queue.append(SimpleNamespace(radarTracks=SimpleNamespace(points=[
     SimpleNamespace(trackId=77, dRel=26.6, yRel=0.2, vRel=-1.5),
   ])))
-  params = _FakeParams({"AlphaHondaXcpDaemon": True, "CarParams": _bosch_a_cp_bytes()})
+  params = _FakeParams({"AlphaHondaXcpRadarAssist": True, "CarParams": _bosch_a_cp_bytes()})
   lock_path = tmp_path / "xcp.lock"
 
   import openpilot.starpilot.car.honda.xcpd as xcpd_mod
@@ -361,7 +361,7 @@ def test_card_gating_and_params_key_and_process_config(monkeypatch):
 
   with OpenpilotPrefix(), patch.dict(os.environ, {"SIMULATION": "1"}):
     params = Params()
-    assert params.get_bool("AlphaHondaXcpDaemon") is False
+    assert params.get_bool("AlphaHondaXcpRadarAssist") is False
 
     # Construct real Honda Bosch-A CarParams & CarInterface without Panda hardware
     params.put_bool("OpenpilotEnabledToggle", True, block=True)
@@ -371,8 +371,8 @@ def test_card_gating_and_params_key_and_process_config(monkeypatch):
     # Manager gating checks
     assert xcpd_enabled(False, params, cp) is False
     assert xcpd_enabled(True, params, cp) is False
-    params.put_bool("AlphaHondaXcpDaemon", True, block=True)
-    assert params.get_bool("AlphaHondaXcpDaemon") is True
+    params.put_bool("AlphaHondaXcpRadarAssist", True, block=True)
+    assert params.get_bool("AlphaHondaXcpRadarAssist") is True
     assert xcpd_enabled(False, params, cp) is False
     assert xcpd_enabled(True, params, cp) is True
 
@@ -384,12 +384,12 @@ def test_card_gating_and_params_key_and_process_config(monkeypatch):
     assert xcpd_enabled(True, params, other_cp) is False
     assert "xcpd" in managed_processes and managed_processes["xcpd"].enabled is True
 
-    # card never builds an XCP reader, whatever AlphaHondaXcpDaemon says
+    # card never builds an XCP reader, whatever AlphaHondaXcpRadarAssist says
     card_daemon_on = Car(CI=CarInterface(cp), RI=RadarInterface(cp))
     assert getattr(card_daemon_on, "xcp_radar_logger", None) is None
 
     cp_off = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC_BOSCH)
-    params.put_bool("AlphaHondaXcpDaemon", False, block=True)
+    params.put_bool("AlphaHondaXcpRadarAssist", False, block=True)
     card_daemon_off = Car(CI=CarInterface(cp_off), RI=RadarInterface(cp_off))
     assert getattr(card_daemon_off, "xcp_radar_logger", None) is None
 
@@ -407,7 +407,7 @@ def test_xcpd_defaults_disable_shm_json_writes(monkeypatch, tmp_path):
   msg_mod.radar_tracks_queue.append(SimpleNamespace(radarTracks=SimpleNamespace(points=[
     SimpleNamespace(trackId=77, dRel=26.6, yRel=0.2, vRel=-1.5),
   ])))
-  params = _FakeParams({"AlphaHondaXcpDaemon": True, "CarParams": _bosch_a_cp_bytes()})
+  params = _FakeParams({"AlphaHondaXcpRadarAssist": True, "CarParams": _bosch_a_cp_bytes()})
 
   seen: list[tuple[Path | None, Path | None]] = []
 

@@ -1,6 +1,6 @@
 from collections.abc import Callable
 
-from openpilot.starpilot.car.honda.xcp_radar_assist import KEY, LABEL, REASON, capability
+from openpilot.starpilot.car.honda.xcpd_toggle import KEY, LABEL, REASON, capability
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow

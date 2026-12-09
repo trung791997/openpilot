@@ -1,17 +1,21 @@
-"""Alpha opt-in gate for fusing Bosch-A XCP Array B kinematics into radard."""
+"""Beta opt-in gate for fusing Bosch-A XCP Array B kinematics into radard."""
 
 from openpilot.starpilot.saved_source import read_saved
 
 KEY = "AlphaHondaXcpRadarAssist"
-LABEL = "Alpha: XCP Radar Lag Removal (Bosch-A)"
+LABEL = "XCP Radar Lag Removal (Bosch-A) (Beta)"
 REASON = (
-  "Fuses live 20 Hz Bosch Array B XCP Doppler velocity and acceleration into verified radar tracks to reduce lead lag. "
-  "Off keeps XCP strictly read-only for logging. Needs the XCP Radar Reader on."
+  "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
+  "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
+  "openpilot only sees the object list the camera publishes, which is filtered and reacts later. " +
+  "On: reads XCP in its own process and blends it into verified radar tracks, so openpilot sees a " +
+  "lead slowing down or speeding up sooner (earlier, smoother braking and less overshoot when " +
+  "following). Off: no XCP reads at all. Applies on the next drive."
 )
 
 
 def capability(cp, params=None) -> tuple | None:
-  """Return a stable vehicle capability binding when Alpha XCP lag removal is supported, else None."""
+  """Return a stable vehicle capability binding when Beta XCP lag removal is supported, else None."""
   if cp is None:
     return None
   try:

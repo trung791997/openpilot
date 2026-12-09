@@ -15,10 +15,13 @@ DESCRIPTIONS = {
   'IsMetric': 'On displays speed and distance in kilometers; Off uses miles. Saved speed-limit offsets keep their physical values.',
   'IsRhdDetected': 'Sets the initial steering-wheel side used by driver monitoring. Applies next drive; automatic side detection continues.',
   'lane_change:turn_signal_guidance': 'Uses your turn signal to help the model choose a turning path at intersections.',
-  'AlphaHondaXcpRadarAssist': ('Fuses live 20 Hz Bosch Array B XCP Doppler velocity and acceleration into verified radar tracks ' +
-                               'to reduce lead lag. Off keeps XCP strictly read-only for logging. Needs the XCP Radar Reader on.'),
-  'AlphaHondaXcpDaemon': ('Reads extra radar data over XCP in its own process. Off = no XCP reads. Logging only unless ' +
-                          'XCP Radar Lag Removal is also on; Lag Removal needs this on. Applies on the next drive.'),
+  'AlphaHondaXcpRadarAssist': (
+    "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
+    "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
+    "openpilot only sees the object list the camera publishes, which is filtered and reacts later. " +
+    "On: reads XCP in its own process and blends it into verified radar tracks, so openpilot sees a " +
+    "lead slowing down or speeding up sooner (earlier, smoother braking and less overshoot when " +
+    "following). Off: no XCP reads at all."),
   'AlphaLongitudinalEnabled': ('Requests StarPilot speed control instead of factory ACC. May disable Automatic Emergency Braking. ' +
                               'Applies after the next startup; exact vehicle takeover checks remain required.'),
   'lane_change:enabled': 'Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin.',
@@ -212,8 +215,7 @@ INITIALIZATION = {
   'LateralControllerSelection': ('Applies when driving processes next start: the controller class, vehicle policy and ' +
     'PID/filter state are constructed together.'),
   'UseStarPilotLongitudinalPlanner': 'Applies when the planner next starts: each choice runs a different planner process with its own subscriptions and state.',
-  'AlphaHondaXcpRadarAssist': 'Applies on the next drive: radard reads this setting once when it starts.',
-  'AlphaHondaXcpDaemon': 'Applies on the next drive: the choice is read when the car starts and held until it goes offroad.',
+  'AlphaHondaXcpRadarAssist': 'Applies on the next drive: the reader and radard read this setting once when the car starts.',
   'TurnAssist': ('Applies when driving processes next start: the selected torque controller creates its ' +
     'low-speed feedback controller and filter state at initialization.'),
   'ToyotaRadarMode': 'Chooses the supported Toyota front radar configuration, including the optional ARS510 retrofit.',

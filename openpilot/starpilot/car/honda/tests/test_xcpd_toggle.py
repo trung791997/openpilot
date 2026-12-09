@@ -1,4 +1,4 @@
-"""Tests for the Galaxy AlphaHondaXcpDaemon toggle and the per-drive latch of xcpd_enabled."""
+"""Tests for the single combined XCP toggle (AlphaHondaXcpRadarAssist) as the xcpd row and start condition."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -8,11 +8,11 @@ from opendbc.car import gen_empty_fingerprint
 from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
 from openpilot.common.params import Params
-from openpilot.starpilot.car.honda.xcpd_toggle import KEY, LABEL, capability
+from openpilot.starpilot.car.honda.xcpd_toggle import DEPRECATED_DAEMON_KEY, KEY, LABEL, capability, enabled
 from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsGateway
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
 from openpilot.starpilot.ui.feature_settings_state import FeaturePage
-from openpilot.starpilot.ui.honda_xcpd_feature import HondaXcpDaemonFeature
+from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature as HondaXcpDaemonFeature
 
 
 def _civic_cp():
@@ -62,7 +62,7 @@ def test_rows_and_apply(tmp_path):
   # Wrong capability / fingerprint / key / value are rejected and leave the file alone.
   assert not feature.apply(request("On", expected=b"0", capability=("honda", "x")))
   assert not feature.apply(request("On", expected=b"0", vehicle_fingerprint="OTHER"))
-  assert not feature.apply(request("On", expected=b"0", key="AlphaHondaXcpRadarAssist"))
+  assert not feature.apply(request("On", expected=b"0", key=DEPRECATED_DAEMON_KEY))
   assert not feature.apply(request("Maybe", expected=b"0"))
   assert params.get_bool(KEY) is False
 
@@ -95,3 +95,33 @@ def test_galaxy_integration(tmp_path):
   non_galaxy = _owner(params, cp, galaxy=False)
   assert all(r.key != KEY for r in non_galaxy.snapshot(FeaturePage.VEHICLE, parked=True, system_long=True,
                                                        lateral_context=True, metric=False).rows)
+
+
+def test_label_is_beta_and_single_row(tmp_path):
+  assert LABEL == "XCP Radar Lag Removal (Bosch-A) (Beta)"
+  params = Params(str(tmp_path))
+  cp = _civic_cp()
+  snap = _owner(params, cp).snapshot(FeaturePage.VEHICLE, parked=True, system_long=True, lateral_context=True, metric=False)
+  keys = [r.key for r in snap.rows]
+  assert keys.count(KEY) == 1 and DEPRECATED_DAEMON_KEY not in keys
+  assert not any("XCP Radar Reader" in r.label for r in snap.rows)
+
+
+def test_assist_on_starts_xcpd_and_daemon_param_is_ignored(tmp_path):
+  from openpilot.system.manager import process_config
+  params = Params(str(tmp_path))
+  cp = _civic_cp()
+  try:
+    process_config._xcpd_latch = None
+    assert enabled(params) is False
+    params.put_bool(KEY, True, block=True)
+    assert enabled(params) is True
+    assert process_config.xcpd_enabled(True, params, cp) is True
+    # Assist Off with the deprecated daemon param still "1": xcpd must not start.
+    process_config.xcpd_enabled(False, params, cp)
+    params.put_bool(KEY, False, block=True)
+    params.put_bool(DEPRECATED_DAEMON_KEY, True, block=True)
+    assert enabled(params) is False
+    assert process_config.xcpd_enabled(True, params, cp) is False
+  finally:
+    process_config._xcpd_latch = None

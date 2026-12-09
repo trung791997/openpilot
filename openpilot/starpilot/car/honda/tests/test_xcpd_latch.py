@@ -1,4 +1,4 @@
-"""Per-drive latch of the manager's xcpd_enabled decision (AlphaHondaXcpDaemon)."""
+"""Per-drive latch of the manager's xcpd_enabled decision (AlphaHondaXcpRadarAssist)."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -8,7 +8,7 @@ from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
 from openpilot.system.manager import process_config
 
-KEY = "AlphaHondaXcpDaemon"
+KEY = "AlphaHondaXcpRadarAssist"
 
 
 def _civic_cp():

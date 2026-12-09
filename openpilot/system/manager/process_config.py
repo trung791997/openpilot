@@ -89,7 +89,7 @@ def xcpd_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
     _xcpd_latch = None
     return False
   if _xcpd_latch is None:
-    _xcpd_latch = params.get_bool("AlphaHondaXcpDaemon")
+    _xcpd_latch = params.get_bool("AlphaHondaXcpRadarAssist")  # combined toggle; AlphaHondaXcpDaemon is ignored
   return _xcpd_latch and _xcpd_car_ok(CP)
 
 
