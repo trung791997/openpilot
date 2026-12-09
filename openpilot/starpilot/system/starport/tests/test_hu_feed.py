@@ -540,6 +540,17 @@ def test_limit_detail_names_the_source_and_the_new_limit_waiting_for_the_driver(
     'src': '', 'pend': 15.65, 'psrc': 'vision', 'auto': 0}
 
 
+def test_map_limit_is_the_route_limit_or_the_valid_road_match_for_the_stock_planner():
+  from types import SimpleNamespace as N
+  base = dict(enabled=True, status='noDestination', controlValid=True, speedLimit=15.6464)
+  assert hf.map_limit(N(**base)) == 15.65
+  assert hf.map_limit(N(**{**base, 'controlValid': False})) is None  # road match not trusted yet
+  assert hf.map_limit(N(**{**base, 'status': 'guiding', 'controlValid': False})) == 15.65  # route's own limit
+  assert hf.map_limit(N(**{**base, 'speedLimit': 0.})) is None
+  assert hf.map_limit(N(**{**base, 'enabled': False})) is None
+  assert hf.map_limit(N(**{**base, 'status': 'arrived'})) is None
+
+
 def test_state_carries_limit_detail_only_when_there_is_one():
   feed, sock, now, value = make(snapshot(sl={'src': 'vision', 'pend': None, 'psrc': '', 'auto': 0}))
   sock.hello()

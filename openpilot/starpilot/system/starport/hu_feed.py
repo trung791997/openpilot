@@ -25,7 +25,8 @@ Every datagram is one JSON object with "v" (VERSION) and "t" (kind):
      when not given (older apps ignore both);
      through a GPS gap of up to 20 s it stays the last step, counted down at the car's speed, with "held": 1 (older
      apps ignore it); arrival, End navigation, a new destination or a reroute still null it at once (guidance_hold);
-     limit (m/s) is the speed limit openpilot goes by, or null; "sl" (left out without one; older apps ignore it) says
+     limit (m/s) is the speed limit openpilot goes by (under the stock planner, with no slcState, navigation's Mapbox
+     limit), or null; "sl" (left out without one; older apps ignore it) says
      more about it: {"src": where limit came from ("vision", "map", "dashboard", "online", or ""), "pend": a new limit
      (m/s) waiting for the driver's Accept/Decline on the cruise buttons or about to be adopted, else null, "psrc": the
      pend's source, "auto": 1 when pend adopts by itself}; media is the song playing or paused, else null:
@@ -475,13 +476,18 @@ class CerealReader:
       heading = self._heading(bearing(gps), value['speed'], value['yaw_rate'], now_ns)
       if heading is not None:
         value['fix'] = (stamp, float(gps.latitude), float(gps.longitude), heading)
-    value['limit'] = posted_limit(sm['slcState']) if sm.seen['slcState'] else None
-    value['sl'] = limit_detail(sm['slcState']) if sm.seen['slcState'] else None
+    slc_stamp = sm.logMonoTime['slcState']
+    slc_fresh = sm.seen['slcState'] and 0 < slc_stamp <= now_ns <= slc_stamp + NAV_HOLD_NS
+    value['limit'] = posted_limit(sm['slcState']) if slc_fresh else None
+    value['sl'] = limit_detail(sm['slcState']) if slc_fresh else None
     stamp = sm.logMonoTime['starpilotNavigation']
     state = navigation_state(sm['starpilotNavigation']) if sm.seen['starpilotNavigation'] else None
     if state is None or not 0 < stamp <= now_ns <= stamp + NAV_HOLD_NS:
       self._guidance.clear()
       return value
+    if not slc_fresh:  # stock planner: no slcState, so the sign shows the Mapbox limit navigation publishes
+      value['limit'] = map_limit(state)
+      value['sl'] = {'src': 'map', 'pend': None, 'psrc': '', 'auto': 0} if value['limit'] is not None else None
     step, route = None, None
     if state.status == 'guiding':
       step = {**instruction(state.instruction),
@@ -520,6 +526,16 @@ def posted_limit(slc) -> float | None:
   if slc.observationKind == 'valid' and slc.speedLimit > 0:
     return round(float(slc.speedLimit), 2)
   return None
+
+
+def map_limit(state) -> float | None:
+  """The Mapbox speed limit (m/s) navigation publishes, for the sign when no slcState comes (the stock planner):
+  the route's limit while guiding, else the map-matched road's (road_limit) once it is valid."""
+  if not state.enabled or state.speedLimit <= 0 or str(state.status) not in ('guiding', 'noDestination'):
+    return None
+  if str(state.status) == 'noDestination' and not state.controlValid:
+    return None
+  return round(float(state.speedLimit), 2)
 
 
 def limit_detail(slc) -> dict | None:
