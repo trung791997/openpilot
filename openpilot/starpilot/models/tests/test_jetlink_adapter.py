@@ -293,6 +293,38 @@ def test_the_attach_reset_compiles_nothing_under_the_driving_guard(layout, monke
         assert bytes(buffers[name].as_memoryview()) == before, name
 
 
+def test_chronos_history_clears_in_place():
+  # Chronos has no input_queues (this crashed prepare() and kept Jetlink from joining): its history is the tensors in .state,
+  # the packed host inputs in .npy, prev_desire and the turn counter. The warmup's zero state is the target
+  from tinygrad import Tensor
+  from tinygrad.helpers import Context
+  from openpilot.starpilot.models.chronos import ChronosModelState
+
+  with Context(DEV="CPU"):
+    small = ChronosModelState.__new__(ChronosModelState)
+    small.state = {"state_a": Tensor.full((1, 3, 4), 7, dtype="float32", device="CPU").realize(),
+                   "state_desire_q": Tensor.full((5, 8), 7, dtype="float32", device="CPU").realize()}
+    small.npy = {"desire": np.ones(8, dtype=np.float32), "tfm": np.ones((2, 3, 3), dtype=np.float32)}
+    small.prev_desire, small.turn_frames = np.ones(8, dtype=np.float32), 4
+    buffers = {name: t.uop.base.buffer for name, t in small.state.items()}
+    reset = adapter.adapter().small_reset(small)
+    assert callable(reset)
+    for _ in range(3):
+      for buffer in buffers.values():
+        buffer.allocator._copyin(buffer._buf, memoryview(np.full(buffer.nbytes, 7, dtype=np.uint8)))
+      for array in small.npy.values():
+        array.fill(3)
+      small.prev_desire.fill(1)
+      small.turn_frames = 4
+      reset()
+      assert {name: t.uop.base.buffer for name, t in small.state.items()} == buffers
+      for name, buffer in buffers.items():
+        assert not any(buffer.as_memoryview()), name
+      assert not any(array.any() for array in small.npy.values())
+      assert not small.prev_desire.any()
+      assert small.turn_frames == 0
+
+
 def test_the_old_jit_reset_trips_the_driving_guard(monkeypatch):
   # positive control: the guard above does catch jetlink's TinyJit reset, the cause of the attach failure
   from tinygrad.helpers import Context

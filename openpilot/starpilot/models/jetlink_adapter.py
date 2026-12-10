@@ -108,7 +108,12 @@ def _adapter_class():
       from tinygrad import Device
       import numpy as np
 
-      queues = [q for name, q in small.input_queues.items() if q.device != "NPY" and name not in FRAME_INPUTS]
+      from openpilot.starpilot.models.chronos import ChronosModelState
+      chronos = isinstance(small, ChronosModelState)
+      if chronos:  # no input_queues: its recurrent history is the QCOM tensors in .state (warmup zeroes the same ones)
+        queues = list(small.state.values())
+      else:
+        queues = [q for name, q in small.input_queues.items() if q.device != "NPY" and name not in FRAME_INPUTS]
       buffers = [q.uop.base.buffer for q in queues]
       views = []
       for buffer in buffers:
@@ -136,6 +141,8 @@ def _adapter_class():
         for view in views:
           view.fill(0)
         small.prev_desire.fill(0)
+        if chronos:
+          small.turn_frames = 0
         for array in arrays:
           array.fill(0)
 
