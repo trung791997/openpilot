@@ -66,6 +66,8 @@ from openpilot.starpilot.ui.gm_tune_feature import GmTuneFeature, GmTruckFeature
 from openpilot.starpilot.car.gm.tune_preferences import KEY as GM_TUNE_KEY
 from openpilot.starpilot.car.gm.radar_recovery import KEY as RADAR_RECOVERY_KEY
 from openpilot.starpilot.car.honda.xcp_radar_assist import KEY as XCP_RADAR_ASSIST_KEY
+HONDA_BOSCH_LAUNCH_REASON = ("Smooths the pull-away from a stop: for the first second of moving it uses a fixed gas gain and pauses the " +
+                             "gas learner so the launch isn't skewed by the stop. Honda Civic Bosch only. Experimental: tested only in replay.")
 HONDA_BOSCH_COAST_REASON = ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
                             "gas and coasting. Honda Bosch only. Experimental: tested only in replay.")
 from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature
@@ -109,7 +111,7 @@ BOOL_DEFAULTS = {
   "DisengageOnAccelerator": False,
   CURVE_MASTER_KEY: False, CURVE_NO_LEAD_KEY: False,
   "ShowCSCStatus": False,
-  "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False, "HondaBoschCoast": False,
+  "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False, "HondaBoschCoast": False, "HondaBoschLaunch": False,
 }
 FLOAT_SPECS = {
   "ForceStopDistanceOffset": (-20, 20, 1, "ft"),
@@ -502,6 +504,35 @@ class FeatureSettingsOwner:
               self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
     return commit_exact(self.params, key="HondaBoschCoast", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".honda-bosch-coast-").verified
+
+  def _honda_bosch_launch_capability(self):
+    """Civic Bosch-A harness car with openpilot longitudinal: the only car whose gas path the launch window changes."""
+    capability = self._honda_bosch_coast_capability()
+    cp = self.vehicle_params()
+    try:
+      if capability is None or str(cp.carFingerprint) != "HONDA_CIVIC_BOSCH":
+        return None
+    except (AttributeError, TypeError, ValueError):
+      return None
+    return capability
+
+  def _honda_bosch_launch_rows(self, configurable, parked):
+    capability = self._honda_bosch_launch_capability()
+    if capability is None:
+      return []
+    row = self._bool_row("HondaBoschLaunch", "Smooth Launch",
+                         configurable and parked and self.authority("parked_preferences"), HONDA_BOSCH_LAUNCH_REASON)
+    return [replace(row, available=row.available and self._readable("HondaBoschLaunch"), capability=capability)]
+
+  def _apply_honda_bosch_launch(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and request.capability == self._honda_bosch_launch_capability() and
+              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="HondaBoschLaunch", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".honda-bosch-launch-").verified
 
   def _toyota_sng_capability(self):
     from opendbc.car.toyota.sng import eligible
@@ -960,6 +991,7 @@ class FeatureSettingsOwner:
           self.gm_tune.capability() is not None or self.gm_truck.capability() is not None or
           self.gm_ev_preset.capability() is not None or self.volt_radar.capability() is not None or
           self.honda_xcp_radar.capability() is not None or self._honda_bosch_coast_capability() is not None or
+          self._honda_bosch_launch_capability() is not None or
           self.panda_wake.capability() is not None or preap_radar_capability(self.vehicle_params()) is not None):
         rows.append(FeatureRow("", "Vehicle Settings", "Configure features supported by your vehicle", page=FeaturePage.VEHICLE, available=True))
       rows.append(FeatureRow("", "Driving Personalities", "Adjust Aggressive, Standard, Relaxed and Traffic profiles",
@@ -1015,6 +1047,7 @@ class FeatureSettingsOwner:
       rows.extend(self.volt_radar.rows())
       rows.extend(self.honda_xcp_radar.rows())
       rows.extend(self._honda_bosch_coast_rows(configurable, parked))
+      rows.extend(self._honda_bosch_launch_rows(configurable, parked))
       rows.extend(row for row in self.panda_wake.rows(parked) if row.key != "IgnoreIgnitionLine")
       pedal_capability = self._pedal_setup_capability()
       if pedal_capability is not None:
@@ -1332,6 +1365,7 @@ class FeatureSettingsOwner:
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
         rows.extend(self.honda_xcp_radar.rows())
         rows.extend(self._honda_bosch_coast_rows(configurable, parked))
+        rows.extend(self._honda_bosch_launch_rows(configurable, parked))
       document, raw, valid = self._document()
       for category, field, label, choices in (
         ('acceleration', 'selectedAccelerationProfile', 'Selected Acceleration Profile',
@@ -1542,6 +1576,8 @@ class FeatureSettingsOwner:
       return self.volt_radar.apply(request)
     if key == "HondaBoschCoast":
       return self._apply_honda_bosch_coast(request)
+    if key == "HondaBoschLaunch":
+      return self._apply_honda_bosch_launch(request)
     if key == XCP_RADAR_ASSIST_KEY:
       return self.honda_xcp_radar.apply(request)
     if key == "EVTuning":

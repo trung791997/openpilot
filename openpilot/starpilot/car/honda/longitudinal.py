@@ -93,3 +93,13 @@ class BoschCoastPreference:
     except Exception:  # an unregistered key (stale params artifact) must leave the feature off, never stop the car starting
       self.enabled = False
     owner.set_coast(self.enabled)
+
+
+class BoschLaunchPreference:
+  """The saved Smooth Launch toggle (HondaBoschLaunch), applied once at car start; a change applies on the next start."""
+  def __init__(self, params, owner):
+    try:
+      self.enabled = _flag(params, "HondaBoschLaunch", False)
+    except Exception:  # an unregistered key (stale params artifact) must leave the feature off, never stop the car starting
+      self.enabled = False
+    owner.set_launch(self.enabled)

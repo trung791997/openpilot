@@ -3,7 +3,7 @@
 VEHICLE_BOOL_KEYS = frozenset(("AlphaLongitudinalEnabled", "SubaruAvhStartup", "SubaruStopStartOff", "SubaruSNG", "SubaruRedneckCruise",
                               "GMPedalLongitudinal", "DisableOpenpilotLongitudinal", "LongPitch", "VoltSNG", "SNGHack", "GMAutoHold", "VoltOnePedalMode",
                               "TeslaCoopSteering", "TeslaAOLScreenTap", "TeslaAOLDisengageOnBrake",
-                              "RemoteStartBootsComma", "HKGRemoteStartBootsComma", "IgnoreIgnitionLine", "TeslaWakeOnCAN", "HondaBoschCoast"))
+                              "RemoteStartBootsComma", "HKGRemoteStartBootsComma", "IgnoreIgnitionLine", "TeslaWakeOnCAN", "HondaBoschCoast", "HondaBoschLaunch"))
 
 
 def confirmation_question(request):
@@ -51,4 +51,7 @@ def confirmation_question(request):
   if request.key == "HondaBoschCoast":
     return (f"{verb} coasting before braking after the next startup? The car coasts with the gas off before it uses the brakes, " +
             "with a buffer so it does not flip between gas and coasting. Experimental: tested only in replay.")
+  if request.key == "HondaBoschLaunch":
+    return (f"{verb} Smooth Launch after the next startup? For the first second of moving from a stop the car uses a fixed gas gain " +
+            "and pauses the gas learner. Experimental: tested only in replay.")
   raise ValueError("Unsupported vehicle preference")
