@@ -137,8 +137,9 @@ def configure_controller(CI, params):
     controller.interceptor_learning_params = BoschLearningParams(params, controller.nidec_interceptor)
 
   if controller is not None and cp.brand == "honda" and getattr(controller, "bosch_longitudinal", None) is not None:
-    from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
+    from openpilot.starpilot.car.honda.longitudinal import BoschCoastPreference, BoschLearningParams
     controller.bosch_learning_params = BoschLearningParams(params, controller.bosch_longitudinal)
+    controller.bosch_coast = BoschCoastPreference(params, controller.bosch_longitudinal)
 
   from opendbc.car.hyundai.g90_lead import eligible as g90_lead_eligible
   if controller is not None and g90_lead_eligible(cp):

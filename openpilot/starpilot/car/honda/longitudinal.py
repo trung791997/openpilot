@@ -2,6 +2,8 @@ import json
 import math
 import os
 
+from openpilot.starpilot.car.honda.bcan_turn_signals import _flag
+
 # Records which learner version the saved Honda gas/wind factors belong to (ns used /data/honda_learner_meta.json;
 # a separate file so ns's record cannot vouch for factors learned under star7's math).
 LEARNER_META_PATH = "/data/star7_honda_gas_learner.json"
@@ -53,3 +55,13 @@ class BoschLearningParams:
       self.params.put("HondaGasFactorParams", factors[0])
       self.params.put("HondaWindFactorParams", factors[1])
       self.saved = factors
+
+
+class BoschCoastPreference:
+  """The saved Coast Before Braking toggle (HondaBoschCoast), applied once at car start; a change applies on the next start."""
+  def __init__(self, params, owner):
+    try:
+      self.enabled = _flag(params, "HondaBoschCoast", False)
+    except Exception:  # an unregistered key (stale params artifact) must leave the feature off, never stop the car starting
+      self.enabled = False
+    owner.set_coast(self.enabled)
