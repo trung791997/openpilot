@@ -56,6 +56,26 @@ class BoschLearningParams:
         stored = (None, None, None)
       self.coast_learner.load(*stored)
       self.coast_saved = self.coast_learner.state()
+    # Launch gain (HondaLaunchGain). Read-only here; written only from persist() with Smooth Launch on.
+    self.launch_learner = getattr(owner, "launch_learner", None)
+    self.launch_saved = None
+    if self.launch_learner is not None:
+      try:
+        stored = float(params.get("HondaLaunchGain", return_default=True))
+      except Exception:  # unregistered key (stale artifact), unreadable or malformed: start from the default
+        stored = None
+      self.launch_learner.load(stored)
+      self.launch_saved = self.launch_learner.gain
+
+  def _persist_launch(self, frame):
+    """Slot 400 of the 6000-frame cycle (1 s after the last coast slot, clear of the factor write at 0); skips unchanged values."""
+    if frame < 6000 or frame % 6000 != 400 or not getattr(self.owner, "launch_enabled", False) or self.launch_learner is None:
+      return
+    gain = self.launch_learner.gain
+    if gain == self.launch_saved:
+      return
+    self.params.put("HondaLaunchGain", gain)
+    self.launch_saved = gain
 
   def _persist_coast(self, frame):
     """One key per call, 100 frames (1 s at 100 Hz) apart, offset from the factor writes; skips unchanged values."""
@@ -75,6 +95,7 @@ class BoschLearningParams:
 
   def persist(self, frame):
     self._persist_coast(frame)
+    self._persist_launch(frame)
     if frame > 0 and frame % 6000 == 0:
       # Learning only moves while openpilot drives the pedals; skip rewriting unchanged values.
       factors = (self.owner.bosch_gas_factor, self.owner.bosch_wind_factor)

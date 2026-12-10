@@ -420,6 +420,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaCoastSamples", {PERSISTENT, INT, "0"}},
     // Smooth Launch on the Honda Bosch-A Civic (opendbc/car/honda/bosch_launch.py); read once at car start
     {"HondaBoschLaunch", {PERSISTENT, BOOL, "0"}},
+    {"HondaLaunchGain", {PERSISTENT, FLOAT, "1.1"}},
     // Silent Driver Monitoring: on = 24-hour timing, no warnings or lockout; off = stock timing (selfdrive/monitoring/policy.py).
     // dmonitoringd reads this once at start, so a change applies on the next drive.
     {"DmSilentMode", {PERSISTENT, BOOL, "1"}},
