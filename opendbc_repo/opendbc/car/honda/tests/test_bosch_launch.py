@@ -37,6 +37,7 @@ def test_non_civic_cars_match_the_frozen_code_over_a_swept_grid(identity, coast)
   if coast:
     new.set_coast(True)
     old.set_coast(True)
+    new._update_soft_start = lambda *a: None  # the frozen copy predates the brake soft start; compare everything else
   rng = np.random.default_rng(3)
   states = ("pid", "stopping", "starting")
   v = 0.0

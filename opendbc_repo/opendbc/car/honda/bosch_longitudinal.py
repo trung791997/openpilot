@@ -106,6 +106,26 @@ BOSCH_A_COAST_MIN_V = 8.0  # below it the brake edge and the gas are untouched
 BOSCH_A_COAST_BRAKE_MARGIN = 0.15  # brake on below coast_force - this (never above BOSCH_A_BRAKE_FORCE_ON)
 BOSCH_A_COAST_RELEASE_MARGIN = 0.03  # brake release above coast_force - this (never above BOSCH_BRAKE_FORCE_RELEASE)
 BOSCH_A_COAST_RESUME_MARGIN = 0.10  # once coasting, gas resumes only when the force exceeds coast_force + this (replay D_M10)
+# Brake soft start (coast band on only). A brake request that turns on straight out of a coast ramps the commanded accel
+# from the coast force (converted to accel terms) to the request over SOFT_START_S, so the car does not step from a zero-pedal
+# coast into a full request. It never brakes harder than the request and never softer than the coast force, ends at the request
+# after SOFT_START_S, and is skipped for a request at or below SOFT_START_SKIP and while stopping. The brake edge is untouched.
+# Values: Edward, EdwardApollo/openpilot-ptm-private 707bbcecae (ramp, skip) and fccd5862e0 (ramp starts from the coast force in
+# accel terms), Accord. NOT yet validated on the Civic: static tests only.
+BOSCH_A_COAST_SOFT_START_S = 0.5      # s; Edward 707bbcecae, Accord; not yet validated on the Civic
+BOSCH_A_COAST_SOFT_START_SKIP = -1.0  # m/s^2; Edward 707bbcecae, Accord; not yet validated on the Civic (a request at or below it is sent in full)
+# Coast guard (coast band on only). While the coast holds the gas closed over a gas the lookup would give (coast_withhold), a
+# measured accel (aEgo, low-passed) that stays GUARD_DEFICIT below the commanded accel for GUARD_S hands the gas back to the
+# lookup (coast_in and coast_withhold cleared), and the coast may not hold the gas closed again until the commanded accel has
+# dropped GUARD_CLEAR below its value at the trip or GUARD_HOLD_S has passed. A brake request, a long-control drop, a pedal, a
+# stop or leaving the coast speed range clear it too. The brake request is decided before the guard and never sees it.
+# Values: Edward, EdwardApollo/openpilot-ptm-private dba1efd593, Accord (his replay: 13 drives, trips on 3 of 4 stretches that
+# lost >= 0.25 m/s^2 against the request and on none of 35 others). NOT yet validated on the Civic: static tests only.
+BOSCH_A_COAST_GUARD_DEFICIT = 0.25   # m/s^2; Edward dba1efd593, Accord; not yet validated on the Civic
+BOSCH_A_COAST_GUARD_S = 0.7          # s; Edward dba1efd593, Accord; not yet validated on the Civic
+BOSCH_A_COAST_GUARD_TAU = 0.3        # s, low-pass on aEgo for the deficit; Edward dba1efd593, Accord; not yet validated on the Civic
+BOSCH_A_COAST_GUARD_CLEAR = 0.25     # m/s^2; Edward dba1efd593, Accord; not yet validated on the Civic
+BOSCH_A_COAST_GUARD_HOLD_S = 10.0    # s; Edward dba1efd593, Accord; not yet validated on the Civic
 
 class BoschABrakeEdge:
   """Bosch-A harness brake request with a deeper on threshold, a minimum hold and a gas ramp after release."""
@@ -209,6 +229,13 @@ class BoschLongitudinal:
     self.coast_enabled = False
     self.coast_in = False       # gas -> coast hysteresis state: True from the first tick the gas is off until the force clears the band
     self.coast_withhold = False  # this tick the gas is held at zero inside the band although the request alone would give gas
+    self.coast_active = False    # last tick: no brake request, coast band active, and coasting (see _update_braking); the soft start reads it
+    self.soft_start_s = 0.0      # s into the brake soft-start ramp; 0.0 = not ramping
+    self.soft_start_from = 0.0   # the coast force in accel terms when the ramp began
+    self.coast_a_ego = None      # low-passed aEgo for the coast guard; None until the first sample with the toggle on
+    self.coast_guard_s = 0.0     # s the measured accel has been GUARD_DEFICIT below the command with the gas withheld
+    self.coast_guard_hold_s = 0.0  # s left of the block after a guard hand-back; 0.0 = not blocked
+    self.coast_guard_accel = 0.0   # the commanded accel when the guard tripped
     # Learns the zero-pedal decel behind the table (bosch_coast_learner.py). Only ever updated or persisted with the toggle on.
     self.coast_learner = CivicCoastLearner(2 * DT_CTRL) if bosch_a else None
     # Smooth Launch: always on, Civic Bosch-A only (the gas learner it freezes is the Civic's); every other car has launch_window None.
@@ -222,6 +249,10 @@ class BoschLongitudinal:
     self.coast_enabled = bool(enabled and self.brake_edge is not None)
     if not self.coast_enabled:
       self.coast_in = self.coast_withhold = False
+      self.coast_active = False
+      self.soft_start_s = self.soft_start_from = 0.0
+      self.coast_a_ego = None
+      self.coast_guard_s = self.coast_guard_hold_s = self.coast_guard_accel = 0.0
 
   def set_factors(self, gas, wind):
     if self.civic_learner is not None:
@@ -258,6 +289,11 @@ class BoschLongitudinal:
                     not CS.out.gasPressed and not CS.out.brakePressed),
         stopping=lcs == LongCtrlState.stopping)
       self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
+    if self.coast_enabled:
+      a_ego = float(CS.out.aEgo)
+      dt = self.brake_edge.dt
+      self.coast_a_ego = a_ego if self.coast_a_ego is None else (
+        self.coast_a_ego + (a_ego - self.coast_a_ego) * dt / (BOSCH_A_COAST_GUARD_TAU + dt))
     if self.civic_learner is not None:
       return self._update_civic(CC, CS, hill_brake, wind_brake_mps2, min_gas)
     gas_pedal_force = self.accel + hill_brake
@@ -343,8 +379,36 @@ class BoschLongitudinal:
       coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, self._coast_decel(v_ego))
     braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, v_ego, self.accel, coast_force)
     self.gas = self.brake_edge.limit_gas(self.gas)
+    was_coasting = self.coast_active
     self._update_coast(gas_pedal_force, stopping, long_active, v_ego, driver_pedal, braking, coast_force)
+    self._update_soft_start(braking, stopping, coast_force, was_coasting, gas_pedal_force)
+    self.coast_active = coast_force is not None and not braking and (
+      gas_pedal_force < BOSCH_A_BRAKE_FORCE_ON or self.coast_in)
     return braking
+
+  def _update_soft_start(self, braking, stopping, coast_force, was_coasting, gas_pedal_force):
+    """Brake soft start (see BOSCH_A_COAST_SOFT_START_S). Only reached with the coast toggle on. A request that turns on out
+    of a coast ramps self.accel from the coast force in accel terms to the request; the ramp is clipped between the two, so it
+    is never harder than the request nor softer than its origin, and it ends at once if the request rises above it."""
+    if not braking or coast_force is None:
+      self.soft_start_s = 0.0
+      return
+    if self.soft_start_s == 0.0:
+      if not (was_coasting and not stopping and self.accel > BOSCH_A_COAST_SOFT_START_SKIP):
+        return
+      # coast_force is in the force domain (accel + hill + wind); the ramp runs on the commanded accel
+      self.soft_start_from = coast_force - (gas_pedal_force - self.accel)
+    elif self.accel <= BOSCH_A_COAST_SOFT_START_SKIP:
+      # not in Edward's code: a request that turns hard mid-ramp ends the ramp, so a hard brake is never delayed by it
+      self.soft_start_s = 0.0
+      return
+    ramped = self.soft_start_from + (self.accel - self.soft_start_from) * min(
+      self.soft_start_s / BOSCH_A_COAST_SOFT_START_S, 1.0)
+    if self.accel >= ramped:
+      self.soft_start_s = 0.0
+      return
+    self.accel = float(np.clip(ramped, min(self.accel, self.soft_start_from), max(self.accel, self.soft_start_from)))
+    self.soft_start_s += self.brake_edge.dt
 
   def _coast_decel(self, v_ego):
     """Total zero-pedal decel for the brake edge: the table until the learner is trusted, then its fit; clamped either way."""
@@ -376,10 +440,32 @@ class BoschLongitudinal:
     self.coast_withhold = False
     if not (long_active and v_ego > BOSCH_A_COAST_MIN_V and not driver_pedal) or braking or stopping or coast_force is None:
       self.coast_in = False
-    elif not gas_on:
+      self.coast_guard_s = self.coast_guard_hold_s = 0.0
+      return
+    dt = self.brake_edge.dt
+    if self.coast_guard_hold_s > 0.0:
+      # blocked after a guard hand-back: the gas follows the lookup until the request really drops or the block runs out
+      self.coast_guard_hold_s -= dt
+      if self.coast_guard_hold_s < 0.5 * dt or self.accel <= self.coast_guard_accel - BOSCH_A_COAST_GUARD_CLEAR:
+        self.coast_guard_hold_s = 0.0
+      if self.coast_guard_hold_s > 0.0:
+        self.coast_in = False
+        return
+    if not gas_on:
       self.coast_in = True
     elif self.coast_in:
       if gas_pedal_force > coast_force + BOSCH_A_COAST_RESUME_MARGIN:
         self.coast_in = False
       else:
         self.coast_withhold = True
+    # Coast guard: the gas withheld while the car slows more than asked for GUARD_S is handed back to the lookup.
+    if self.coast_withhold and self.coast_a_ego is not None and self.accel - self.coast_a_ego > BOSCH_A_COAST_GUARD_DEFICIT:
+      self.coast_guard_s += dt
+      if self.coast_guard_s >= BOSCH_A_COAST_GUARD_S - 1e-9:
+        self.coast_withhold = False
+        self.coast_in = False
+        self.coast_guard_s = 0.0
+        self.coast_guard_hold_s = BOSCH_A_COAST_GUARD_HOLD_S
+        self.coast_guard_accel = self.accel
+    else:
+      self.coast_guard_s = 0.0
