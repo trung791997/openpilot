@@ -179,8 +179,12 @@ def test_new_track_id_resets_state(on):
   assert rig.policy.near_newborn_bound.dv[0] == 0.0
 
 
+def test_default_is_on():
+  assert radar_mod.NEAR_NEWBORN_BOUND is True
+
+
 def test_flag_false_is_byte_identical_and_never_calls_the_bound(monkeypatch):
-  assert radar_mod.NEAR_NEWBORN_BOUND is False
+  monkeypatch.setattr(radar_mod, 'NEAR_NEWBORN_BOUND', False)
   def sequence():
     rig = Rig()
     return rig.run(40)
