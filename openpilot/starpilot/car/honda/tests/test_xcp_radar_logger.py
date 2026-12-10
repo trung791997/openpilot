@@ -1965,6 +1965,189 @@ def test_build_cto_lead_urgent_still_preempts_wayb_when_enabled(monkeypatch):
   logger.close()
 
 
+# --- 5 Hz read-only AEB probe (A150 only) ---
+
+def _aeb_cp(fw: bytes = b"36802-TBA-A150\x00\x00"):
+  car_fw = [SimpleNamespace(ecu="fwdRadar", fwVersion=fw), SimpleNamespace(ecu="eps", fwVersion=b"39990-TBA-A030")]
+  return SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False, carFw=car_fw)
+
+
+def _aeb_logger(monkeypatch, cp=None):
+  _capture_events(monkeypatch)
+  logger = XcpRadarLogger(cp if cp is not None else _aeb_cp())
+  logger.state = "READY"
+  logger.last_v_ego = 18.0
+  logger._tx_armed = True
+  logger._tx_armed_ns = 0
+  t0 = 20_000_000_000
+  # lead slot 2 fresh everywhere so no lead step is due at t0
+  logger.slot_cache[2].update({
+    "X_raw": int(45.0 * 128), "Y_raw": int(0.2 * 128), "Vx_raw": int(-1.0 * 256), "Vy_raw": 0,
+    "age": 30, "flags": 0xE0C0, "subflags": 0, "flags_updated_ns": t0, "age_updated_ns": t0,
+    "lat_updated_ns": t0, "kin_updated_ns": t0, "qual_updated_ns": t0,
+  })
+  logger.active_slots[2] = logger.slot_cache[2]
+  logger._op_lead_slot = 2
+  logger._last_probe_seq = logger._read_seq
+  return logger, t0
+
+
+def _aeb_freshen(logger, t: int) -> None:
+  """Keep the lead slot fresh at time t so that no lead read is due."""
+  for k in ("kin_updated_ns", "kin_changed_ns", "lat_updated_ns", "age_updated_ns", "flags_updated_ns", "qual_updated_ns"):
+    logger.slot_cache[2][k] = t
+
+
+def _aeb_reply(logger, t: int, raw: bytes) -> None:
+  logger.observe_can([(t, [(XCP_DTO, b"\xFF" + raw, XCP_BUS)])], t + 5_000_000, v_ego=15.0)
+
+
+def _aeb_run_round(logger, t: int, raws: dict[int, bytes]) -> int:
+  """Issue + answer reads until the three AEB addresses have been served; return the time after the round."""
+  served = set()
+  for _ in range(12):
+    _aeb_freshen(logger, t)
+    pkt = logger._build_next_cto_locked(t)
+    if pkt is not None:
+      addr = int.from_bytes(pkt[4:8], "big")
+      if addr in raws:
+        assert pkt[1] == len(raws[addr])
+        served.add(addr)
+        _aeb_reply(logger, t, raws[addr])
+      else:  # an unrelated F4 read: answer with zeros so the scheduler moves on
+        _aeb_reply(logger, t, bytes(pkt[1]))
+    t += 20_000_000
+    if len(served) == 3:
+      break
+  return t
+
+
+_AEB_BASELINE = {0x40019040: bytes.fromhex("F801FC"), 0x4003971C: bytes(2), 0x40039720: bytes(4)}
+
+
+def test_aeb_probe_decodes_parked_baseline_and_logs_fields(monkeypatch):
+  logger, t0 = _aeb_logger(monkeypatch)
+  rows = _capture_events(monkeypatch)
+  assert logger._aeb_probe_enabled is True
+  assert logger._aeb_state["aeb_t_ns"] is None and logger._aeb_state["aeb_raw"] is None
+  _aeb_run_round(logger, t0, _AEB_BASELINE)
+  st = logger._aeb_state
+  assert st["aeb_demand"] == -2047 and st["aeb_state"] == 0xFC
+  assert st["aeb_decel"] == 0 and st["aeb_flags"] == 0
+  assert st["aeb_raw"] == "f801fc" + "0000" + "00000000"
+  assert st["aeb_t_ns"] is not None and st["aeb_t_ns"] >= t0
+  # non-trivial values: signed demand/decel, big-endian flags
+  raws = {0x40019040: bytes.fromhex("0102AB"), 0x4003971C: (-300).to_bytes(2, "big", signed=True),
+          0x40039720: bytes.fromhex("80000001")}
+  _aeb_run_round(logger, t0 + 400_000_000, raws)
+  assert (st["aeb_demand"], st["aeb_state"], st["aeb_decel"], st["aeb_flags"]) == (0x0102, 0xAB, -300, 0x80000001)
+  # the values reach the 20 Hz event as aeb_probe
+  logger.state = "READY"
+  logger._next_log_ns = 0
+  logger._maybe_log_20hz(t0 + 500_000_000)
+  ev = [r for r in rows if "aeb_probe" in r]
+  assert ev and ev[-1]["aeb_probe"]["aeb_demand"] == 0x0102 and ev[-1]["aeb_probe"]["aeb_raw"] == "0102ab" + "fed4" + "80000001"
+  logger.close()
+
+
+def test_aeb_probe_runs_at_200ms_and_never_ahead_of_due_lead_task(monkeypatch):
+  logger, t0 = _aeb_logger(monkeypatch)
+  # round 1 goes out immediately (nothing due), round 2 not before 200 ms
+  _aeb_run_round(logger, t0, _AEB_BASELINE)
+  first = logger._aeb_last_round_ns
+  assert first == t0
+  for dt in (20_000_000, 100_000_000, 199_000_000):
+    logger.in_flight = None
+    _aeb_freshen(logger, t0 + dt)
+    pkt = logger._build_next_cto_locked(t0 + dt)
+    if pkt is not None:
+      assert logger.in_flight[0] != "WAYB"
+      logger.in_flight = None
+  assert logger._aeb_last_round_ns == first
+  logger.in_flight = None
+  _aeb_freshen(logger, t0 + xcp_mod.AEB_PROBE_INTERVAL_NS)
+  logger._build_next_cto_locked(t0 + xcp_mod.AEB_PROBE_INTERVAL_NS)
+  assert logger.in_flight[:2] == ("WAYB", "aeb:demand")
+  assert logger._aeb_last_round_ns == t0 + xcp_mod.AEB_PROBE_INTERVAL_NS
+  logger.in_flight = None
+  # a due primary-lead kin read, secondary lead step, or lead lat read all beat the probe
+  later = t0 + 2_000_000_000
+  for field, stale in (("kin_updated_ns", later - 5_000_000_000), ("lat_updated_ns", later - 5_000_000_000),
+                       ("age_updated_ns", 0), ("flags_updated_ns", 0), ("qual_updated_ns", later - 5_000_000_000)):
+    logger._aeb_queue.clear()
+    logger._aeb_last_round_ns = 0
+    _aeb_freshen(logger, later)
+    logger.slot_cache[2][field] = stale
+    logger.slot_cache[2]["kin_changed_ns"] = later - 5_000_000_000  # not inside the value-change hold
+    logger.in_flight = None
+    logger._build_next_cto_locked(later)
+    assert logger.in_flight[0] == "F4" and logger.in_flight[1] == 2, field
+    assert logger._aeb_last_round_ns == 0
+  # a lead kin read that is only "due" while the value-change hold skips it leaves the slot free for the probe
+  logger._aeb_queue.clear()
+  logger._aeb_last_round_ns = 0
+  _aeb_freshen(logger, later)
+  logger.slot_cache[2]["kin_updated_ns"] = later - 2 * xcp_mod.LEAD_KIN_INTERVAL_NS
+  logger.slot_cache[2]["kin_changed_ns"] = later - 5_000_000
+  logger.in_flight = None
+  logger._build_next_cto_locked(later)
+  assert logger.in_flight[:2] == ("WAYB", "aeb:demand")
+  logger.close()
+
+
+def test_aeb_probe_disabled_for_non_a150_firmware(monkeypatch):
+  _capture_events(monkeypatch)
+  for cp in (
+    SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False),  # no carFw
+    _aeb_cp(b"36802-TBA-A160"),
+    _aeb_cp(b"36802-TBX-H140"),
+    SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False,
+                    carFw=[SimpleNamespace(ecu="fwdCamera", fwVersion=b"36802-TBA-A150")]),
+  ):
+    logger = XcpRadarLogger(cp)
+    assert logger._aeb_probe_enabled is False
+    logger.state = "READY"
+    logger._tx_armed = True
+    logger._tx_armed_ns = 0
+    for i in range(100):
+      logger.in_flight = None
+      logger._build_next_cto_locked(20_000_000_000 + i * 20_000_000)
+      if logger.in_flight is not None:
+        assert not str(logger.in_flight[1]).startswith("aeb:")
+    assert logger._next_aeb_task_locked(20_000_000_000) is None
+    assert logger._aeb_pending_locked(21_000_000_000) is False
+    logger.close()
+
+
+def test_aeb_probe_failed_read_is_handled_like_way_b(monkeypatch):
+  logger, t0 = _aeb_logger(monkeypatch)
+  # 0xFE error on the second read: round dropped, error recorded, no session reset, Way B state untouched
+  logger._build_next_cto_locked(t0)
+  assert logger.in_flight[1] == "aeb:demand"
+  _aeb_reply(logger, t0, bytes.fromhex("F801FC"))
+  _aeb_freshen(logger, t0 + 20_000_000)
+  logger._build_next_cto_locked(t0 + 20_000_000)
+  assert logger.in_flight[1] == "aeb:decel"
+  logger.observe_can([(t0, [(XCP_DTO, b"\xFE\x25", XCP_BUS)])], t0 + 30_000_000, v_ego=15.0)
+  assert logger.state == "READY" and logger.in_flight is None
+  assert not logger._aeb_queue and logger._aeb_round == {}
+  assert logger._aeb_state["last_err"] == "fe25" and logger._aeb_state["last_err_addr"] == hex(0x4003971C)
+  assert logger._aeb_state["aeb_t_ns"] is None
+  assert logger._wayb_state["last_err"] is None
+  # timeout on a later round: counted like a Way B timeout, partial round dropped
+  t = t0 + 400_000_000
+  logger.in_flight = None
+  _aeb_freshen(logger, t)
+  logger._build_next_cto_locked(t)
+  assert logger.in_flight[1] == "aeb:demand"
+  before = logger.wayb_timeout_count
+  assert logger.next_can_sends(t + xcp_mod.F4_TIMEOUT_NS) == []
+  assert logger.wayb_timeout_count == before + 1
+  assert not logger._aeb_queue and logger._aeb_round == {}
+  assert logger._aeb_state["aeb_t_ns"] is None
+  logger.close()
+
+
 # --- Step 4: XCP SHORT_UPLOAD request pipelining (flag XCP_PIPELINE_DEPTH; default 1 == off) ---
 
 def _kin6(x: float, vx: float = -1.0, ax: float = 0.0) -> bytes:
