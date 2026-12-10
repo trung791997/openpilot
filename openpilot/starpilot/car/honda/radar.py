@@ -118,9 +118,14 @@ HELD_VREL_MARGIN = 1.0
 #   NEWBORN_GAP_S: that gap must hold continuously this long (s) before the bound acts.
 #   NEWBORN_MARGIN: the target is min(slope speed, vision speed) - this (m/s), so the bound stays under both witnesses.
 #   NEWBORN_DV_RATE: slew rate of the correction, in and out (m/s per second); the C-010 CAP_DV_RATE is 8, this is the 10 the
-#     spec fixed. Known property: while it decays the correction can exceed the current target for at most the decay time.
+#     spec fixed. The correction only ever moves at this rate, including when the target falls while engaged (D-042), so
+#     while it decays it can exceed the current target for at most the decay time. A track switch still resets it to 0.
+#   NEWBORN_DECEL_WINDOW_S / NEWBORN_DECEL_MAX: the range-slope speed may not fall faster than NEWBORN_DECEL_MAX (m/s^2) over
+#     the last NEWBORN_DECEL_WINDOW_S (s); a slowing lead is never raised. Replay 2026-12-09 on routes 14c/14e found three raises
+#     on decelerating leads (one a car stopping at 9.7 m) with the guard absent. Without that much slope history the bound waits.
+#   NEWBORN_T was 2.0 s; the Chronos 0000014c track 47 event (~970 s) was 2.2 s old when it braked, so it is 2.5 s.
 NEAR_NEWBORN_BOUND = False
-NEWBORN_T = 2.0
+NEWBORN_T = 2.5
 NEWBORN_MAX_D = 50.0
 NEWBORN_RANGE_FRAC = 0.30
 NEWBORN_SLOPE_WINDOW_S = 0.6
@@ -130,6 +135,8 @@ NEWBORN_GAP_MIN = 2.5
 NEWBORN_GAP_S = 0.3
 NEWBORN_MARGIN = 0.5
 NEWBORN_DV_RATE = 10.0
+NEWBORN_DECEL_WINDOW_S = 0.3
+NEWBORN_DECEL_MAX = 1.0
 POST_STANDSTILL_RADAR_LEAD_PERSISTENCE_FRAMES = 3
 POST_STANDSTILL_RADAR_LEAD_URGENT_TTC = 1.5
 POST_STANDSTILL_RADAR_LEAD_URGENT_DISTANCE = 1.5
@@ -546,10 +553,16 @@ class NearNewbornBound:
     self.gap_cycles = [0, 0]
     self.dv = [0.0, 0.0]   # the correction applied last cycle
     self.active = [False, False]  # for replay/debug: the bound moved the lead this cycle
+    self.slope_hist: list[list[float]] = [[], []]  # recent range-slope speeds of the current track, per lead index
 
-  def _target(self, lead: dict[str, Any], track: Track | None, model_lead, lead_prob: float, prob_min: float,
+  def _target(self, index: int, lead: dict[str, Any], track: Track | None, model_lead, lead_prob: float, prob_min: float,
               v_ego: float, model_v_ego: float) -> tuple[bool, float]:
     """(conditions hold this cycle, target correction dv >= 0)."""
+    hist = self.slope_hist[index]
+    slope_v = newborn_slope_speed(track, v_ego) if track is not None else math.nan
+    hist.append(slope_v)
+    k = round(NEWBORN_DECEL_WINDOW_S / self.dt)
+    del hist[:-(k + 1)]
     if track is None or float(lead_prob) < prob_min or track.age_cycles * self.dt > NEWBORN_T + 1e-9:
       return False, 0.0
     d_rel = float(lead['dRel'])
@@ -558,7 +571,8 @@ class NearNewbornBound:
     vision_d = float(model_lead.x[0]) - RADAR_TO_CAMERA
     if abs(d_rel - vision_d) > NEWBORN_RANGE_FRAC * max(vision_d, 0.0):
       return False, 0.0
-    slope_v = newborn_slope_speed(track, v_ego)
+    if len(hist) < k + 1 or math.isnan(hist[0]) or (slope_v - hist[0]) / (k * self.dt) < -NEWBORN_DECEL_MAX:
+      return False, 0.0  # slowing lead, or not enough slope history to tell
     if math.isnan(slope_v) or slope_v < NEWBORN_SLOPE_V_MIN or slope_v - float(lead['vLead']) < NEWBORN_GAP_MIN:
       return False, 0.0
     vision_v = v_ego + (float(model_lead.v[0]) - model_v_ego)
@@ -575,16 +589,15 @@ class NearNewbornBound:
       if track_id != self.track_ids[index]:
         self.gap_cycles[index] = 0
         self.dv[index] = 0.0
+        self.slope_hist[index] = []
       self.track_ids[index] = track_id
       track = tracks.get(track_id) if track_id >= 0 else None
-      cond, target = self._target(lead, track, model_leads[index], float(lead_probs[index]), prob_min, v_ego, model_v_ego) \
+      cond, target = self._target(index, lead, track, model_leads[index], float(lead_probs[index]), prob_min, v_ego, model_v_ego) \
         if track is not None else (False, 0.0)
       self.gap_cycles[index] = self.gap_cycles[index] + 1 if cond else 0
       held = cond and self.gap_cycles[index] * self.dt >= NEWBORN_GAP_S - 1e-9
       goal = target if held else 0.0
-      dv = min(max(goal, self.dv[index] - step), self.dv[index] + step)
-      if held:
-        dv = min(dv, target)  # while engaged the correction never passes min(slope, vision) - margin
+      dv = min(max(goal, self.dv[index] - step), self.dv[index] + step)  # rate-limited both ways, engaged or not (D-042)
       self.dv[index] = dv
       self.active[index] = dv > 0.0
       if dv > 0.0:

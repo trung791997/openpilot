@@ -194,3 +194,37 @@ def test_flag_false_is_byte_identical_and_never_calls_the_bound(monkeypatch):
   assert json.dumps(off, sort_keys=True) != json.dumps(on_, sort_keys=True)  # the sequence does engage
   assert all(not math.isnan(o['vLead']) for o in off)
   assert max(v_leads(off)) < 1.0
+
+
+def test_decelerating_lead_is_not_raised(on):
+  # replay 2026-12-09 (14c 1048 s, 14e 125 s / 677 s): the range-slope speed was falling; the bound must not raise a slowing lead
+  rig = Rig(d0=20.0, slope=-3.0, vision_v=6.0)
+  outs = []
+  for _ in range(36):
+    rig.slope -= 2.0 * DT_MDL   # range-slope speed falls at 2 m/s^2 (still above NEWBORN_SLOPE_V_MIN and the gap for 1.8 s)
+    outs.append(rig.step())
+  assert all(o['vLead'] < 1.0 for o in outs)
+
+
+def test_track_2p2_s_old_still_engages(on):
+  # Chronos 14c track 47 (~970 s) was 2.2 s old when it braked: inside NEWBORN_T = 2.5
+  assert NEWBORN_T >= 2.2
+  rig = Rig(d0=40.0, slope=-0.5, vision_v=1.0, track_id=47)
+  rig.run(round(1.4 / DT_MDL))   # the slope says ~7.5 m/s but vision says ~1: target clamps to ~0.5, no real raise yet
+  rig.vision_v = 7.0
+  outs = rig.run(round(0.8 / DT_MDL))   # ends at 2.2 s
+  assert outs[-1]['vLead'] > 2.0
+
+
+def test_falling_target_releases_at_the_slew_rate(on):
+  # D-042: when the target drops while engaged (vision lead slows), the correction must not step down
+  rig = Rig(d0=15.4, slope=-3.0, vision_v=6.0)
+  outs = rig.run(30)
+  assert outs[-1]['vLead'] > 4.0
+  rig.vision_v = 1.0
+  after = rig.run(20)
+  prev = outs[-1]['vLead']
+  for o in after:
+    assert prev - o['vLead'] <= SLEW_STEP + 1e-6
+    prev = o['vLead']
+  assert after[-1]['vLead'] < outs[-1]['vLead'] - 2.0
