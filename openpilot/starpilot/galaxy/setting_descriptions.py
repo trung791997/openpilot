@@ -23,7 +23,9 @@ DESCRIPTIONS = {
     "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
     "openpilot only sees the object list the camera publishes. " +
     "On: reads XCP in its own process and blends the radar's own speed and acceleration into " +
-    "verified radar tracks. Off: no XCP reads at all."),
+    "verified radar tracks. On a 36802-TBA-A150 radar it also logs the radar's AEB state " +
+    "(brake demand, decel and flags) about 5 times a second for diagnostics; this never " +
+    "affects driving. Off: no XCP reads at all."),
   'AlphaLongitudinalEnabled': ('Requests StarPilot speed control instead of factory ACC. May disable Automatic Emergency Braking. ' +
                               'Applies after the next startup; exact vehicle takeover checks remain required.'),
   'lane_change:enabled': 'Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin.',
