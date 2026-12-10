@@ -1,7 +1,7 @@
-"""Smooth Launch (HondaBoschLaunch): the launch window (Edward's #179) on the Civic Bosch-A gas path.
+"""Smooth Launch: the launch window (Edward's #179), always on, on the Civic Bosch-A gas path.
 
-Static tests only; nothing here is road evidence. The toggle-off identity test runs the current controller against a frozen copy
-(bosch_longitudinal_frozen.py, the file as of e11b7b226d) over a swept grid.
+Static tests only; nothing here is road evidence. The non-Civic identity test runs the current controller against a frozen copy
+(bosch_longitudinal_frozen.py, the file as of f142d4a493, launch behind a toggle that was off) over a swept grid.
 """
 from types import SimpleNamespace
 
@@ -30,14 +30,13 @@ def cc_cs(state, v, a=0.0, gas=False, brake=False, active=True):
   return cc, cs
 
 
-@pytest.mark.parametrize("identity", [CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_ACCORD, CAR.HONDA_CRV_5G])
+@pytest.mark.parametrize("identity", [CAR.HONDA_ACCORD, CAR.HONDA_CRV_5G])
 @pytest.mark.parametrize("coast", [False, True])
-def test_switch_off_matches_the_frozen_code_over_a_swept_grid(identity, coast):
+def test_non_civic_cars_match_the_frozen_code_over_a_swept_grid(identity, coast):
   new, old = make(BL, identity), make(FROZEN, identity)
   if coast:
     new.set_coast(True)
     old.set_coast(True)
-  new.set_launch(False)
   rng = np.random.default_rng(3)
   states = ("pid", "stopping", "starting")
   v = 0.0
@@ -59,21 +58,18 @@ def test_switch_off_matches_the_frozen_code_over_a_swept_grid(identity, coast):
     if new.civic_learner is not None:
       assert (new.civic_learner.raw_gasfactor, new.civic_learner.raw_windfactor) == \
              (old.civic_learner.raw_gasfactor, old.civic_learner.raw_windfactor)
-    assert not new.launch_open
+    assert not new.launch_open and new.launch_window is None
 
 
-def test_set_launch_is_civic_only_and_off_clears_state():
-  assert make(BL, CAR.HONDA_ACCORD).launch_window is None
-  c = make(BL, CAR.HONDA_ACCORD)
-  c.set_launch(True)
-  assert not c.launch_enabled
+def test_window_exists_and_is_active_by_default_on_civic_only():
+  assert make(BL, CAR.HONDA_ACCORD).launch_window is None and make(BL, CAR.HONDA_ACCORD).launch_learner is None
+  assert make(BL, CAR.HONDA_CRV_5G).launch_window is None
   c = make(BL)
-  c.set_launch(True)
-  assert c.launch_enabled
-  c.launch_window.open = True
-  c.launch_open = True
-  c.set_launch(False)
-  assert not c.launch_enabled and not c.launch_open and not c.launch_window.open
+  assert c.launch_window is not None and c.launch_learner is not None  # no toggle, nothing to enable
+  c.observe_orientation((0.0, 0.0, 0.0))
+  cc, cs = cc_cs("pid", 0.0)
+  c.update(cc, cs, 0.5)
+  assert c.launch_open
 
 
 def test_window_opens_at_standstill_times_one_second_from_first_motion_and_ends_normally():
@@ -113,7 +109,6 @@ def test_window_does_not_open_when_moving_or_with_a_pedal_or_not_active():
 
 def test_launch_freezes_the_gas_learner_then_hands_back():
   c = make(BL)
-  c.set_launch(True)
   c.observe_orientation((0.0, 0.0, 0.0))
   learner = c.civic_learner
   learner.load(1.4, 1.0)
@@ -144,7 +139,6 @@ def test_launch_lookup_uses_the_fixed_factor_not_the_learned_one(monkeypatch):
   real = BL.gas_lookup_accel
   monkeypatch.setattr(BL, "gas_lookup_accel", lambda f, h, factor, m: (seen.append(factor), real(f, h, factor, m))[1])
   c = make(BL)
-  c.set_launch(True)
   c.observe_orientation((0.0, 0.0, 0.0))
   c.civic_learner.load(1.4, 1.0)
   cc, cs = cc_cs("pid", 0.0)

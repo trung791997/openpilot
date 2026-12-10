@@ -29,7 +29,6 @@ def run_launch(controller, req, a_ego, ticks=75, gas_at=None, cancel_at=None, br
 
 def launch_controller():
   c = make(BL)
-  c.set_launch(True)
   return c
 
 
@@ -107,19 +106,6 @@ def test_a_planner_brake_mid_window_is_a_cut_in_proxy_and_excludes_the_launch():
   for i in range(75):
     c.update(*cc_cs("pid", 1.5, a=0.2), -0.5 if i == 30 else 1.2)
   assert c.launch_learner.launches == 0 and c.launch_learner.gain == 1.1
-
-
-def test_toggle_off_never_steps_and_never_writes():
-  params = FakeParams()
-  c = make(BL)
-  c.learner_version = None
-  from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
-  persist = BoschLearningParams(params, c)
-  run_launch(c, req=1.2, a_ego=0.2)
-  assert c.launch_learner.gain == 1.1 and c.launch_learner.launches == 0
-  for frame in range(0, 60001):
-    persist.persist(frame)
-  assert not any(k.startswith("HondaLaunch") for k, _ in params.writes)
 
 
 def test_persistence_slot_400_one_write_skip_unchanged_and_only_the_launch_key():

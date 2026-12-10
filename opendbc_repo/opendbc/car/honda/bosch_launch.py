@@ -1,4 +1,4 @@
-"""Smooth Launch window for the Bosch-A Civic (HondaBoschLaunch).
+"""Smooth Launch window for the Bosch-A Civic (always on there; no toggle).
 
 The window state machine is Edward's #179 (Biscuit-Labs/openpilot, Accord only there), ported to the Civic gas path:
 it opens at a standstill under openpilot long with no pedal, starts a timer when the car first moves, and ends

@@ -18,8 +18,6 @@ DESCRIPTIONS = {
   'lane_change:turn_signal_guidance': 'Uses your turn signal to help the model choose a turning path at intersections.',
   'HondaBoschCoast': ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
                       "gas and coasting. Honda Bosch only. Experimental: tested only in replay."),
-  'HondaBoschLaunch': ("Smooths the pull-away from a stop: for the first second of moving it uses a fixed gas gain and pauses the " +
-                       "gas learner so the launch isn't skewed by the stop. Honda Civic Bosch only. Experimental: tested only in replay."),
   'AlphaHondaXcpRadarAssist': (
     "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
     "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
@@ -222,7 +220,6 @@ INITIALIZATION = {
     'PID/filter state are constructed together.'),
   'UseStarPilotLongitudinalPlanner': 'Applies when the planner next starts: each choice runs a different planner process with its own subscriptions and state.',
   'HondaBoschCoast': 'Applies on the next drive: the car controller reads this setting once when the car starts.',
-  'HondaBoschLaunch': 'Applies on the next drive: the car controller reads this setting once when the car starts.',
   'AlphaHondaXcpRadarAssist': 'Applies on the next drive: the reader and radard read this setting once when the car starts.',
   'TurnAssist': ('Applies when driving processes next start: the selected torque controller creates its ' +
     'low-speed feedback controller and filter state at initialization.'),

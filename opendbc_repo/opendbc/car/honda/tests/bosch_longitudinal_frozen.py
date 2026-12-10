@@ -1,5 +1,5 @@
-# FROZEN COPY of bosch_longitudinal.py at e11b7b226d (before the launch tune). Used only by test_bosch_launch.py
-# to prove the launch toggle off is output-identical. Do not edit.
+# FROZEN COPY of bosch_longitudinal.py at f142d4a493 (launch window behind a toggle, off by default). Used only by test_bosch_launch.py
+# to prove non-Civic cars are unchanged by making the launch window always-on. Do not edit.
 import math
 
 import numpy as np
@@ -9,6 +9,7 @@ from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel
+from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
 from opendbc.car.honda.bosch_gas_learner import CivicGasLearner, LEARN_VERSION, gas_lookup_accel
 from opendbc.car.honda.values import CAR, HondaFlags
 
@@ -207,8 +208,20 @@ class BoschLongitudinal:
     self.coast_withhold = False  # this tick the gas is held at zero inside the band although the request alone would give gas
     # Learns the zero-pedal decel behind the table (bosch_coast_learner.py). Only ever updated or persisted with the toggle on.
     self.coast_learner = CivicCoastLearner(2 * DT_CTRL) if bosch_a else None
+    # Smooth Launch (HondaBoschLaunch). Off unless set_launch(True); Civic Bosch-A only (the gas learner it freezes is the Civic's).
+    self.launch_enabled = False
+    self.launch_window = LaunchWindow(2 * DT_CTRL) if bosch_a and self.civic_learner is not None else None
+    self.launch_open = False
+    self.launch_learner = LaunchGainLearner() if self.launch_window is not None else None
     self.pitch_valid = False
     self.set_factors(1.0, 1.0)
+
+  def set_launch(self, enabled: bool):
+    self.launch_enabled = bool(enabled and self.launch_window is not None)
+    if not self.launch_enabled:
+      self.launch_open = False
+      if self.launch_window is not None:
+        self.launch_window.reset()
 
   def set_coast(self, enabled: bool):
     self.coast_enabled = bool(enabled and self.brake_edge is not None)
@@ -298,14 +311,18 @@ class BoschLongitudinal:
     actuators = CC.actuators
     learner = self.civic_learner
     gas_pedal_force = self.accel + hill_brake + wind_brake_mps2 * learner.windfactor
+    if self.launch_enabled:
+      self.launch_open = self.launch_window.update(actuators.longControlState == LongCtrlState.stopping, bool(CC.longActive),
+                                                   bool(CS.out.gasPressed or CS.out.brakePressed), CS.out.vEgo)
+      self.launch_learner.update(self.launch_window, self.accel, CS.out.aEgo, actuators.longControlState == LongCtrlState.stopping)
     learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
-                   engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid and not self.coast_in,
+                   engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid and not self.coast_in and not self.launch_open,
                    gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed, v_ego=CS.out.vEgo,
                    pitch=self.pitch, at_accel_max=gas_pedal_force >= self.params.BOSCH_ACCEL_MAX)
     # Saved values are the learned factors; the applied ones trail them through the filter.
     self.bosch_gas_factor = learner.raw_gasfactor
     self.bosch_wind_factor = learner.raw_windfactor
-    lookup = gas_lookup_accel(gas_pedal_force, hill_brake, learner.gasfactor, min_gas)
+    lookup = gas_lookup_accel(gas_pedal_force, hill_brake, self.launch_learner.gain if self.launch_open else learner.gasfactor, min_gas)
     self.gas = float(np.interp(lookup, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = actuators.longControlState == LongCtrlState.stopping

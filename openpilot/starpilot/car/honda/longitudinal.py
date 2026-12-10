@@ -69,7 +69,7 @@ class BoschLearningParams:
 
   def _persist_launch(self, frame):
     """Slot 400 of the 6000-frame cycle (1 s after the last coast slot, clear of the factor write at 0); skips unchanged values."""
-    if frame < 6000 or frame % 6000 != 400 or not getattr(self.owner, "launch_enabled", False) or self.launch_learner is None:
+    if frame < 6000 or frame % 6000 != 400 or self.launch_learner is None:
       return
     gain = self.launch_learner.gain
     if gain == self.launch_saved:
@@ -114,13 +114,3 @@ class BoschCoastPreference:
     except Exception:  # an unregistered key (stale params artifact) must leave the feature off, never stop the car starting
       self.enabled = False
     owner.set_coast(self.enabled)
-
-
-class BoschLaunchPreference:
-  """The saved Smooth Launch toggle (HondaBoschLaunch), applied once at car start; a change applies on the next start."""
-  def __init__(self, params, owner):
-    try:
-      self.enabled = _flag(params, "HondaBoschLaunch", False)
-    except Exception:  # an unregistered key (stale params artifact) must leave the feature off, never stop the car starting
-      self.enabled = False
-    owner.set_launch(self.enabled)

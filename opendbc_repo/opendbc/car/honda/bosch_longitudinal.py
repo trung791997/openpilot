@@ -206,20 +206,12 @@ class BoschLongitudinal:
     self.coast_withhold = False  # this tick the gas is held at zero inside the band although the request alone would give gas
     # Learns the zero-pedal decel behind the table (bosch_coast_learner.py). Only ever updated or persisted with the toggle on.
     self.coast_learner = CivicCoastLearner(2 * DT_CTRL) if bosch_a else None
-    # Smooth Launch (HondaBoschLaunch). Off unless set_launch(True); Civic Bosch-A only (the gas learner it freezes is the Civic's).
-    self.launch_enabled = False
+    # Smooth Launch: always on, Civic Bosch-A only (the gas learner it freezes is the Civic's); every other car has launch_window None.
     self.launch_window = LaunchWindow(2 * DT_CTRL) if bosch_a and self.civic_learner is not None else None
     self.launch_open = False
     self.launch_learner = LaunchGainLearner() if self.launch_window is not None else None
     self.pitch_valid = False
     self.set_factors(1.0, 1.0)
-
-  def set_launch(self, enabled: bool):
-    self.launch_enabled = bool(enabled and self.launch_window is not None)
-    if not self.launch_enabled:
-      self.launch_open = False
-      if self.launch_window is not None:
-        self.launch_window.reset()
 
   def set_coast(self, enabled: bool):
     self.coast_enabled = bool(enabled and self.brake_edge is not None)
@@ -309,7 +301,7 @@ class BoschLongitudinal:
     actuators = CC.actuators
     learner = self.civic_learner
     gas_pedal_force = self.accel + hill_brake + wind_brake_mps2 * learner.windfactor
-    if self.launch_enabled:
+    if self.launch_window is not None:
       self.launch_open = self.launch_window.update(actuators.longControlState == LongCtrlState.stopping, bool(CC.longActive),
                                                    bool(CS.out.gasPressed or CS.out.brakePressed), CS.out.vEgo)
       self.launch_learner.update(self.launch_window, self.accel, CS.out.aEgo, actuators.longControlState == LongCtrlState.stopping)
