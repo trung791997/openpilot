@@ -6,6 +6,7 @@ from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, DT_CTRL, structs
 from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
+from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel
 from opendbc.car.honda.bosch_gas_learner import CivicGasLearner, LEARN_VERSION, gas_lookup_accel
 from opendbc.car.honda.values import CAR, HondaFlags
 
@@ -159,9 +160,12 @@ class BoschABrakeEdge:
 def get_honda_bosch_wind_brake_mps2(v_ego: float) -> float:
   return float(np.interp(v_ego, [0.0, 13.4, 22.4, 31.3, 40.2], [0.0, 0.049, 0.136, 0.267, 0.441]))
 
-def get_honda_bosch_coast_force(v_ego: float, wind_factor: float) -> float:
-  """Pedal force at which a closed throttle already gives the requested decel: -table(v) + wind(v) * wind_factor."""
-  return -float(np.interp(v_ego, BOSCH_A_COAST_BP, BOSCH_A_COAST_DECEL)) + get_honda_bosch_wind_brake_mps2(v_ego) * wind_factor
+def get_honda_bosch_coast_force(v_ego: float, wind_factor: float, decel: float | None = None) -> float:
+  """Pedal force at which a closed throttle already gives the requested decel: -decel + wind(v) * wind_factor.
+  decel is the total zero-pedal decel at v_ego; None is the fixed table, clamped like the learned one."""
+  if decel is None:
+    decel = clamp_decel(float(np.interp(v_ego, BOSCH_A_COAST_BP, BOSCH_A_COAST_DECEL)))
+  return -decel + get_honda_bosch_wind_brake_mps2(v_ego) * wind_factor
 
 def bosch_a_harness(cp):
   """A verified classic Bosch car running the Bosch-A radar harness (same car gate as BoschARadar)."""
@@ -199,6 +203,9 @@ class BoschLongitudinal:
     self.coast_enabled = False
     self.coast_in = False       # gas -> coast hysteresis state: True from the first tick the gas is off until the force clears the band
     self.coast_withhold = False  # this tick the gas is held at zero inside the band although the request alone would give gas
+    # Learns the zero-pedal decel behind the table (bosch_coast_learner.py). Only ever updated or persisted with the toggle on.
+    self.coast_learner = CivicCoastLearner(2 * DT_CTRL) if bosch_a else None
+    self.pitch_valid = False
     self.set_factors(1.0, 1.0)
 
   def set_coast(self, enabled: bool):
@@ -221,6 +228,7 @@ class BoschLongitudinal:
   def observe_orientation(self, orientation):
     if len(orientation) == 3 and math.isfinite(orientation[1]):
       self.pitch = orientation[1]
+      self.pitch_valid = True
 
   def update(self, CC, CS, accel):
     actuators = CC.actuators
@@ -279,6 +287,8 @@ class BoschLongitudinal:
     stopping = actuators.longControlState == LongCtrlState.stopping
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo,
                                               bool(CS.out.gasPressed or CS.out.brakePressed))
+    if self.coast_enabled:
+      self._update_coast_learner(CC, CS, gas_pedal_force)
     self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 
@@ -299,6 +309,8 @@ class BoschLongitudinal:
     stopping = actuators.longControlState == LongCtrlState.stopping
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo,
                                               bool(CS.out.gasPressed or CS.out.brakePressed))
+    if self.coast_enabled:
+      self._update_coast_learner(CC, CS, gas_pedal_force)
     self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 
@@ -313,11 +325,31 @@ class BoschLongitudinal:
     coast_force = None
     if not stopping and v_ego >= BOSCH_A_COAST_MIN_V:
       wind_factor = self.civic_learner.windfactor if self.civic_learner is not None else self.bosch_wind_factor
-      coast_force = get_honda_bosch_coast_force(v_ego, wind_factor)
+      coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, self._coast_decel(v_ego))
     braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, v_ego, self.accel, coast_force)
     self.gas = self.brake_edge.limit_gas(self.gas)
     self._update_coast(gas_pedal_force, stopping, long_active, v_ego, driver_pedal, braking, coast_force)
     return braking
+
+  def _coast_decel(self, v_ego):
+    """Total zero-pedal decel for the brake edge: the table until the learner is trusted, then its fit; clamped either way."""
+    learner = self.coast_learner
+    if learner is not None and learner.trusted:
+      return clamp_decel(learner.model_decel(v_ego))
+    return None
+
+  def _update_coast_learner(self, CC, CS, gas_pedal_force):
+    """Feed one tick to the coast learner: engaged coast (zero gas command, no brake) or a driver coast (not engaged)."""
+    learner = self.coast_learner
+    if learner is None:
+      return
+    no_pedals = not (CS.out.gasPressed or CS.out.brakePressed)
+    if CC.longActive:
+      gas_off = gas_pedal_force <= self.params.BOSCH_GAS_LOOKUP_BP[0] or self.gas <= 0.0 or self.coast_withhold
+      zero_cmd = gas_off and not self.bosch_braking
+    else:
+      zero_cmd = True
+    learner.update(CS.out.vEgo, CS.out.aEgo, self.pitch, self.pitch_valid, getattr(CS.out, "steeringAngleDeg", 0.0), no_pedals, zero_cmd)
 
   def _update_coast(self, gas_pedal_force, stopping, long_active, v_ego, driver_pedal, braking, coast_force):
     """Gas <-> coast hysteresis, the replay's D_M10 (docs/replays/2026-12-09-coast-replay.md). Gas counts as on when openpilot

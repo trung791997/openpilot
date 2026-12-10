@@ -415,6 +415,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
     // Coast Before Braking on Honda Bosch-A longitudinal (opendbc/car/honda/bosch_longitudinal.py); read once at car start
     {"HondaBoschCoast", {PERSISTENT, BOOL, "0"}},
+    {"HondaCoastC0", {PERSISTENT, FLOAT, "0.21"}},
+    {"HondaCoastC2", {PERSISTENT, FLOAT, "5.6e-05"}},
+    {"HondaCoastSamples", {PERSISTENT, INT, "0"}},
     // Silent Driver Monitoring: on = 24-hour timing, no warnings or lockout; off = stock timing (selfdrive/monitoring/policy.py).
     // dmonitoringd reads this once at start, so a change applies on the next drive.
     {"DmSilentMode", {PERSISTENT, BOOL, "1"}},

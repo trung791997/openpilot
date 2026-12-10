@@ -45,8 +45,36 @@ class BoschLearningParams:
         pass
     owner.set_factors(*factors)
     self.saved = (owner.bosch_gas_factor, owner.bosch_wind_factor)
+    # Coast learner estimate (HondaCoastC0/C2/Samples). Read-only here; written only from persist() with the toggle on.
+    self.coast_learner = getattr(owner, "coast_learner", None)
+    self.coast_saved = None
+    if self.coast_learner is not None:
+      try:
+        stored = (float(params.get("HondaCoastC0", return_default=True)), float(params.get("HondaCoastC2", return_default=True)),
+                  int(params.get("HondaCoastSamples", return_default=True)))
+      except Exception:  # unregistered key (stale artifact), unreadable or malformed: start from the defaults
+        stored = (None, None, None)
+      self.coast_learner.load(*stored)
+      self.coast_saved = self.coast_learner.state()
+
+  def _persist_coast(self, frame):
+    """One key per call, 100 frames (1 s at 100 Hz) apart, offset from the factor writes; skips unchanged values."""
+    if frame < 6000 or not getattr(self.owner, "coast_enabled", False) or self.coast_learner is None:
+      return
+    slot = {100: 0, 200: 1, 300: 2}.get(frame % 6000)
+    if slot is None:
+      return
+    key = ("HondaCoastC0", "HondaCoastC2", "HondaCoastSamples")[slot]
+    state = self.coast_learner.state()
+    if state[slot] == self.coast_saved[slot]:
+      return
+    self.params.put(key, state[slot])
+    saved = list(self.coast_saved)
+    saved[slot] = state[slot]
+    self.coast_saved = tuple(saved)
 
   def persist(self, frame):
+    self._persist_coast(frame)
     if frame > 0 and frame % 6000 == 0:
       # Learning only moves while openpilot drives the pedals; skip rewriting unchanged values.
       factors = (self.owner.bosch_gas_factor, self.owner.bosch_wind_factor)
