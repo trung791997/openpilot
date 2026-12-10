@@ -125,7 +125,7 @@ HELD_VREL_MARGIN = 1.0
 #     the last NEWBORN_DECEL_WINDOW_S (s); a slowing lead is never raised. Replay 2026-12-09 on routes 14c/14e found three raises
 #     on decelerating leads (one a car stopping at 9.7 m) with the guard absent. Without that much slope history the bound waits.
 #   NEWBORN_T was 2.0 s; the Chronos 0000014c track 47 event (~970 s) was 2.2 s old when it braked, so it is 2.5 s.
-NEAR_NEWBORN_BOUND = True
+NEAR_NEWBORN_BOUND: bool = True
 NEWBORN_T = 2.5
 NEWBORN_MAX_D = 50.0
 NEWBORN_RANGE_FRAC = 0.30
