@@ -32,6 +32,8 @@ BOSCH_BRAKE_FORCE_RELEASE = -0.02
 #     gas"): openpilot released and sent gas 36 -> 232 over 0.8 s with no motion; clean launches on 7c/72/75/76 take
 #     0.9-1.7 s from release to motion. Replay cannot model the car's standstill release, so the gain is unmeasured:
 #     owner-approved road test 2026-11-03. The brake-cycling releases above keep the 1 s ramp.
+#     The Civic launch-gain learner (bosch_launch.py) skips any launch in which a release ramp capped the gas on a measured tick
+#     (BoschABrakeEdge.limited); the ramp and every output are unchanged. Static and replay evidence only.
 # Stopping still forces the request on, and a long-control drop still clears it, exactly as before.
 # Runs on every car with the Bosch-A radar harness (bosch_a_harness), owner 2026-10-24: the CR-V 5G is static only.
 BOSCH_A_BRAKE_FORCE_ON = -0.20
@@ -117,6 +119,7 @@ class BoschABrakeEdge:
     self.release_s = math.inf
     self.stopping = False
     self.ramp_s = BOSCH_A_RELEASE_GAS_RAMP_S
+    self.limited = False  # read-only: the last limit_gas call lowered the gas (the launch learner reads it)
 
   def update(self, gas_pedal_force: float, stopping: bool, long_active: bool,
              v_ego: float = math.inf, accel: float = 0.0, coast_force: float | None = None) -> bool:
@@ -153,8 +156,10 @@ class BoschABrakeEdge:
 
   def limit_gas(self, gas: float) -> float:
     """Gas after a brake release rises from BOSCH_A_RELEASE_GAS_START to the lookup over ramp_s (shorter for a launch)."""
+    self.limited = False
     if self.braking or self.release_s >= self.ramp_s or gas <= BOSCH_A_RELEASE_GAS_START:
       return gas
+    self.limited = True
     return BOSCH_A_RELEASE_GAS_START + (gas - BOSCH_A_RELEASE_GAS_START) * self.release_s / self.ramp_s
 
 
@@ -304,7 +309,6 @@ class BoschLongitudinal:
     if self.launch_window is not None:
       self.launch_open = self.launch_window.update(actuators.longControlState == LongCtrlState.stopping, bool(CC.longActive),
                                                    bool(CS.out.gasPressed or CS.out.brakePressed), CS.out.vEgo)
-      self.launch_learner.update(self.launch_window, self.accel, CS.out.aEgo, actuators.longControlState == LongCtrlState.stopping)
     learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
                    engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid and not self.coast_in and not self.launch_open,
                    gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed, v_ego=CS.out.vEgo,
@@ -318,6 +322,8 @@ class BoschLongitudinal:
     stopping = actuators.longControlState == LongCtrlState.stopping
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo,
                                               bool(CS.out.gasPressed or CS.out.brakePressed))
+    if self.launch_window is not None:  # after the ramp step, so it sees this tick's brake_edge.limited; no output depends on it
+      self.launch_learner.update(self.launch_window, self.accel, CS.out.aEgo, stopping, self.brake_edge.limited)
     if self.coast_enabled:
       self._update_coast_learner(CC, CS, gas_pedal_force)
     self.bosch_last_gas = self.gas

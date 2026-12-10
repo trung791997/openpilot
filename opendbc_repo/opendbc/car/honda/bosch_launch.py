@@ -91,7 +91,7 @@ class LaunchGainLearner:
     """Mean requested accel minus mean achieved accel over the measured span of the launch (m/s^2); positive = under-delivered."""
     return self._sum_req / self._n - self._sum_a / self._n
 
-  def update(self, window: LaunchWindow, accel_req: float, a_ego: float, stopping: bool) -> bool:
+  def update(self, window: LaunchWindow, accel_req: float, a_ego: float, stopping: bool, gas_limited: bool = False) -> bool:
     """One tick, after window.update. Returns True on the tick the gain was stepped."""
     if window.completed:
       stepped = False
@@ -112,6 +112,8 @@ class LaunchGainLearner:
       return False
     if stopping or accel_req < 0.0 or not (math.isfinite(accel_req) and math.isfinite(a_ego)):
       self._tainted = True
+    if window.move_s >= MEASURE_FROM_S and gas_limited:
+      self._tainted = True  # a release ramp capped the gas on a measured tick: the error would be fit against a capped gas
     if window.move_s >= MEASURE_FROM_S:
       self._n += 1
       self._sum_req += accel_req
