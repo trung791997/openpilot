@@ -11,7 +11,7 @@ import pytest
 
 from opendbc.car import structs
 from opendbc.car.honda import bosch_coast_learner as BCL
-from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel
+from opendbc.car.honda.bosch_coast_learner import SETTLE_S, CivicCoastLearner, clamp_decel
 from opendbc.car.honda.bosch_longitudinal import (BOSCH_A_BRAKE_FORCE_ON, BOSCH_A_COAST_BP, BOSCH_A_COAST_BRAKE_MARGIN,
                                                   BOSCH_A_COAST_DECEL, get_honda_bosch_coast_force,
                                                   get_honda_bosch_wind_brake_mps2)
@@ -19,6 +19,12 @@ from opendbc.car.honda.tests.test_bosch_coast import make
 
 G = 9.81
 DT = 0.02
+DEFAULTS = (BCL.DEFAULT_C0, BCL.DEFAULT_C2, 0)
+
+
+def is_state(state, c0, c2, n):
+  """state() is (c0, c2, samples) recomputed from the anchor decels, so the floats match to rounding only."""
+  return state[0] == pytest.approx(c0, abs=1e-12) and state[1] == pytest.approx(c2, rel=1e-9) and state[2] == n
 
 
 def feed_stretches(learner, truth, n_samples, rng, noise=0.1, pitch=0.01, vlo=9.0, vhi=30.0, kick=None):
@@ -37,7 +43,7 @@ def test_defaults_reproduce_the_commit_1_table_within_0_02():
   learner = CivicCoastLearner()
   for v, table in zip(BOSCH_A_COAST_BP, BOSCH_A_COAST_DECEL):
     assert abs(learner.model_decel(v) - table) < 0.02
-  assert not learner.trusted and learner.state() == (BCL.DEFAULT_C0, BCL.DEFAULT_C2, 0)
+  assert not learner.trusted and is_state(learner.state(), *DEFAULTS) and learner.coast_decel(20.0) is None
 
 
 def test_converges_from_the_defaults_to_a_synthetic_truth_under_noise():
@@ -76,10 +82,18 @@ def run_stretch(learner, ticks, **kw):
   return sum(ok(learner, **kw) for _ in range(ticks))
 
 
-def test_samples_come_at_10_hz_after_0_8_s_of_zero_pedal():
+def first_sample_tick(learner):
+  for i in range(1, 500):
+    if ok(learner):
+      return i
+  raise AssertionError("no sample")
+
+
+def test_samples_come_at_10_hz_after_settle_s_of_zero_pedal():
   learner = CivicCoastLearner(DT)
-  assert run_stretch(learner, 43) == 0  # the first 10 Hz slot opens at the 0.80 s settle tick and closes 0.1 s later
-  assert run_stretch(learner, 1) == 1 and learner.samples == 1  # tick 44, 0.88 s
+  first = first_sample_tick(learner)
+  assert SETTLE_S / DT <= first <= SETTLE_S / DT + 5  # within one 10 Hz slot of the settle tick
+  assert learner.samples == 1
   assert run_stretch(learner, 50) == 10  # 1 s later: ten more, every fifth tick
 
 
@@ -89,7 +103,7 @@ def test_samples_come_at_10_hz_after_0_8_s_of_zero_pedal():
 def test_gates_reject_the_sample(bad):
   learner = CivicCoastLearner(DT)
   run_stretch(learner, 100, **bad)
-  assert learner.samples == 0 and learner.state() == (BCL.DEFAULT_C0, BCL.DEFAULT_C2, 0)
+  assert learner.samples == 0 and learner.state() == CivicCoastLearner(DT).state()
 
 
 def test_a_pedal_or_a_command_resets_the_settling_time():
@@ -97,8 +111,8 @@ def test_a_pedal_or_a_command_resets_the_settling_time():
   run_stretch(learner, 60)
   n = learner.samples
   ok(learner, zero_cmd=False)
-  assert run_stretch(learner, 43) == 0  # settles again
-  assert run_stretch(learner, 1) == 1 and learner.samples == n + 1
+  first = first_sample_tick(learner)  # settles again
+  assert SETTLE_S / DT <= first <= SETTLE_S / DT + 5 and learner.samples == n + 1
 
 
 def test_outliers_in_a_good_stream_move_the_estimate_less_than_the_gate_allows():
@@ -117,24 +131,35 @@ def test_outliers_in_a_good_stream_move_the_estimate_less_than_the_gate_allows()
 
 
 def test_the_estimate_and_the_decel_in_use_stay_inside_the_clamps_at_the_extremes():
-  for sign, expect_c0 in ((+1, BCL.C0_RANGE[1]), (-1, BCL.C0_RANGE[0])):
+  for sign, expect in ((+1, BCL.T_FIT_MAX), (-1, BCL.T_FIT_MIN)):
     learner = CivicCoastLearner(DT)
     for _ in range(40000):  # every sample 0.45 beyond the model: inside the gate, so it keeps being accepted
       v = 20.0
       learner.update(v, -(learner.model_decel(v) + sign * 0.45), 0.0, True, 0.0, True, True)
-    assert BCL.C0_RANGE[0] <= learner.c0 <= BCL.C0_RANGE[1] and 0.0 <= learner.c2 <= BCL.C2_MAX
-    assert learner.c0 == pytest.approx(expect_c0) or learner.model_decel(20.0) in (BCL.DECEL_MAX, BCL.DECEL_MIN) \
-        or abs(learner.model_decel(20.0) - (0.4 + BCL.C2_MAX * 400 if sign > 0 else 0.05)) < 0.2
+    for v in (BCL.V_LO, BCL.V_HI):
+      assert BCL.T_FIT_MIN - 1e-9 <= learner.model_decel(v) <= BCL.T_FIT_MAX + 1e-9
+    assert min(learner.model_decel(BCL.V_LO), learner.model_decel(BCL.V_HI)) == pytest.approx(expect, abs=1e-9) \
+        or max(learner.model_decel(BCL.V_LO), learner.model_decel(BCL.V_HI)) == pytest.approx(expect, abs=1e-9)
     for v in np.linspace(0.0, 45.0, 90):
       assert BCL.DECEL_MIN <= clamp_decel(learner.model_decel(float(v))) <= BCL.DECEL_MAX
+
+
+def test_clamping_one_anchor_does_not_move_the_other():
+  learner = CivicCoastLearner(DT)
+  learner._tl, learner._th = 0.69, 0.30
+  th = learner._th
+  learner._rls(10.0, 0.95)  # w = 0: only TL is excited and pushed past T_FIT_MAX
+  assert learner._tl == BCL.T_FIT_MAX
+  assert learner._th == pytest.approx(th, abs=0.02)  # TH moves only through the covariance cross term (zero at the start)
 
 
 def test_the_brake_edge_never_sees_a_decel_outside_the_clamp_and_brake_on_never_rises_above_stock():
   controller = make()
   learner = controller.coast_learner
-  for c0, c2 in ((BCL.C0_RANGE[1], BCL.C2_MAX), (BCL.C0_RANGE[0], 0.0)):
+  for c0, c2 in ((0.6, 1e-4), (0.01, 0.0), (0.7, -5e-4)):
     learner.load(c0, c2, 5000)
     assert learner.trusted
+    learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS  # every speed covered, so the fit (not the table) is what is clamped
     for v in np.linspace(8.0, 40.0, 33):
       v = float(v)
       d = controller._coast_decel(v)
@@ -152,17 +177,47 @@ def test_the_table_is_used_until_200_samples_then_the_fit_takes_over():
   learner.load(0.30, 2e-4, BCL.TRUST_SAMPLES - 1)
   assert controller._coast_decel(20.0) is None  # table
   learner.load(0.30, 2e-4, BCL.TRUST_SAMPLES)
+  assert controller._coast_decel(20.0) is None  # trusted, but this drive has covered no speed bin yet: table
+  learner._bins[int((20.0 - BCL.MIN_V) // BCL.BIN_W)] = BCL.COVER_SAMPLES
   assert controller._coast_decel(20.0) == pytest.approx(clamp_decel(0.30 + 2e-4 * 400))
+  assert controller._coast_decel(35.0) == pytest.approx(clamp_decel(0.30 + 2e-4 * 21.0 ** 2))  # held at the bin's upper edge
 
 
-@pytest.mark.parametrize("c0,c2,n", [(math.nan, 5e-5, 500), (0.2, math.inf, 500), (0.01, 5e-5, 500), (0.9, 5e-5, 500),
-                                     (0.2, -1e-4, 500), (0.2, 1.0, 500), (0.2, 5e-5, -3), (0.2, 5e-5, 10**9),
+@pytest.mark.parametrize("c0,c2,n", [(math.nan, 5e-5, 500), (0.2, math.inf, 500), (-0.1, 5e-5, 500), (0.9, 5e-5, 500),
+                                     (0.2, -1e-3, 500), (0.2, 1.0, 500), (0.2, 5e-5, -3), (0.2, 5e-5, 10**9),
                                      (None, None, None), ("x", 1, 1)])
 def test_load_falls_back_to_the_defaults_on_a_bad_or_out_of_range_value(c0, c2, n):
   learner = CivicCoastLearner(DT)
   learner.load(0.3, 1e-4, 900)
   learner.load(c0, c2, n)
-  assert learner.state() == (BCL.DEFAULT_C0, BCL.DEFAULT_C2, 0)
+  assert learner.state() == CivicCoastLearner(DT).state() and learner.samples == 0
+
+
+def test_load_accepts_a_negative_c2_and_the_clamp_edges():
+  learner = CivicCoastLearner(DT)
+  learner.load(0.30, -1e-4, 900)  # TL 0.29, TH 0.21
+  assert is_state(learner.state(), 0.30, -1e-4, 900)
+  assert learner.model_decel(10.0) == pytest.approx(0.29) and learner.model_decel(30.0) == pytest.approx(0.21)
+  learner.load(BCL.T_FIT_MAX, 0.0, 900)
+  assert learner.samples == 900 and learner.model_decel(20.0) == pytest.approx(BCL.T_FIT_MAX)
+
+
+def test_coverage_is_in_memory_only_and_gaps_count_as_inside():
+  learner = CivicCoastLearner(DT)
+  assert learner.coast_decel(20.0) is None
+  for b in (1, 5):  # bins 10..12 and 18..20 m/s
+    learner._bins[b] = BCL.COVER_SAMPLES - 1
+  assert learner.coast_decel(11.0) is None
+  learner._bins[1] += 1
+  learner._bins[5] += 1
+  assert learner.covered_range() == (10.0, 20.0)
+  assert learner.coast_decel(15.0) == learner.model_decel(15.0)  # gap between covered bins
+  assert learner.coast_decel(5.0) == learner.model_decel(10.0) and learner.coast_decel(35.0) == learner.model_decel(20.0)
+  learner.load(0.2, 5e-5, 900)
+  assert learner.coast_decel(15.0) is None  # load() does not restore coverage
+  learner._bins[1] = BCL.COVER_SAMPLES
+  learner.reset()
+  assert learner.covered_range() is None
 
 
 class FakeParams:
@@ -201,7 +256,7 @@ def test_toggle_off_never_updates_or_writes_the_coast_keys():
   params = FakeParams()
   controller, persist = make_persist(params, coast=False)
   drive_coast_samples(controller)
-  assert controller.coast_learner.state() == (BCL.DEFAULT_C0, BCL.DEFAULT_C2, 0)
+  assert is_state(controller.coast_learner.state(), *DEFAULTS)
   for frame in range(0, 60001):
     persist.persist(frame)
   assert not any(k.startswith("HondaCoast") for k, _ in params.writes)
@@ -235,13 +290,14 @@ def test_persistence_round_trip_and_bad_stored_values():
   persist.coast_saved = (0.0, 0.0, 0)  # force a write of all three
   for frame in (6100, 6200, 6300):
     persist.persist(frame)
-  assert params.store["HondaCoastC0"] == 0.19 and params.store["HondaCoastC2"] == 8e-5 and params.store["HondaCoastSamples"] == 640
+  assert params.store["HondaCoastC0"] == pytest.approx(0.19) and params.store["HondaCoastC2"] == pytest.approx(8e-5)
+  assert params.store["HondaCoastSamples"] == 640
   controller2, _ = make_persist(FakeParams(params.store), coast=True)
-  assert controller2.coast_learner.state() == (0.19, 8e-5, 640)
+  assert is_state(controller2.coast_learner.state(), 0.19, 8e-5, 640)
   controller3, _ = make_persist(FakeParams({"HondaCoastC0": "nan", "HondaCoastC2": 5e-5, "HondaCoastSamples": 500}), coast=True)
-  assert controller3.coast_learner.state() == (BCL.DEFAULT_C0, BCL.DEFAULT_C2, 0)
+  assert is_state(controller3.coast_learner.state(), *DEFAULTS)
   controller4, _ = make_persist(FakeParams(), coast=True)  # keys missing (stale artifact): defaults, no crash
-  assert controller4.coast_learner.state() == (BCL.DEFAULT_C0, BCL.DEFAULT_C2, 0)
+  assert is_state(controller4.coast_learner.state(), *DEFAULTS)
 
 
 def test_engaged_coast_and_driver_coast_both_feed_the_learner_and_braking_does_not():

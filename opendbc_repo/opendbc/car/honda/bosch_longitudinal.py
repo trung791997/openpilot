@@ -350,7 +350,8 @@ class BoschLongitudinal:
     """Total zero-pedal decel for the brake edge: the table until the learner is trusted, then its fit; clamped either way."""
     learner = self.coast_learner
     if learner is not None and learner.trusted:
-      return clamp_decel(learner.model_decel(v_ego))
+      d = learner.coast_decel(v_ego)  # None until this drive has sampled some speeds (then the table)
+      return None if d is None else clamp_decel(d)
     return None
 
   def _update_coast_learner(self, CC, CS, gas_pedal_force):
