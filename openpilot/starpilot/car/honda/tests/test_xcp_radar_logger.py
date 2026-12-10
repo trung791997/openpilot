@@ -2095,6 +2095,20 @@ def test_aeb_probe_runs_at_200ms_and_never_ahead_of_due_lead_task(monkeypatch):
   logger.close()
 
 
+def test_aeb_probe_enabled_with_serial_like_fwdradar_entry(monkeypatch):
+  # exact carFw fwdRadar entries from route 156 (2019 Civic, A150): two part numbers + one serial-like reply
+  _capture_events(monkeypatch)
+  fws = [b"36802-TBA-A150\x00\x00", b"\x0e043819031128F7" + b"\x00" * 16, b"36802-TBA-A150\x00\x00"]
+  cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False,
+                       carFw=[SimpleNamespace(ecu="fwdRadar", fwVersion=f) for f in fws])
+  assert XcpRadarLogger(cp)._aeb_probe_enabled is True
+  # a different radar part number alongside A150 still disables it; serial alone is not enough
+  for bad in ([b"36802-TBA-A150", b"36802-TBA-A160"], [b"\x0e043819031128F7"]):
+    cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False,
+                         carFw=[SimpleNamespace(ecu="fwdRadar", fwVersion=f) for f in bad])
+    assert XcpRadarLogger(cp)._aeb_probe_enabled is False
+
+
 def test_aeb_probe_disabled_for_non_a150_firmware(monkeypatch):
   _capture_events(monkeypatch)
   for cp in (

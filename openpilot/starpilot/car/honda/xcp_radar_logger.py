@@ -187,12 +187,15 @@ AEB_ROUND = (("aeb:demand", AEB_DEMAND_ADDR, 3), ("aeb:decel", AEB_DECEL_ADDR, 2
 
 
 def _radar_fw_is_a150(CP) -> bool:
-  """True only when every fwdRadar entry in CP.carFw is exactly 36802-TBA-A150 (and there is at least one)."""
+  """True when some fwdRadar entry in CP.carFw is exactly 36802-TBA-A150 and no fwdRadar entry names a
+  different 36802- part number. Non-part-number entries (the radar also answers a serial-like query,
+  e.g. b"\x0e0438...", route 156) are ignored."""
   try:
     radars = [bytes(fw.fwVersion).rstrip(b"\x00") for fw in (getattr(CP, "carFw", None) or []) if fw.ecu == "fwdRadar"]
   except Exception:
     return False
-  return bool(radars) and all(v == AEB_RADAR_FW for v in radars)
+  parts = [v for v in radars if v.startswith(b"36802-")]
+  return bool(parts) and all(v == AEB_RADAR_FW for v in parts)
 
 XCP_UI_SHM_PATH = Path("/dev/shm/xcp_radar_points.json") if Path("/dev/shm").is_dir() else None
 XCP_ASSIST_SHM_PATH = Path("/dev/shm/xcp_radar_assist.json") if Path("/dev/shm").is_dir() else None
