@@ -30,7 +30,7 @@ def cc_cs(state, v, a=0.0, gas=False, brake=False, active=True):
   return cc, cs
 
 
-@pytest.mark.parametrize("identity", [CAR.HONDA_ACCORD, CAR.HONDA_CRV_5G])
+@pytest.mark.parametrize("identity", [CAR.HONDA_ACCORD])  # CR-V 5G moved to CivicGasLearner (CRV_CALIB)
 @pytest.mark.parametrize("coast", [False, True])
 def test_non_civic_cars_match_the_frozen_code_over_a_swept_grid(identity, coast):
   new, old = make(BL, identity), make(FROZEN, identity)
@@ -138,7 +138,7 @@ def test_launch_freezes_the_gas_learner_then_hands_back():
 def test_launch_lookup_uses_the_fixed_factor_not_the_learned_one(monkeypatch):
   seen = []
   real = BL.gas_lookup_accel
-  monkeypatch.setattr(BL, "gas_lookup_accel", lambda f, h, factor, m: (seen.append(factor), real(f, h, factor, m))[1])
+  monkeypatch.setattr(BL, "gas_lookup_accel", lambda f, h, factor, m, *a, **kw: (seen.append(factor), real(f, h, factor, m, *a, **kw))[1])
   c = make(BL)
   c.observe_orientation((0.0, 0.0, 0.0))
   c.civic_learner.load(1.4, 1.0)

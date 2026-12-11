@@ -15,7 +15,7 @@ from opendbc.car.honda.values import CAR
 
 DT = 2 * DT_CTRL
 GRID = [(d, a) for d in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.5) for a in (0.4, 0.8, 1.3, 2.0)]
-CARS = [CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_ACCORD, CAR.HONDA_CRV_5G]
+CARS = [CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_ACCORD]  # CR-V 5G now runs CivicGasLearner (CRV_CALIB), so it differs from 0841 by design
 
 
 def launch_outputs(module, identity, delay_s, accel_of_car, req=1.0, ticks=150, stop_ticks=30, coast=False):

@@ -10,10 +10,12 @@ What it adds over the shared star7 learner in bosch_longitudinal.py:
 
 Tuned on ns against the Civic gas table [0, 2] -> [0, 1600]. star7 keeps its own Civic table [-0.2, 2] -> [0, 750]
 (Peter's call, 2026-10-22). That pairing has never been driven. Evidence here: static and unit tests only.
+The CR-V 5G also uses it, with its own calibration (CRV_CALIB, placeholders; see there).
 Not ported: the starpilotCarState.gasLearner* log fields (they need cereal changes).
 """
 import math
 from collections import deque
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -42,6 +44,21 @@ CIVIC_GAS_LEARN_SPEED = 150.0  # the Civic gas pedal reacts slowly
 WIND_LEARN_SPEED = 1000.0
 
 
+@dataclass(frozen=True)
+class GasLearnerCalib:
+  pitch_bias: float
+  hill_gain: float
+  gas_learn_speed: float
+  guard_lookup_saturation: bool  # also block factor rise while the gas table (force * factor) is already saturated
+
+
+CIVIC_CALIB = GasLearnerCalib(CIVIC_PITCH_BIAS, CIVIC_HILL_GAS_GAIN, CIVIC_GAS_LEARN_SPEED, False)
+# CR-V 5G: pitch_bias 0.0 and hill_gain 1.0 are neutral placeholders. The CR-V mount bias is UNRESOLVED (only one 60 s
+# rlog window, median pitch 0.032 rad on a route with grade); hill gain 1.0 means the hill term matches the legacy path;
+# learn speed 150 as the Civic (no lag-free 50). Evidence: static + open-loop replay only.
+CRV_CALIB = GasLearnerCalib(0.0, 1.0, 150.0, True)
+
+
 def safe_clamp(v: float) -> float:
   if not math.isfinite(v):
     return 1.0
@@ -54,16 +71,18 @@ def decay_toward_nominal(v: float) -> float:
   return v
 
 
-def gas_lookup_accel(gas_pedal_force: float, hill_brake: float, gasfactor: float, min_gas: float) -> float:
+def gas_lookup_accel(gas_pedal_force: float, hill_brake: float, gasfactor: float, min_gas: float,
+                     calib: GasLearnerCalib = CIVIC_CALIB) -> float:
   """Input to the gas table. The factor scales the flat-road offset from the gas-on threshold; the hill term is
   added unscaled, with the Civic hill gain about the pitch bias so flat-road gas is unchanged."""
-  hill_level = math.sin(CIVIC_PITCH_BIAS) * ACCELERATION_DUE_TO_GRAVITY
+  hill_level = math.sin(calib.pitch_bias) * ACCELERATION_DUE_TO_GRAVITY
   return ((gas_pedal_force - hill_brake - min_gas) * gasfactor + min_gas + hill_brake +
-          (CIVIC_HILL_GAS_GAIN - 1.0) * (hill_brake - hill_level))
+          (calib.hill_gain - 1.0) * (hill_brake - hill_level))
 
 
 class CivicGasLearner:
-  def __init__(self, gasfactor: float = 1.0, windfactor: float = 1.0):
+  def __init__(self, gasfactor: float = 1.0, windfactor: float = 1.0, calib: GasLearnerCalib = CIVIC_CALIB):
+    self.calib = calib
     self.load(gasfactor, windfactor)
     self._accel_deque: deque = deque(maxlen=LAG_TICKS + 1)
     self._was_engaged = False
@@ -93,12 +112,12 @@ class CivicGasLearner:
     if engaged and not gas_pressed and not brake_pressed and v_ego > 0.0 and len(self._accel_deque) == LAG_TICKS + 1:
       lagged = self._accel_deque[0]
       quasi_steady = abs(self._accel_deque[-1] - lagged) / (LAG_TICKS * LEARNER_DT) < ACCEL_RATE_THRESH
-      if quasi_steady and abs(pitch - CIVIC_PITCH_BIAS) < PITCH_DEADBAND:
+      if quasi_steady and abs(pitch - self.calib.pitch_bias) < PITCH_DEADBAND:
         self.learning = True
         gas_error = lagged - a_ego
         self.last_gas_error = float(gas_error)
         if gas_error != 0.0 and gas_pedal_force > 0.0:
-          self.raw_gasfactor = float(np.clip(self.raw_gasfactor + gas_error / CIVIC_GAS_LEARN_SPEED * gas_pedal_force,
+          self.raw_gasfactor = float(np.clip(self.raw_gasfactor + gas_error / self.calib.gas_learn_speed * gas_pedal_force,
                                              HARD_LO, HARD_HI))
         if gas_error != 0.0:
           wind_adjust = 1.0 + wind_brake_ms2 / WIND_LEARN_SPEED
