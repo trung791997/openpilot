@@ -12,7 +12,15 @@ import sys, glob, os, pickle, argparse, math, json, bisect
 sys.path[:0] = ['/work', '/work/openpilot', '/work/opendbc_repo', '/work/msgq_repo', '/work/panda', '/work/rednose_repo']
 import capnp, zstandard as zstd
 capnp.remove_import_hook()
+if os.path.exists('/schema/openpilot/cereal/log.capnp'):
+  # log SCHEMA only: this tree's log.capnp lacks xcpRadar (ATM v3), so route B's events are unknown. Load the cereal package from /work but with log/custom.capnp taken from the
+  # tree mounted at /schema (run_radard.sh SCHEMA=<tree>). radard, radar.py and everything else under test is /work.
+  import importlib.util, types
+  _src = open('/work/openpilot/cereal/__init__.py').read().replace('os.path.join(CEREAL_PATH, "log.capnp")', '"/schema/openpilot/cereal/log.capnp"').replace('os.path.join(CEREAL_PATH, "custom.capnp")', '"/schema/openpilot/cereal/custom.capnp"').replace('files("openpilot.cereal")', "__import__('pathlib').Path('/work/openpilot/cereal')")
+  _m = types.ModuleType('openpilot.cereal'); _m.__file__ = '/work/openpilot/cereal/__init__.py'; _m.__path__ = ['/work/openpilot/cereal']; _m.__package__ = 'openpilot.cereal'
+  sys.modules['openpilot.cereal'] = _m; exec(compile(_src, _m.__file__, 'exec'), _m.__dict__)
 from openpilot.cereal import log as logs
+logs_read = logs
 from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
 import openpilot.starpilot.car.honda.radar as hr
@@ -21,11 +29,12 @@ from openpilot.selfdrive.controls.radard import RadarD
 ap = argparse.ArgumentParser()
 ap.add_argument('out'); ap.add_argument('--fix', default='off'); ap.add_argument('--xcp', default='off'); ap.add_argument('--segs', default='0:999'); ap.add_argument('--logdir', default='/route/r')
 a = ap.parse_args()
-CMB = ('combo', 'combo2', 'combo_noxh', 'combo_xh_tight')
+CMB = ('combo', 'combo2', 'combo_noxh', 'combo_xh_tight', 'combo2_eb1')
 hr.XCP_RANGE_AUTHORITY = a.fix in ('on', 'skip', 'guard') + CMB
 hr.XCP_LOWSPEED_NEARER = a.fix in ('guard',) + CMB
 if a.fix in CMB:  # guard + the lead-stability combo (each flag independent, default False in radar.py)
   hr.LEAD_STAB_BLEND_RESET = hr.LEAD_STAB_VISION_HYST = hr.LEAD_STAB_XCP_HYST = hr.LEAD_STAB_DWELL = hr.LEAD_STAB_STOP_BOUND = True
+  hr.LEAD_STAB_XCP_RELEASED_NO_REENTRY = a.fix == 'combo2_eb1'
   if a.fix == 'combo_noxh': hr.LEAD_STAB_XCP_HYST = False  # ablation: no XCP qualify hysteresis
   if a.fix == 'combo_xh_tight': hr.LEAD_STAB_XCP_DD_EXIT_ABS_M, hr.LEAD_STAB_XCP_DD_EXIT_FRAC, hr.LEAD_STAB_XCP_DY_EXIT_ADD_M = 2.0, 0.0, 0.25  # narrower XCP hysteresis  # variant: authority + low-speed nearer-of guard (plain 'on' = authority without it)
 hr.XCP_BLEND_SKIP_NEARER = a.fix == 'skip'  # variant: fix + skip the blend on nearer handoffs
@@ -82,7 +91,7 @@ for s in range(s0, s1):
     rd = RadarD(CP.radarDelay, honda_bosch_a_radar=True, honda_bosch_a_xcp_assist=XCP_ON); sm = SM(); print('gap before seg', s, 'radard reset', file=sys.stderr); xevs = []  # segment gap: do not carry radard state across it
   last_s = s
   d = zstd.ZstdDecompressor().stream_reader(open(p, 'rb')).read()
-  evs_all = list(logs.Event.read_multiple_bytes(d)); xl = []
+  evs_all = list(logs_read.Event.read_multiple_bytes(d)); xl = []
   for e in evs_all:
     if e.which() == 'logMessage' and 'xcp_array_b_20hz' in e.logMessage:
       try:

@@ -4,6 +4,7 @@
 R=$1; X=$2; F=$3; OUT=$4; shift 4
 if [ "$R" = A ]; then RD=$HOME/.cache/flipdiag_tmp; else RD=$HOME/.cache/oprad-replay/peter_rlog; fi
 mkdir -p $HOME/.cache/xcp_authority_tmp/o
-docker run --rm -v "$PWD":/work:ro -v "$RD":/route:ro -v $HOME/.cache/xcp_authority_tmp/o:/o -w /work -e PYTHONDONTWRITEBYTECODE=1 \
+SCH=""; [ -n "$SCHEMA" ] && SCH="-v $SCHEMA:/schema:ro"  # optional: a tree with xcpRadar in log.capnp, used only to read the rlogs
+docker run --rm -v "$PWD":/work:ro $SCH -v "$RD":/route:ro -v $HOME/.cache/xcp_authority_tmp/o:/o -w /work -e PYTHONDONTWRITEBYTECODE=1 \
   -e PYTHONPATH=/work:/work/openpilot:/work/opendbc_repo:/work/msgq_repo:/work/panda:/work/rednose_repo oprad-ui:py312 \
   python -I tools/xcp_authority_replay/replay_radard.py /o/$OUT --xcp $X --fix $F "$@"
