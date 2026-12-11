@@ -36,6 +36,16 @@ no frozen value).
 ## XCP features not yet used (to evaluate in replay before any code)
 
 - `ax_mps2` with `trust_accel`, as a measured lead acceleration in place of the KF-derived aLead
-- `vyRel`, for earlier cut-in and cut-out detection (the camera bank must still agree on lane)
-- Earlier far-lead distance (> 60 m), once vision corroborates the lead
 - Behaviour on stopped and slow leads
+
+## XCP features tested and not useful (replay, routes A and B, 2026-12-11)
+
+- `vyRel` for cut-in/cut-out: too noisy and laggy. Correlation with the 1 s yRel slope is
+  0.32 (A) / 0.46 (B), it carries 15-34% of the real lateral speed and lags ~0.4-0.5 s.
+  Steady-following |vy| p90 is 0.09 (A) / 0.38 (B) m/s. A vyRel detector caught 13-21% of
+  cut-ins at 100-700 false alarms/h, no better than the trailing yRel slope. Keep cut-in on
+  yRel position.
+- Earlier far-lead pickup: none. XCP lead range tops out at ~85 m (raw targets <= 100 m), and
+  XCP acquired far leads 5-6 s after the published lead (median). It never held a > 50 m lead
+  for 1 s without vision. The far-range gain is distance correction at 50-85 m, where the
+  published lead reads 4-15 m short of XCP (vision is within ~2.5 m).
