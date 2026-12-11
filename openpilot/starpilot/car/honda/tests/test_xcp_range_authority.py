@@ -1,0 +1,121 @@
+"""XCP range authority (XCP_RANGE_*; replay evidence only, static unit tests, not road tested): source-handoff blend and the
+vision-corroborated bridge over a camera-list dropout. Driven directly on XcpRangeAuthority with real Track objects."""
+import pytest
+
+from openpilot.starpilot.car.honda.radar import (XCP_RANGE_BLEND_FRAMES, Track, XcpRangeAuthority, xcp_bridge_target_ok)
+
+V_EGO = 15.0
+
+
+class KalmanParams:
+  A = [[1.0, 0.05], [0.0, 1.0]]
+  C = [1.0, 0.0]
+  K = [[0.1988689], [0.28555364]]
+
+
+def lead(d, *, radar, tid=7, y=0.1, v=-2.0, a=-0.5):
+  return {'present': True, 'radar': radar, 'radarTrackId': tid if radar else -1, 'dRel': d, 'yRel': y, 'vRel': v, 'vLead': V_EGO + v,
+          'vLeadK': V_EGO + v, 'aLeadK': a, 'aLeadTau': 0.4, 'modelProb': 0.9, 'deprecated': {'fcw': False}}
+
+
+def xcp_track(d=40.0):
+  t = Track(7, V_EGO - 2.0, KalmanParams)
+  t.update(d, 0.1, -2.0, V_EGO - 2.0, True, True)
+  t.xcp_active, t.xcp_slot_key, t.xcp_kin_sig, t.xcp_last_kin_ts_ns = True, (3, 611), ((3, 611), 1), 1_000_000_000
+  t.xcp_var_kf.reset(V_EGO - 2.0, -0.5)
+  return t
+
+
+def target(d, **kw):
+  t = {'slot': 3, 'rtid': 611, 'age': 20, 'stage': 'measured', 'ghost': False, 'flags': 0, 'dRel_m': d, 'yRel_m': 0.2, 'vRel_mps': -2.0,
+       'ax_mps2': -0.5, 'kin_age_ms': 30.0, 'kin_updated_ns': 1_050_000_000, 'kin_changed_ns': 1_050_000_000, 'lat_valid': True}
+  t.update(kw)
+  return t
+
+
+def snap(*targets):
+  return {'mono_ns': 1_050_000_000, 'targets': list(targets), 'tracks_by_op_id': {}}
+
+
+def run(xr, outputs, tracks, snapshot):
+  return xr.apply(outputs, tracks, snapshot, V_EGO)
+
+
+def test_same_source_and_first_lead_are_not_blended():
+  xr = XcpRangeAuthority()
+  assert run(xr, [lead(40.0, radar=False), {'present': False}], {}, None)[0]['dRel'] == 40.0  # first lead: no ramp
+  for k in range(XCP_RANGE_BLEND_FRAMES + 2):
+    assert run(xr, [lead(50.0 + 0.1 * k, radar=False), {'present': False}], {}, None)[0]['dRel'] == pytest.approx(50.0 + 0.1 * k)  # vision -> vision
+
+
+def test_camera_to_vision_handoff_is_gradual():
+  xr = XcpRangeAuthority()
+  tracks = {7: Track(7, 13.0, KalmanParams)}
+  run(xr, [lead(40.0, radar=True), {'present': False}], tracks, None)
+  out = [run(xr, [lead(46.0 + 0.05 * k, radar=False), {'present': False}], tracks, None)[0]['dRel'] for k in range(XCP_RANGE_BLEND_FRAMES + 1)]
+  assert out[0] == pytest.approx(40.0 + (46.0 - 40.0) * 0.1)
+  assert all(b > a for a, b in zip(out, out[1:], strict=False))  # moving every cycle
+  assert out[XCP_RANGE_BLEND_FRAMES - 1] == pytest.approx(46.0 + 0.05 * (XCP_RANGE_BLEND_FRAMES - 1))  # reached the live source
+  assert out[-1] == pytest.approx(46.0 + 0.05 * XCP_RANGE_BLEND_FRAMES)
+
+
+def test_bridge_publishes_xcp_lead_when_vision_agrees_and_carries_kf():
+  xr = XcpRangeAuthority()
+  tracks = {7: xcp_track()}
+  run(xr, [lead(40.0, radar=True), {'present': False}], tracks, snap(target(44.0)))
+  tracks.clear()  # the camera-list track vanishes, the model lead stays at the same range
+  out = run(xr, [lead(45.0, radar=False), {'present': False}], tracks, snap(target(44.0)))[0]
+  assert xr.active[0] and out['radar'] and out['radarTrackId'] == 7
+  assert out['dRel'] == 44.0  # XCP-backed camera lead -> XCP bridge is the same source (xcp), no ramp; the XCP value is published as is
+  assert out['yRel'] == 0.2 and out['vRel'] == -2.0
+  assert out['aLeadK'] >= -3.0 and abs(out['aLeadK'] - -0.5) < 1.0  # KF state carried over, not reseeded from anything
+  assert abs(out['vLeadK'] - (V_EGO - 2.0)) < 0.5
+
+
+def test_bridge_needs_vision_agreement_and_a_vision_lead():
+  for vision_d, present in ((60.0, True), (44.0, False)):
+    xr = XcpRangeAuthority()
+    tracks = {7: xcp_track()}
+    run(xr, [lead(40.0, radar=True), {'present': False}], tracks, snap(target(44.0)))
+    tracks.clear()
+    first = lead(vision_d, radar=False) if present else {'present': False}
+    out = run(xr, [first, {'present': False}], tracks, snap(target(44.0)))[0]
+    assert not xr.active[0]
+    assert out.get('radar', False) is False  # XCP never creates a lead without vision corroboration
+
+
+@pytest.mark.parametrize('kw', [{'ghost': True}, {'kin_age_ms': 250.0}, {'age': 3}, {'stage': 'stale'}, {'yRel_m': 1.9}, {'flags': 0x1000}])
+def test_bridge_gates_reject(kw):
+  assert xcp_bridge_target_ok(target(44.0), 0.2)
+  assert not xcp_bridge_target_ok(target(44.0, **kw), 0.9 if kw.get('yRel_m') == 1.9 else 0.2)
+
+
+def test_bridge_gate_lateral_and_in_lane():
+  assert not xcp_bridge_target_ok(target(44.0, yRel_m=1.4), 0.1)  # |dy| 1.3 > 1.2
+  assert not xcp_bridge_target_ok(target(44.0, yRel_m=1.4), 1.4)  # same object but outside the in-lane bound
+
+
+def test_bridge_ends_when_xcp_is_lost_or_camera_returns():
+  xr = XcpRangeAuthority()
+  tracks = {7: xcp_track()}
+  run(xr, [lead(40.0, radar=True), {'present': False}], tracks, snap(target(44.0)))
+  tracks.clear()
+  run(xr, [lead(45.0, radar=False), {'present': False}], tracks, snap(target(44.0)))
+  assert xr.active[0]
+  run(xr, [lead(45.0, radar=False), {'present': False}], tracks, snap(target(44.0, ghost=True)))
+  assert not xr.active[0] and xr.ended[0] == 'xcp_lost'
+  # camera track returns: bridge cleared with a reason
+  xr = XcpRangeAuthority()
+  tracks = {7: xcp_track()}
+  run(xr, [lead(40.0, radar=True), {'present': False}], tracks, snap(target(44.0)))
+  tracks.clear()
+  run(xr, [lead(45.0, radar=False), {'present': False}], tracks, snap(target(44.0)))
+  tracks[7] = xcp_track()
+  run(xr, [lead(45.0, radar=True), {'present': False}], tracks, snap(target(44.0)))
+  assert not xr.active[0] and xr.ended[0] == 'camera_returned'
+
+
+def test_track_range_history_stays_on_camera_series():
+  t = Track(1, 10.0, KalmanParams)
+  t.update(52.0, 0.0, -1.0, 10.0, True, True, hist_d_rel=50.0)
+  assert t.dRel == 52.0 and list(t.range_history) == [50.0]

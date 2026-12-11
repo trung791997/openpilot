@@ -182,6 +182,23 @@ XCP_ASSIST_MAX_STEP_DECEL_MPS2 = 7.0
 XCP_ASSIST_MAX_STEP_DV_CAP_MPS = 0.85
 XCP_ASSIST_LATCH_GUARD_ACCEL = -1.95
 XCP_TRAILER_OFFSET_M = 434.0 / 128.0
+# XCP range authority (replay only, not road tested; behind the AlphaHondaXcpRadarAssist toggle, XCP_RANGE_AUTHORITY False = prior behaviour).
+# The 0x280-0x2FF "radar" tracks are the CAMERA object list; XCP is the only independent radar. Replay of two real routes (xcp_array_b_20hz
+# against the logged camera list, median camera-minus-XCP dRel): route A (CR-V) -1.1 m at 20-40 m, -3.1 at 40-60, -4.5 at 60-80; route B (Civic)
+# -2.1, -3.2, -13.0, while vision reads about +1 to +2 m long. The camera list under-reads range, growing with range, so a lead matched to
+# an XCP target that passes the existing gates now publishes the XCP dRel (vRel was already XCP). yRel, lead identity and the in-lane
+# decision stay with the camera list / vision, and the track's range history stays on the camera series (an XCP step in it would feed the
+# range-slope witnesses). Nothing is deleted or coasted (D-041/D-042).
+#   XCP_RANGE_BLEND_FRAMES: on any change of distance source (camera list / XCP / vision) the published dRel moves from its last value to the new
+#     source over this many radard cycles (10 = 0.5 s), tracking the new source every cycle, never frozen. Only dRel is blended.
+#   Bridge: the lead's XCP-matched camera track vanishes (or the lead would flip to vision) while the same XCP slot still passes the gates
+#     (measured, not ghost, kin age, age, |dy| to the last published yRel, in lane) AND the vision lead's dRel agrees with the XCP dRel within
+#     max(XCP_BRIDGE_VISION_ABS_M, XCP_BRIDGE_VISION_FRAC * dRel): keep publishing a radar lead from XCP (yRel from XCP). The XCP Doppler KF
+#     state is carried over, never reseeded from the bank (C-015). Without vision agreement nothing new happens; XCP never creates a lead.
+XCP_RANGE_AUTHORITY = True
+XCP_RANGE_BLEND_FRAMES = 10
+XCP_BRIDGE_VISION_ABS_M = 6.0
+XCP_BRIDGE_VISION_FRAC = 0.15
 _CLOCK_BOOTTIME = getattr(time, "CLOCK_BOOTTIME", None)
 
 
@@ -418,9 +435,10 @@ class Track:
     *,
     kf_v_lead: float | None = None,
     xcp_kf_state: tuple[float, float] | None = None,
+    hist_d_rel: float | None = None,
   ):
     self.dRel = d_rel
-    self.range_history.append(float(d_rel))
+    self.range_history.append(float(d_rel if hist_d_rel is None else hist_d_rel))
     self.yRel = y_rel
     self.vRel = v_rel
     self.vLead = v_lead
@@ -614,6 +632,124 @@ class NearNewbornBound:
           lead[key] = float(lead[key]) + dv
       published.append(lead)
     return published
+
+
+def _xcp_target_by_slot(snapshot: dict[str, Any] | None, slot_key: tuple[Any, Any]) -> dict[str, Any] | None:
+  if snapshot is None:
+    return None
+  for t in snapshot.get("targets") or ():
+    if isinstance(t, dict) and (t.get("slot"), t.get("rtid", t.get("radar_track_id"))) == slot_key:
+      return t
+  return None
+
+
+def xcp_bridge_target_ok(t: dict[str, Any], y_ref: float) -> bool:
+  """The XCP gates for a bridged lead: measured, not ghost, fresh kinematics, old enough, laterally where the lead was, in lane."""
+  if t.get("stage") != "measured" or bool(t.get("ghost", False)) or (int(t.get("flags", 0)) & 0x1020) != 0:
+    return False
+  try:
+    kin_age_ms, age = float(t.get("kin_age_ms", 9999.0)), int(t.get("age", 0))
+    xd, xy, xv = float(t["dRel_m"]), float(t["yRel_m"]), float(t["vRel_mps"])
+  except (KeyError, TypeError, ValueError):
+    return False
+  if not all(math.isfinite(x) for x in (kin_age_ms, xd, xy, xv)) or xy == 0.0 and "lat_valid" not in t:
+    return False
+  return (kin_age_ms <= XCP_ASSIST_MAX_KIN_AGE_MS and age >= XCP_ASSIST_MIN_AGE
+          and abs(xy - y_ref) <= XCP_ASSIST_MAX_DY_M and abs(xy) <= KEEP_Y_MAX)
+
+
+class XcpRangeAuthority:
+  """XCP_RANGE_* above: bridge a lead over camera-list dropouts from XCP (vision-corroborated) and blend dRel across source changes.
+  Per lead index; call `apply` once per radard cycle on the final published leads, only with the XCP assist on."""
+  def __init__(self, dt: float = DT_MDL):
+    self.dt = dt
+    self.mem: list[dict[str, Any] | None] = [None, None]     # last XCP-backed camera-list lead: slot key, id, y, KF state
+    self.bridge: list[dict[str, Any] | None] = [None, None]  # the running bridge: KF + last kin signature
+    self.active = [False, False]                              # for replay/debug: this cycle's lead is a bridged XCP lead
+    self.ended = [None, None]                                 # for replay/debug: why a bridge ended this cycle
+    self.src = ['none', 'none']
+    self.n = [XCP_RANGE_BLEND_FRAMES, XCP_RANGE_BLEND_FRAMES]
+    self.start_d = [0.0, 0.0]
+    self.last_d = [0.0, 0.0]
+
+  def _end(self, index: int, why: str) -> None:
+    if self.bridge[index] is not None:
+      self.ended[index] = why
+    self.mem[index] = None
+    self.bridge[index] = None
+
+  def _bridge_lead(self, index: int, lead: dict[str, Any], tracks: dict[int, Track], snapshot, v_ego: float) -> dict[str, Any]:
+    self.active[index] = False
+    self.ended[index] = None
+    present, radar = bool(lead.get('present', False)), bool(lead.get('radar', False))
+    track = tracks.get(int(lead.get('radarTrackId', -1))) if present and radar else None
+    if track is not None:
+      kf = track.xcp_var_kf
+      if self.bridge[index] is not None:
+        self.ended[index] = 'camera_returned'
+      self.bridge[index] = None
+      self.mem[index] = {'slot': track.xcp_slot_key, 'id': int(lead['radarTrackId']), 'y': float(lead['yRel']), 'tau': float(lead['aLeadTau']),
+                         'kf': (kf.v, kf.a, kf.p00, kf.p01, kf.p11), 'sig': track.xcp_kin_sig, 'ts': track.xcp_last_kin_ts_ns} \
+        if track.xcp_active and track.xcp_slot_key is not None else None
+      return lead
+    mem = self.mem[index]
+    if mem is None:
+      return lead
+    if not (present and not radar):  # only a lead that would flip to vision; no vision lead, no corroboration, nothing new
+      self._end(index, 'no_vision')
+      return lead
+    t = _xcp_target_by_slot(snapshot, mem['slot'])
+    if t is None or not xcp_bridge_target_ok(t, mem['y']):
+      self._end(index, 'xcp_lost')
+      return lead
+    xd, xy, xv = float(t['dRel_m']), float(t['yRel_m']), float(t['vRel_mps'])
+    if abs(float(lead['dRel']) - xd) > max(XCP_BRIDGE_VISION_ABS_M, XCP_BRIDGE_VISION_FRAC * xd):
+      self._end(index, 'vision_disagrees')
+      return lead
+    br = self.bridge[index]
+    if br is None:  # carry the camera-list lead's XCP KF over; never reseed it from the bank (C-015)
+      kf = _XcpDopplerKF(mem['kf'][0], mem['kf'][1])
+      kf.p00, kf.p01, kf.p11 = mem['kf'][2:]
+      br = self.bridge[index] = {'kf': kf, 'sig': mem['sig'], 'ts': int(mem['ts'])}
+    v_lead = xv + v_ego
+    kin_chg, kin_poll = _parse_ns_int(t.get('kin_changed_ns')), _parse_ns_int(t.get('kin_updated_ns'))
+    sig = (mem['slot'], kin_chg) if kin_chg > 0 else (mem['slot'], t.get('dRel_m'), t.get('vRel_mps'), t.get('ax_mps2'))
+    if sig != br['sig']:
+      ts = kin_chg if kin_chg > 0 else kin_poll
+      dt_real = min(max((ts - br['ts']) * 1e-9, XCP_ASSIST_KF_MIN_DT_S), XCP_ASSIST_KF_MAX_DT_S) if ts > br['ts'] > 0 else self.dt
+      max_neg_step = max(XCP_ASSIST_MAX_STEP_DV_MPS, min(XCP_ASSIST_MAX_STEP_DV_CAP_MPS, XCP_ASSIST_MAX_STEP_DECEL_MPS2 * dt_real))
+      br['kf'].update(v_lead, dt_real, max_neg_step=max_neg_step)
+      br['sig'], br['ts'] = sig, ts
+    mem['y'] = xy
+    self.active[index] = True
+    return {'dRel': xd, 'yRel': xy, 'vRel': xv, 'vLead': v_lead, 'vLeadK': float(br['kf'].v), 'aLeadK': max(float(br['kf'].a), BOSCH_A_LEAD_ACCEL_MIN),
+            'aLeadTau': mem['tau'], 'present': True, 'deprecated': {'fcw': False}, 'modelProb': float(lead.get('modelProb', 0.0)),
+            'radar': True, 'radarTrackId': mem['id']}
+
+  def _blend(self, index: int, lead: dict[str, Any], tracks: dict[int, Track]) -> dict[str, Any]:
+    if not lead.get('present', False):
+      self.src[index] = 'none'
+      return lead
+    if not lead.get('radar', False):
+      src = 'vision'
+    else:
+      track = tracks.get(int(lead.get('radarTrackId', -1)))
+      src = 'xcp' if self.active[index] or (track is not None and track.xcp_active) else 'camera'
+    if src != self.src[index] and self.src[index] != 'none':
+      self.n[index] = 0
+      self.start_d[index] = self.last_d[index]
+    self.src[index] = src
+    d = float(lead['dRel'])
+    if self.n[index] < XCP_RANGE_BLEND_FRAMES:
+      self.n[index] += 1
+      d = self.start_d[index] + (d - self.start_d[index]) * self.n[index] / XCP_RANGE_BLEND_FRAMES
+      lead = dict(lead)
+      lead['dRel'] = d
+    self.last_d[index] = d
+    return lead
+
+  def apply(self, output: list[dict[str, Any]], tracks: dict[int, Track], snapshot, v_ego: float) -> list[dict[str, Any]]:
+    return [self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks) for index, lead in enumerate(output)]
 
 
 def weak_lead_distance_ratio(track: Track, lead: capnp._DynamicStructReader, model_v_ego: float) -> float:
@@ -860,6 +996,8 @@ class BoschALeadPolicy:
     self._replay_xcp_snapshot: dict[str, Any] | None = None
     self.alead_xcp_out: list[dict[str, Any]] = [{}, {}]  # per lead slot: {'aLeadXcp', 'radarTrackId', 'xcpRtid'} when valid, else {}
     self._alead_xcp_state: list[tuple[int, Any, float] | None] = [None, None]  # per lead slot: (track id, xcp slot key, last value)
+    self._xcp_snapshot_now: dict[str, Any] | None = None
+    self.xcp_range = XcpRangeAuthority()
 
   def _alead_xcp(self, sm, output: list[dict[str, Any]]) -> None:
     """Log-only: fill self.alead_xcp_out per lead slot. Reads nothing the planner uses and does not touch the lead dicts."""
@@ -1067,6 +1205,7 @@ class BoschALeadPolicy:
     if now_ns <= 0:
       now_ns = time.monotonic_ns()
     xcp_snapshot = self._read_xcp_snapshot(now_ns, sm=sm, used_boot_clock=used_boot_clock) if self.xcp_assist else None
+    self._xcp_snapshot_now = xcp_snapshot
     locked_slot_keys = (
       {
         ident: tr.xcp_slot_key
@@ -1124,6 +1263,7 @@ class BoschALeadPolicy:
           )
           v_rel_raw = float(xcp_match["vRel_mps"])
           v_lead_raw = v_rel_raw + float(radar.v_ego_hist[0])
+          d_pub = float(xcp_match["dRel_m"]) if XCP_RANGE_AUTHORITY else float(point.dRel)  # XCP owns dRel on a matched lead
           handoff = (not track.xcp_active) or (track.xcp_slot_key != slot_key)
           if handoff:
             track.xcp_lock_ns = now_ns
@@ -1152,7 +1292,7 @@ class BoschALeadPolicy:
             track.xcp_v_lead = float(v_lead_raw)
             track.xcp_active = True
             track.last_xcp_match = xcp_match
-            track.update(point.dRel, point.yRel, v_rel_raw, v_lead_raw, measured_base, False)
+            track.update(d_pub, point.yRel, v_rel_raw, v_lead_raw, measured_base, False, hist_d_rel=point.dRel)
             if track.cnt == 0 and measured_base:
               track.cnt = 1
           elif kin_sig != track.xcp_kin_sig or flat_heartbeat:
@@ -1174,13 +1314,13 @@ class BoschALeadPolicy:
             track.xcp_v_lead = float(v_lead_raw)
             track.xcp_active = True
             track.last_xcp_match = xcp_match
-            track.update(point.dRel, point.yRel, v_rel_raw, v_lead_raw, measured_base, True, xcp_kf_state=(vk, ak))
+            track.update(d_pub, point.yRel, v_rel_raw, v_lead_raw, measured_base, True, xcp_kf_state=(vk, ak), hist_d_rel=point.dRel)
           else:
             v_lead_hold = float(track.xcp_v_lead)
             v_rel_hold = v_lead_hold - float(radar.v_ego_hist[0])
             track.xcp_active = True
             track.last_xcp_match = xcp_match
-            track.update(point.dRel, point.yRel, v_rel_hold, v_lead_hold, measured_base, False)
+            track.update(d_pub, point.yRel, v_rel_hold, v_lead_hold, measured_base, False, hist_d_rel=point.dRel)
           a_base = float(track.base_kf.x[ACCEL][0]) if track.base_cnt > 0 else 0.0
           if a_base > -2.0 and track.aLeadK <= -2.0:
             track.aLeadK = XCP_ASSIST_LATCH_GUARD_ACCEL
@@ -1257,6 +1397,8 @@ class BoschALeadPolicy:
     if NEAR_NEWBORN_BOUND:
       output = self.near_newborn_bound.apply(output, leads, self.tracks, lead_probs, float(self.starpilot_toggles.lead_detection_probability),
                                              self.v_ego, model_v_ego)
+    if self.xcp_assist and XCP_RANGE_AUTHORITY:
+      output = self.xcp_range.apply(output, self.tracks, self._xcp_snapshot_now, float(radar.v_ego_hist[0]))
     for index, lead in enumerate(output):
       if lead.get('present', False) and lead.get('radar', False):
         identifier = int(lead.get('radarTrackId', -1))
