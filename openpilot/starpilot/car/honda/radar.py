@@ -197,6 +197,11 @@ XCP_TRAILER_OFFSET_M = 434.0 / 128.0
 #     state is carried over, never reseeded from the bank (C-015). Without vision agreement nothing new happens; XCP never creates a lead.
 XCP_RANGE_AUTHORITY = True
 XCP_RANGE_BLEND_FRAMES = 10
+#   XCP_BLEND_SKIP_NEARER (replay-only variant, default False = the blend above unchanged): a handoff whose new source reads NEARER than the
+#     currently published dRel by more than XCP_BLEND_SKIP_MARGIN_M jumps to the new source at once (the blend would delay the planner seeing
+#     the closer lead by up to 0.5 s); farther or near-equal handoffs keep the blend.
+XCP_BLEND_SKIP_NEARER = False
+XCP_BLEND_SKIP_MARGIN_M = 0.5
 XCP_BRIDGE_VISION_ABS_M = 6.0
 XCP_BRIDGE_VISION_FRAC = 0.15
 _CLOCK_BOOTTIME = getattr(time, "CLOCK_BOOTTIME", None)
@@ -738,6 +743,8 @@ class XcpRangeAuthority:
     if src != self.src[index] and self.src[index] != 'none':
       self.n[index] = 0
       self.start_d[index] = self.last_d[index]
+      if XCP_BLEND_SKIP_NEARER and float(lead['dRel']) < self.last_d[index] - XCP_BLEND_SKIP_MARGIN_M:
+        self.n[index] = XCP_RANGE_BLEND_FRAMES  # nearer new source: no blend, publish it now
     self.src[index] = src
     d = float(lead['dRel'])
     if self.n[index] < XCP_RANGE_BLEND_FRAMES:

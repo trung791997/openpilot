@@ -2,6 +2,7 @@
 vision-corroborated bridge over a camera-list dropout. Driven directly on XcpRangeAuthority with real Track objects."""
 import pytest
 
+import openpilot.starpilot.car.honda.radar as radar_mod
 from openpilot.starpilot.car.honda.radar import (XCP_RANGE_BLEND_FRAMES, Track, XcpRangeAuthority, xcp_bridge_target_ok)
 
 V_EGO = 15.0
@@ -119,3 +120,36 @@ def test_track_range_history_stays_on_camera_series():
   t = Track(1, 10.0, KalmanParams)
   t.update(52.0, 0.0, -1.0, 10.0, True, True, hist_d_rel=50.0)
   assert t.dRel == 52.0 and list(t.range_history) == [50.0]
+
+
+def _handoff(d_new, n=XCP_RANGE_BLEND_FRAMES + 1):
+  xr = XcpRangeAuthority()
+  tracks = {7: Track(7, 13.0, KalmanParams)}
+  run(xr, [lead(40.0, radar=True), {'present': False}], tracks, None)
+  return [run(xr, [lead(d_new, radar=False), {'present': False}], tracks, None)[0]['dRel'] for _ in range(n)]
+
+
+def test_skip_nearer_handoff_jumps_in_one_frame(monkeypatch):
+  monkeypatch.setattr(radar_mod, 'XCP_BLEND_SKIP_NEARER', True)
+  out = _handoff(34.0)
+  assert out[0] == pytest.approx(34.0) and all(d == pytest.approx(34.0) for d in out)
+
+
+def test_skip_nearer_within_margin_still_blends(monkeypatch):
+  monkeypatch.setattr(radar_mod, 'XCP_BLEND_SKIP_NEARER', True)
+  out = _handoff(39.7)  # only 0.3 m nearer: below the margin
+  assert out[0] == pytest.approx(40.0 + (39.7 - 40.0) * 0.1)
+
+
+def test_skip_nearer_farther_handoff_still_blends_over_10_frames(monkeypatch):
+  monkeypatch.setattr(radar_mod, 'XCP_BLEND_SKIP_NEARER', True)
+  out = _handoff(46.0)
+  assert [round(d, 6) for d in out[:XCP_RANGE_BLEND_FRAMES]] == [round(40.0 + 6.0 * (k + 1) / XCP_RANGE_BLEND_FRAMES, 6) for k in range(XCP_RANGE_BLEND_FRAMES)]
+  assert out[-1] == pytest.approx(46.0)
+
+
+def test_skip_flag_off_nearer_handoff_blends_as_before():
+  assert radar_mod.XCP_BLEND_SKIP_NEARER is False
+  out = _handoff(34.0)
+  assert out[0] == pytest.approx(40.0 - 6.0 * 0.1) and out[XCP_RANGE_BLEND_FRAMES - 1] == pytest.approx(34.0)
+  assert all(b < a for a, b in zip(out[:XCP_RANGE_BLEND_FRAMES], out[1:XCP_RANGE_BLEND_FRAMES], strict=False))

@@ -20,7 +20,8 @@ from openpilot.selfdrive.controls.radard import RadarD
 ap = argparse.ArgumentParser()
 ap.add_argument('out'); ap.add_argument('--fix', default='off'); ap.add_argument('--xcp', default='off'); ap.add_argument('--segs', default='0:999'); ap.add_argument('--logdir', default='/route/r')
 a = ap.parse_args()
-hr.XCP_RANGE_AUTHORITY = a.fix == 'on'
+hr.XCP_RANGE_AUTHORITY = a.fix in ('on', 'skip')
+hr.XCP_BLEND_SKIP_NEARER = a.fix == 'skip'  # variant: fix + skip the blend on nearer handoffs
 XCP_ON = a.xcp == 'on'
 s0, s1 = map(int, a.segs.split(':'))
 NEED = {'logMessage', 'carState', 'modelV2', 'radarTracks', 'starpilotCarState', 'xcpRadar', 'carParams', 'radarState', 'carControl', 'selfdriveState'}
