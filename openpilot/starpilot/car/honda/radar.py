@@ -202,6 +202,15 @@ XCP_RANGE_BLEND_FRAMES = 10
 #     the closer lead by up to 0.5 s); farther or near-equal handoffs keep the blend.
 XCP_BLEND_SKIP_NEARER = False
 XCP_BLEND_SKIP_MARGIN_M = 0.5
+#   XCP_LOWSPEED_NEARER (replay only): behind a slow/stopped lead whose dRel is XCP's, publish min(XCP dRel, vision dRel). Replay of route A (CR-V)
+#     stopped leads: XCP read 5-10 m FARTHER than vision at 4-11 m (one episode frozen at 10.2 m for 24 s); route B (Civic) XCP reads ~1.4 m nearer.
+#     Holds when the lead is XCP-sourced, a vision lead has prob > XCP_LOWSPEED_PROB_MIN, the lead's absolute speed (vision, else XCP) is below
+#     XCP_LOWSPEED_VLEAD and min(XCP, vision) dRel < XCP_LOWSPEED_MAX_D. Only dRel changes, and never beyond what the authority alone would publish
+#     (a bound, D-041/D-042). Entering/leaving the guard is a source change, so it goes through the same XCP_RANGE_BLEND_FRAMES blend.
+XCP_LOWSPEED_NEARER = True
+XCP_LOWSPEED_VLEAD = 1.5      # m/s, tunable
+XCP_LOWSPEED_MAX_D = 25.0     # m, tunable
+XCP_LOWSPEED_PROB_MIN = 0.5
 XCP_BRIDGE_VISION_ABS_M = 6.0
 XCP_BRIDGE_VISION_FRAC = 0.15
 _CLOCK_BOOTTIME = getattr(time, "CLOCK_BOOTTIME", None)
@@ -663,6 +672,10 @@ def xcp_bridge_target_ok(t: dict[str, Any], y_ref: float) -> bool:
           and abs(xy - y_ref) <= XCP_ASSIST_MAX_DY_M and abs(xy) <= KEEP_Y_MAX)
 
 
+def _fresh_blend_state() -> dict[str, Any]:
+  return {'src': 'none', 'n': XCP_RANGE_BLEND_FRAMES, 'start_d': 0.0, 'last_d': 0.0}
+
+
 class XcpRangeAuthority:
   """XCP_RANGE_* above: bridge a lead over camera-list dropouts from XCP (vision-corroborated) and blend dRel across source changes.
   Per lead index; call `apply` once per radard cycle on the final published leads, only with the XCP assist on."""
@@ -673,9 +686,10 @@ class XcpRangeAuthority:
     self.active = [False, False]                              # for replay/debug: this cycle's lead is a bridged XCP lead
     self.ended = [None, None]                                 # for replay/debug: why a bridge ended this cycle
     self.src = ['none', 'none']
-    self.n = [XCP_RANGE_BLEND_FRAMES, XCP_RANGE_BLEND_FRAMES]
-    self.start_d = [0.0, 0.0]
-    self.last_d = [0.0, 0.0]
+    self.guard = [False, False]                               # for replay/debug: the low-speed nearer-of guard holds this cycle
+    self._v_ego = 0.0
+    self.pub = [_fresh_blend_state(), _fresh_blend_state()]  # blend state of the published dRel (with the guard)
+    self.ref = [_fresh_blend_state(), _fresh_blend_state()]  # shadow blend state without the guard: the published dRel is never farther than this
 
   def _end(self, index: int, why: str) -> None:
     if self.bridge[index] is not None:
@@ -731,32 +745,67 @@ class XcpRangeAuthority:
             'aLeadTau': mem['tau'], 'present': True, 'deprecated': {'fcw': False}, 'modelProb': float(lead.get('modelProb', 0.0)),
             'radar': True, 'radarTrackId': mem['id']}
 
-  def _blend(self, index: int, lead: dict[str, Any], tracks: dict[int, Track]) -> dict[str, Any]:
+  def _guard_d(self, index: int, lead: dict[str, Any], model_leads, model_v_ego: float | None) -> float | None:
+    """XCP_LOWSPEED_NEARER: the dRel to publish for an XCP-sourced lead behind a slow/stopped lead, or None when the guard does not hold."""
+    if not XCP_LOWSPEED_NEARER or model_leads is None or model_v_ego is None:
+      return None
+    m = model_leads[index]
+    xcp_d = float(lead['dRel'])
+    if float(m.prob) <= XCP_LOWSPEED_PROB_MIN or not math.isfinite(xcp_d):
+      return None
+    vision_d = float(m.x[0]) - RADAR_TO_CAMERA
+    vision_v = self._v_ego + (float(m.v[0]) - float(model_v_ego))
+    if not math.isfinite(vision_d):
+      return None
+    v_abs = vision_v if math.isfinite(vision_v) else float(lead['vLead'])
+    if abs(v_abs) >= XCP_LOWSPEED_VLEAD or min(xcp_d, vision_d) >= XCP_LOWSPEED_MAX_D:
+      return None
+    return min(xcp_d, vision_d)
+
+  @staticmethod
+  def _step(st: dict[str, Any], src: str, d_target: float) -> float:
+    """One cycle of the source-handoff blend on state `st` (src / n / start_d / last_d); returns the published dRel."""
+    if src != st['src'] and st['src'] != 'none':
+      st['n'] = 0
+      st['start_d'] = st['last_d']
+      if XCP_BLEND_SKIP_NEARER and d_target < st['last_d'] - XCP_BLEND_SKIP_MARGIN_M:
+        st['n'] = XCP_RANGE_BLEND_FRAMES  # nearer new source: no blend, publish it now
+    st['src'] = src
+    d = d_target
+    if st['n'] < XCP_RANGE_BLEND_FRAMES:
+      st['n'] += 1
+      d = st['start_d'] + (d_target - st['start_d']) * st['n'] / XCP_RANGE_BLEND_FRAMES
+    st['last_d'] = d
+    return d
+
+  def _blend(self, index: int, lead: dict[str, Any], tracks: dict[int, Track], model_leads=None, model_v_ego: float | None = None) -> dict[str, Any]:
+    pub, ref = self.pub[index], self.ref[index]
+    self.guard[index] = False
     if not lead.get('present', False):
-      self.src[index] = 'none'
+      pub['src'] = ref['src'] = self.src[index] = 'none'
       return lead
     if not lead.get('radar', False):
       src = 'vision'
     else:
       track = tracks.get(int(lead.get('radarTrackId', -1)))
       src = 'xcp' if self.active[index] or (track is not None and track.xcp_active) else 'camera'
-    if src != self.src[index] and self.src[index] != 'none':
-      self.n[index] = 0
-      self.start_d[index] = self.last_d[index]
-      if XCP_BLEND_SKIP_NEARER and float(lead['dRel']) < self.last_d[index] - XCP_BLEND_SKIP_MARGIN_M:
-        self.n[index] = XCP_RANGE_BLEND_FRAMES  # nearer new source: no blend, publish it now
+    d_x = float(lead['dRel'])
+    d_g = self._guard_d(index, lead, model_leads, model_v_ego) if src == 'xcp' else None
+    self.guard[index] = d_g is not None
     self.src[index] = src
-    d = float(lead['dRel'])
-    if self.n[index] < XCP_RANGE_BLEND_FRAMES:
-      self.n[index] += 1
-      d = self.start_d[index] + (d - self.start_d[index]) * self.n[index] / XCP_RANGE_BLEND_FRAMES
+    d_ref = self._step(ref, src, d_x)  # what the authority publishes without the guard
+    d = self._step(pub, src + '+guard' if d_g is not None else src, d_x if d_g is None else d_g)
+    d = min(d, d_ref)  # a bound: never farther than the authority alone
+    pub['last_d'] = d
+    if d != d_x:
       lead = dict(lead)
       lead['dRel'] = d
-    self.last_d[index] = d
     return lead
 
-  def apply(self, output: list[dict[str, Any]], tracks: dict[int, Track], snapshot, v_ego: float) -> list[dict[str, Any]]:
-    return [self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks) for index, lead in enumerate(output)]
+  def apply(self, output: list[dict[str, Any]], tracks: dict[int, Track], snapshot, v_ego: float, model_leads=None,
+            model_v_ego: float | None = None) -> list[dict[str, Any]]:
+    self._v_ego = float(v_ego)
+    return [self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks, model_leads, model_v_ego) for index, lead in enumerate(output)]
 
 
 def weak_lead_distance_ratio(track: Track, lead: capnp._DynamicStructReader, model_v_ego: float) -> float:
@@ -1405,7 +1454,7 @@ class BoschALeadPolicy:
       output = self.near_newborn_bound.apply(output, leads, self.tracks, lead_probs, float(self.starpilot_toggles.lead_detection_probability),
                                              self.v_ego, model_v_ego)
     if self.xcp_assist and XCP_RANGE_AUTHORITY:
-      output = self.xcp_range.apply(output, self.tracks, self._xcp_snapshot_now, float(radar.v_ego_hist[0]))
+      output = self.xcp_range.apply(output, self.tracks, self._xcp_snapshot_now, float(radar.v_ego_hist[0]), leads, model_v_ego)
     for index, lead in enumerate(output):
       if lead.get('present', False) and lead.get('radar', False):
         identifier = int(lead.get('radarTrackId', -1))

@@ -153,3 +153,95 @@ def test_skip_flag_off_nearer_handoff_blends_as_before():
   out = _handoff(34.0)
   assert out[0] == pytest.approx(40.0 - 6.0 * 0.1) and out[XCP_RANGE_BLEND_FRAMES - 1] == pytest.approx(34.0)
   assert all(b < a for a, b in zip(out[:XCP_RANGE_BLEND_FRAMES], out[1:XCP_RANGE_BLEND_FRAMES], strict=False))
+
+
+# --- XCP_LOWSPEED_NEARER: min(XCP, vision) dRel behind a slow/stopped lead (replay only; static unit tests) ---
+class _ModelLead:
+  def __init__(self, d, v_abs=0.0, prob=0.9):
+    self.x, self.v, self.prob = [d + radar_mod.RADAR_TO_CAMERA], [v_abs + 0.0], prob  # model_v_ego = V_EGO below, so lead.v is the absolute speed
+
+
+def _xcp_lead(d, *, v_abs=0.0):
+  return lead(d, radar=True, v=v_abs - V_EGO)
+
+
+def _xcp_tracks():
+  return {7: xcp_track(40.0)}
+
+
+def _guard_run(xr, d_xcp, vision, *, v_abs=0.0, tracks=None, n=1):
+  tracks = tracks if tracks is not None else _xcp_tracks()
+  ml = [vision, _ModelLead(0.0, prob=0.0)]
+  return [xr.apply([_xcp_lead(d_xcp, v_abs=v_abs), {'present': False}], tracks, None, V_EGO, ml, V_EGO)[0]['dRel'] for _ in range(n)]
+
+
+def test_guard_xcp_farther_stopped_lead_publishes_vision_d():
+  xr = XcpRangeAuthority()
+  out = _guard_run(xr, 10.2, _ModelLead(5.0), n=2 * XCP_RANGE_BLEND_FRAMES)
+  assert out[-1] == pytest.approx(5.0) and xr.guard[0] and xr.src[0] == 'xcp'
+  assert all(d <= 10.2 + 1e-9 for d in out)
+
+
+def test_guard_xcp_nearer_stopped_lead_publishes_xcp_d():
+  xr = XcpRangeAuthority()
+  out = _guard_run(xr, 4.0, _ModelLead(5.5), n=2 * XCP_RANGE_BLEND_FRAMES)
+  assert all(d == pytest.approx(4.0) for d in out) and xr.guard[0]
+
+
+def test_guard_moving_lead_leaves_xcp_d_unchanged():
+  xr = XcpRangeAuthority()
+  out = _guard_run(xr, 10.2, _ModelLead(5.0, v_abs=radar_mod.XCP_LOWSPEED_VLEAD + 0.5), v_abs=radar_mod.XCP_LOWSPEED_VLEAD + 0.5, n=3)
+  assert all(d == pytest.approx(10.2) for d in out) and not xr.guard[0]
+
+
+def test_guard_needs_vision_lead_and_range_limit():
+  xr = XcpRangeAuthority()
+  assert _guard_run(xr, 10.2, _ModelLead(5.0, prob=0.4))[0] == pytest.approx(10.2) and not xr.guard[0]  # no vision lead
+  xr = XcpRangeAuthority()
+  assert _guard_run(xr, 40.0, _ModelLead(30.0))[0] == pytest.approx(40.0) and not xr.guard[0]  # both beyond XCP_LOWSPEED_MAX_D
+
+
+def test_guard_authority_off_does_nothing(monkeypatch):
+  monkeypatch.setattr(radar_mod, 'XCP_LOWSPEED_NEARER', False)
+  xr = XcpRangeAuthority()
+  assert all(d == pytest.approx(10.2) for d in _guard_run(xr, 10.2, _ModelLead(5.0), n=3))
+  # authority off: BoschALeadPolicy never calls XcpRangeAuthority.apply (self.xcp_assist and XCP_RANGE_AUTHORITY), so the guard has no entry point
+  import inspect
+  src = inspect.getsource(radar_mod.BoschALeadPolicy.leads)
+  assert 'if self.xcp_assist and XCP_RANGE_AUTHORITY:\n      output = self.xcp_range.apply(' in src
+
+
+def test_guard_not_active_for_camera_or_vision_lead():
+  xr = XcpRangeAuthority()
+  tracks = {7: Track(7, 13.0, KalmanParams)}  # no xcp_active: camera-sourced lead
+  out = xr.apply([lead(10.2, radar=True), {'present': False}], tracks, None, V_EGO, [_ModelLead(5.0), _ModelLead(0, prob=0)], V_EGO)
+  assert out[0]['dRel'] == pytest.approx(10.2) and not xr.guard[0]
+
+
+def test_guard_release_goes_through_the_blend_not_a_step():
+  xr = XcpRangeAuthority()
+  tracks = _xcp_tracks()
+  _guard_run(xr, 10.2, _ModelLead(5.0), tracks=tracks, n=2 * XCP_RANGE_BLEND_FRAMES)  # settled on vision d = 5.0
+  rel = _guard_run(xr, 10.2, _ModelLead(5.0, v_abs=3.0), v_abs=3.0, tracks=tracks, n=XCP_RANGE_BLEND_FRAMES + 2)  # lead moves off: guard releases
+  assert not xr.guard[0]
+  assert rel[0] == pytest.approx(5.0 + 5.2 / XCP_RANGE_BLEND_FRAMES)  # first release frame moves one blend step, not to 10.2
+  assert all(b > a for a, b in zip(rel[:XCP_RANGE_BLEND_FRAMES], rel[1:XCP_RANGE_BLEND_FRAMES], strict=False))
+  assert rel[XCP_RANGE_BLEND_FRAMES - 1] == pytest.approx(10.2) and rel[-1] == pytest.approx(10.2)
+  assert max(abs(b - a) for a, b in zip(rel, rel[1:], strict=False)) <= 5.2 / XCP_RANGE_BLEND_FRAMES + 1e-9
+
+
+def test_guard_never_publishes_farther_than_authority_alone():
+  import random
+  rnd = random.Random(3)
+  g, ref = XcpRangeAuthority(), XcpRangeAuthority()
+  tracks = _xcp_tracks()
+  for k in range(300):
+    d = 8.0 + rnd.uniform(-1, 6) if k % 50 < 35 else 30.0
+    vis, v = _ModelLead(d - rnd.uniform(-2, 6), v_abs=rnd.choice([0.0, 0.0, 2.5]), prob=rnd.choice([0.9, 0.9, 0.3])), rnd.choice([0.0, 0.0, 2.5])
+    og = g.apply([_xcp_lead(d, v_abs=v), {'present': False}], tracks, None, V_EGO, [vis, _ModelLead(0, prob=0)], V_EGO)[0]['dRel']
+    radar_mod.XCP_LOWSPEED_NEARER = False
+    try:
+      orf = ref.apply([_xcp_lead(d, v_abs=v), {'present': False}], tracks, None, V_EGO, [vis, _ModelLead(0, prob=0)], V_EGO)[0]['dRel']
+    finally:
+      radar_mod.XCP_LOWSPEED_NEARER = True
+    assert og <= orf + 1e-9
