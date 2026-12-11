@@ -10,7 +10,7 @@ What it adds over the shared star7 learner in bosch_longitudinal.py:
 
 Tuned on ns against the Civic gas table [0, 2] -> [0, 1600]. star7 keeps its own Civic table [-0.2, 2] -> [0, 750]
 (Peter's call, 2026-10-22). That pairing has never been driven. Evidence here: static and unit tests only.
-The CR-V 5G also uses it, with its own calibration (CRV_CALIB, placeholders; see there).
+The CR-V 5G also uses it, with its own calibration (CRV_CALIB: owner-archive pitch bias, other fields placeholders; see there).
 Not ported: the starpilotCarState.gasLearner* log fields (they need cereal changes).
 """
 import math
@@ -53,10 +53,17 @@ class GasLearnerCalib:
 
 
 CIVIC_CALIB = GasLearnerCalib(CIVIC_PITCH_BIAS, CIVIC_HILL_GAS_GAIN, CIVIC_GAS_LEARN_SPEED, False)
-# CR-V 5G: pitch_bias 0.0 and hill_gain 1.0 are neutral placeholders. The CR-V mount bias is UNRESOLVED (only one 60 s
-# rlog window, median pitch 0.032 rad on a route with grade); hill gain 1.0 means the hill term matches the legacy path;
-# learn speed 150 as the Civic (no lag-free 50). Evidence: static + open-loop replay only.
-CRV_CALIB = GasLearnerCalib(0.0, 1.0, 150.0, True)
+# CR-V 5G: pitch_bias 0.021 rad (+1.2 deg) is the owner's (Aaron's) residual pitch, median over 7 archived routes on
+# GPS-level straight sections (range +0.9..+1.5 deg; reference 0000000b--bac47fd92c seg 11 33-48 s: pitch +1.31 deg,
+# GPS grade -0.02/-0.10 deg). Not yet confirmed by two opposite-direction passes over one stretch. Full-route replay
+# (0000008e, 0000008f, all engaged stretches): bias 0 / 0.013 / 0.021 end 8e at factor 0.80 / 0.71 / 0.66 and pin 8f
+# at the 0.6 floor for all three; the 1.6 clamp is never hit. Logged gas implies an effective factor ~0.3 on this car,
+# so the 0.6 floor (or the [-0.2,2]->[0,1600] table) may be wrong for the CR-V: UNRESOLVED.
+# Report: docs/replays/2026-12-11-crv-gas-learner-fullroute.md.
+# hill_gain 1.0 means the hill term matches the legacy path; learn speed 150 as the Civic (no lag-free 50).
+# Evidence: static + open-loop replay only.
+CRV_PITCH_BIAS = 0.021  # rad
+CRV_CALIB = GasLearnerCalib(CRV_PITCH_BIAS, 1.0, 150.0, True)
 
 
 def safe_clamp(v: float) -> float:
