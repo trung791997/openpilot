@@ -220,6 +220,7 @@ LEAD_STAB_VISION_HYST_M = 0.5
 LEAD_STAB_XCP_HYST = False      # XCP qualify: an already locked target uses the exit thresholds below
 LEAD_STAB_XCP_DD_EXIT_ABS_M = 3.5
 LEAD_STAB_XCP_DD_EXIT_FRAC = 0.18
+LEAD_STAB_XCP_HYST_NEAR_RELEASE_M = 5.0  # no exit hysteresis when the camera point is this much nearer than XCP (never hold a farther XCP)
 LEAD_STAB_XCP_DY_EXIT_ADD_M = 0.5
 LEAD_STAB_DWELL = False         # leadOne source change (vision/camera/xcp) takes effect after DWELL_FRAMES consecutive wins ...
 LEAD_STAB_DWELL_FRAMES = 3
@@ -327,7 +328,7 @@ def _xcp_target_qualifies(
   py = float(point.yRel)
   pv = float(point.vRel)
   dy = abs(xy - py)
-  stab_exit = LEAD_STAB_XCP_HYST and is_locked  # already locked on this target: exit thresholds (hysteresis, entry thresholds unchanged)
+  stab_exit = LEAD_STAB_XCP_HYST and is_locked and (xd - pd) <= LEAD_STAB_XCP_HYST_NEAR_RELEASE_M  # already locked on this target: exit thresholds (hysteresis, entry thresholds unchanged); released when the camera point is >5 m nearer
   if dy > XCP_ASSIST_MAX_DY_M + (LEAD_STAB_XCP_DY_EXIT_ADD_M if stab_exit else 0.0):
     return False, math.inf
   op_tid = t.get("op_track_id")
