@@ -203,7 +203,7 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
 class RadarD:
   def __init__(self, delay: float = 0.0, *, adjacent_enabled: bool = False, radar_available: bool = False,
                clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False,
-               adjacent_leads: bool = False, honda_bosch_a_xcp_assist: bool = False):
+               adjacent_leads: bool = False, honda_bosch_a_xcp_assist: bool = False, xcp_alead_log: bool = False):
     self.use_voacc = use_voacc
     # leadLeft/leadRight (lib/adjacent_leads.py). Published inside starpilotRadarState; main() enables it for VASMRadarAssist too.
     self.adjacent_leads = adjacent_leads
@@ -231,6 +231,9 @@ class RadarD:
 
     self.ready = False
     self.adjacent_enabled = adjacent_enabled
+    # Owner 2026-12-11: log aLeadXcp regardless of Conditional/V-ASM. Without adjacent_enabled the message still goes out,
+    # but qualifiedAdjacent stays 'unknown' and valid=False (the inert state its consumers already treat as no data).
+    self.xcp_alead_log = xcp_alead_log
     self.adjacent_radar_available = radar_available
     self.adjacent_clock_pair_fn = clock_pair_fn or _clock_pair
     self.adjacent_session = secrets.token_hex(16)
@@ -404,7 +407,7 @@ class RadarD:
     radar_msg.radarState = self.radar_state
     pm.send("radarState", radar_msg)
 
-    if not self.adjacent_enabled:
+    if not (self.adjacent_enabled or self.xcp_alead_log):
       return
 
     adjacent_msg = messaging.new_message('starpilotRadarState')
@@ -478,11 +481,12 @@ def main() -> None:
   # starpilotRadarState runs for Conditional mode, or for the V-ASM radar pass hold whenever the car has radar.
   adjacent_enabled = ((feature_enabled(params, CP, 'conditional', os.environ) or (adjacent_leads and not CP.radarUnavailable))
                       and 'REPLAY' not in os.environ)
-  pm = messaging.PubMaster(['radarState', 'starpilotRadarState'] if adjacent_enabled else ['radarState'])
+  xcp_alead_log = honda_bosch_a_xcp and 'REPLAY' not in os.environ
+  pm = messaging.PubMaster(['radarState', 'starpilotRadarState'] if (adjacent_enabled or xcp_alead_log) else ['radarState'])
 
   RD = RadarD(CP.radarDelay, adjacent_enabled=adjacent_enabled, radar_available=not CP.radarUnavailable,
               honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP), adjacent_leads=adjacent_leads,
-              honda_bosch_a_xcp_assist=honda_bosch_a_xcp)
+              honda_bosch_a_xcp_assist=honda_bosch_a_xcp, xcp_alead_log=xcp_alead_log)
   set_core_affinity([3, 5])
 
   while 1:
