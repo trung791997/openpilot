@@ -183,6 +183,10 @@ class BoschABrakeEdge:
     return BOSCH_A_RELEASE_GAS_START + (gas - BOSCH_A_RELEASE_GAS_START) * self.release_s / self.ramp_s
 
 
+CIVIC_FLAT_COAST_WIND_V = 8.0  # m/s; Civic wind term is zero from here up
+CIVIC_FLAT_COAST_SHIFT = 0.037  # m/s^2 added to the Civic pedal force so flat-road coast is about -0.25
+
+
 def get_honda_bosch_wind_brake_mps2(v_ego: float) -> float:
   return float(np.interp(v_ego, [0.0, 13.4, 22.4, 31.3, 40.2], [0.0, 0.049, 0.136, 0.267, 0.441]))
 
@@ -341,7 +345,13 @@ class BoschLongitudinal:
   def _update_civic(self, CC, CS, hill_brake, wind_brake_mps2, min_gas):
     actuators = CC.actuators
     learner = self.civic_learner
-    gas_pedal_force = self.accel + hill_brake + wind_brake_mps2 * learner.windfactor
+    # Flat zero-gas coast (2026-12-11, replay only over 11 Civic routes): at closed throttle the car coasts at about
+    # -0.25 m/s^2 at every speed, but the wind table assumed more drag with speed (-0.45 at 20 m/s). That gap kept
+    # gas_error negative in mild decel and pulled the gas factor to its 0.6 floor on some routes. Drop the wind term
+    # from 8 m/s up and shift the zero-gas point so flat coast is about -0.25. The learner sees the wind term used.
+    if CS.out.vEgo >= CIVIC_FLAT_COAST_WIND_V:
+      wind_brake_mps2 = 0.0
+    gas_pedal_force = self.accel + hill_brake + wind_brake_mps2 * learner.windfactor + CIVIC_FLAT_COAST_SHIFT
     if self.launch_window is not None:
       self.launch_open = self.launch_window.update(actuators.longControlState == LongCtrlState.stopping, bool(CC.longActive),
                                                    bool(CS.out.gasPressed or CS.out.brakePressed), CS.out.vEgo)
