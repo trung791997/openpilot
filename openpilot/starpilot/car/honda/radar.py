@@ -146,6 +146,13 @@ XCP_SHM_PATH = Path("/dev/shm/xcp_radar_assist.json")
 XCP_ASSIST_MAX_SNAPSHOT_AGE_NS = 200_000_000
 XCP_ASSIST_MAX_FUTURE_SKEW_NS = 60_000_000
 XCP_ASSIST_MAX_KIN_AGE_MS = 200.0
+# aLeadXcp (log-only): XCP ax_mps2 (lead accel relative to ego) + carState.aEgo = absolute lead accel, clamped, then a per-lead rate
+# limit. Kept in BoschALeadPolicy.alead_xcp_out (lead dicts are untouched) and logged by radard in starpilotRadarState.xcpLeadAccel;
+# no planner, gate or arbitration reads it.
+XCP_ALEAD_LOG: bool = True
+XCP_ALEAD_MIN = -6.0
+XCP_ALEAD_MAX = 3.0
+XCP_ALEAD_RATE = 15.0  # m/s^3
 XCP_ASSIST_MIN_AGE = 5
 XCP_ASSIST_HOLD_FRAMES = 0
 XCP_ASSIST_MAX_DY_M = 1.2
@@ -851,6 +858,40 @@ class BoschALeadPolicy:
     self._xcp_sm_frame: int = -1
     self._xcp_sm_snapshot: dict[str, Any] | None = None
     self._replay_xcp_snapshot: dict[str, Any] | None = None
+    self.alead_xcp_out: list[dict[str, Any]] = [{}, {}]  # per lead slot: {'aLeadXcp', 'radarTrackId', 'xcpRtid'} when valid, else {}
+    self._alead_xcp_state: list[tuple[int, Any, float] | None] = [None, None]  # per lead slot: (track id, xcp slot key, last value)
+
+  def _alead_xcp(self, sm, output: list[dict[str, Any]]) -> None:
+    """Log-only: fill self.alead_xcp_out per lead slot. Reads nothing the planner uses and does not touch the lead dicts."""
+    try:
+      a_ego = float(sm['carState'].aEgo)
+    except (AttributeError, KeyError, TypeError, ValueError):
+      a_ego = math.nan
+    for index, lead in enumerate(output):
+      value = math.nan
+      track = self.tracks.get(int(lead.get('radarTrackId', -1))) if lead.get('present', False) and lead.get('radar', False) else None
+      xm = track.last_xcp_match if (track is not None and self.xcp_assist and track.xcp_active) else None
+      if xm is not None and math.isfinite(a_ego) and bool(xm.get('trust_accel', False)):
+        try:
+          ax = float(xm['ax_mps2'])
+          kin_age_ms = float(xm.get('kin_age_ms', 9999.0))
+        except (KeyError, TypeError, ValueError):
+          ax = kin_age_ms = math.nan
+        if math.isfinite(ax) and math.isfinite(kin_age_ms) and kin_age_ms <= XCP_ASSIST_MAX_KIN_AGE_MS:
+          value = min(max(ax + a_ego, XCP_ALEAD_MIN), XCP_ALEAD_MAX)
+          key = (int(lead.get('radarTrackId', -1)), track.xcp_slot_key)
+          prev = self._alead_xcp_state[index]
+          if prev is not None and (prev[0], prev[1]) == key:
+            step = XCP_ALEAD_RATE * DT_MDL
+            value = min(max(value, prev[2] - step), prev[2] + step)
+          self._alead_xcp_state[index] = (key[0], key[1], value)
+      if math.isnan(value):
+        self._alead_xcp_state[index] = None
+        self.alead_xcp_out[index] = {}
+      else:
+        rtid = track.xcp_slot_key[1] if track.xcp_slot_key is not None else None
+        self.alead_xcp_out[index] = {'aLeadXcp': float(value), 'radarTrackId': int(lead.get('radarTrackId', -1)),
+                                     'xcpRtid': int(rtid) if isinstance(rtid, int) else -1}
 
   def set_xcp_snapshot(self, snapshot: dict[str, Any] | None, *, mono_ns: int | None = None) -> None:
     """Inject an XCP snapshot (from rlog xcp_array_b_20hz or /dev/shm JSON) for offline replay/tests."""
@@ -1226,4 +1267,6 @@ class BoschALeadPolicy:
         self.prev_lead_track_ids[index] = -1
         self._reset_preferred_stale_evidence(index)
     self._remember_post_standstill_state(bool(sm['carState'].standstill), bool(output[0].get('present', False)))
+    if XCP_ALEAD_LOG:
+      self._alead_xcp(sm, output)
     return output

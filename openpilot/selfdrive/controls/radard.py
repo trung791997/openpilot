@@ -433,6 +433,18 @@ class RadarD:
       adjacent_msg.starpilotRadarState.leadLeft = self.lead_left
     if self.lead_right is not None:
       adjacent_msg.starpilotRadarState.leadRight = self.lead_right
+    # Log-only XCP lead accel (aLeadXcp); nothing reads it. A slot is valid only while that exact radar track is still the published lead.
+    out = getattr(self.honda_bosch_a, 'alead_xcp_out', None)
+    if out is not None:
+      xcp = adjacent_msg.starpilotRadarState.xcpLeadAccel
+      xcp.version = 1
+      for name, lead, entry in (('leadOne', self.radar_state.leadOne, out[0]), ('leadTwo', self.radar_state.leadTwo, out[1])):
+        if entry and lead.present and lead.radar and int(lead.radarTrackId) == entry['radarTrackId']:
+          slot = getattr(xcp, name)
+          slot.valid = True
+          slot.aLeadXcp = entry['aLeadXcp']
+          slot.radarTrackId = entry['radarTrackId']
+          slot.xcpRtid = entry['xcpRtid']
     pm.send('starpilotRadarState', adjacent_msg)
 
 

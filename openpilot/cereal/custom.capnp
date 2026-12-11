@@ -774,6 +774,21 @@ struct StarPilotRadarState @0xb86e6369214c01c8 {
   }
 
   qualifiedAdjacent @3 :QualifiedAdjacent;
+  # Log-only (Honda Bosch-A XCP assist): XCP ax + aEgo for the published leadOne/leadTwo. No consumer reads it.
+  xcpLeadAccel @4 :XcpLeadAccel;
+
+  struct XcpLeadAccel {
+    version @0 :UInt16;
+    leadOne @1 :Slot;
+    leadTwo @2 :Slot;
+
+    struct Slot {
+      valid @0 :Bool;
+      aLeadXcp @1 :Float32;  # m/s^2, clamp[-6,3], 15 m/s^3 rate limit; meaningful only when valid
+      radarTrackId @2 :Int32 = -1;  # openpilot radar track id of the published lead
+      xcpRtid @3 :Int32 = -1;  # XCP radar track id (rtid) the value came from
+    }
+  }
 
   struct QualifiedAdjacent {
     version @0 :UInt16;
