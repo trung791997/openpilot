@@ -35,7 +35,6 @@ no frozen value).
 
 ## XCP features not yet used (to evaluate in replay before any code)
 
-- `ax_mps2` with `trust_accel`, as a measured lead acceleration in place of the KF-derived aLead
 - Behaviour on stopped and slow leads
 
 ## XCP features tested and not useful (replay, routes A and B, 2026-12-11)
@@ -49,3 +48,21 @@ no frozen value).
   XCP acquired far leads 5-6 s after the published lead (median). It never held a > 50 m lead
   for 1 s without vision. The far-range gain is distance correction at 50-85 m, where the
   published lead reads 4-15 m short of XCP (vision is within ~2.5 m).
+
+## Lead acceleration from XCP `ax_mps2` (replay, routes A and B, 2026-12-11)
+
+- `ax_mps2` is RELATIVE acceleration (lead minus ego), not the lead's own. Never feed raw `ax`
+  to the planner as aLead.
+- Lead acceleration = `ax + aEgo`. RMSE against the differentiated XCP lead speed, m/s^2:
+
+  | Signal     | A (CR-V) | B (Civic) |
+  |------------|----------|-----------|
+  | `ax + aEgo`| 0.17     | 0.25      |
+  | aLeadK     | 0.215    | 0.29      |
+  | raw `ax`   | 0.41     | 0.56      |
+
+- In hard lead braking `ax + aEgo` is better than aLeadK: 0.51 vs 0.62 (A), 0.23 vs 0.32 (B).
+- `trust_accel` does not separate good samples from bad; do not use it as a selector.
+- Held spikes with |ax| > 4 m/s^2 occur at ~7-10 m range.
+- Verdict: a modest gain, not a clear win. Any use needs a clamp plus a persistence check on
+  the spikes, and must not reintroduce a fixed aLeadK pin (C-015). Not used in code.
