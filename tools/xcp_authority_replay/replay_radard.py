@@ -21,10 +21,13 @@ from openpilot.selfdrive.controls.radard import RadarD
 ap = argparse.ArgumentParser()
 ap.add_argument('out'); ap.add_argument('--fix', default='off'); ap.add_argument('--xcp', default='off'); ap.add_argument('--segs', default='0:999'); ap.add_argument('--logdir', default='/route/r')
 a = ap.parse_args()
-hr.XCP_RANGE_AUTHORITY = a.fix in ('on', 'skip', 'guard', 'combo')
-hr.XCP_LOWSPEED_NEARER = a.fix in ('guard', 'combo')
-if a.fix == 'combo':  # guard + the lead-stability combo (each flag independent, default False in radar.py)
-  hr.LEAD_STAB_BLEND_RESET = hr.LEAD_STAB_VISION_HYST = hr.LEAD_STAB_XCP_HYST = hr.LEAD_STAB_DWELL = hr.LEAD_STAB_STOP_BOUND = True  # variant: authority + low-speed nearer-of guard (plain 'on' = authority without it)
+CMB = ('combo', 'combo_noxh', 'combo_xh_tight')
+hr.XCP_RANGE_AUTHORITY = a.fix in ('on', 'skip', 'guard') + CMB
+hr.XCP_LOWSPEED_NEARER = a.fix in ('guard',) + CMB
+if a.fix in CMB:  # guard + the lead-stability combo (each flag independent, default False in radar.py)
+  hr.LEAD_STAB_BLEND_RESET = hr.LEAD_STAB_VISION_HYST = hr.LEAD_STAB_XCP_HYST = hr.LEAD_STAB_DWELL = hr.LEAD_STAB_STOP_BOUND = True
+  if a.fix == 'combo_noxh': hr.LEAD_STAB_XCP_HYST = False  # ablation: no XCP qualify hysteresis
+  if a.fix == 'combo_xh_tight': hr.LEAD_STAB_XCP_DD_EXIT_ABS_M, hr.LEAD_STAB_XCP_DD_EXIT_FRAC, hr.LEAD_STAB_XCP_DY_EXIT_ADD_M = 2.0, 0.0, 0.25  # narrower XCP hysteresis  # variant: authority + low-speed nearer-of guard (plain 'on' = authority without it)
 hr.XCP_BLEND_SKIP_NEARER = a.fix == 'skip'  # variant: fix + skip the blend on nearer handoffs
 XCP_ON = a.xcp == 'on'
 s0, s1 = map(int, a.segs.split(':'))
