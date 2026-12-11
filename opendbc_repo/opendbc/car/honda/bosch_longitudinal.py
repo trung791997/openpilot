@@ -223,6 +223,7 @@ class BoschLongitudinal:
     calib = GAS_LEARNER_CALIB.get(cp.carFingerprint)
     self.civic_learner = CivicGasLearner(calib=calib) if calib is not None else None
     self.learner_version = LEARN_VERSION if self.civic_learner is not None else None
+    self.learner_start_gas = calib.start_gasfactor if calib is not None else 1.0
     # Bosch-A harness cars only (owner 2026-10-24). The brake_onset.py fit and the edge numbers are from the Civic;
     # on the CR-V 5G they are static only. update() runs every other control frame.
     bosch_a = bosch_a_harness(cp)
@@ -247,7 +248,7 @@ class BoschLongitudinal:
     self.launch_open = False
     self.launch_learner = LaunchGainLearner() if self.launch_window is not None else None
     self.pitch_valid = False
-    self.set_factors(1.0, 1.0)
+    self.set_factors(self.learner_start_gas, 1.0)
 
   def set_coast(self, enabled: bool):
     self.coast_enabled = bool(enabled and self.brake_edge is not None)

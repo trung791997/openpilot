@@ -56,12 +56,26 @@ def test_civic_calibration_is_unchanged():
     assert gl.gas_lookup_accel(force, hill, factor, min_gas) == gl.gas_lookup_accel(force, hill, factor, min_gas, gl.CIVIC_CALIB)
 
 
-def test_crv_saved_factor_0419_clamps_to_the_hard_floor():
-  # An old shared-learner CR-V value of 0.419 is below the ns range; set_factors clamps it to HARD_LO (0.6).
-  # (BoschLearningParams also resets saved factors to 1.0 once via the learner_version meta path.)
+def test_crv_saved_factor_0419_is_kept_above_the_crv_floor():
+  # CR-V gas floor is 0.3 (owner's call 2026-12-11), so an old shared-learner 0.419 is kept; 0.2 clamps to 0.3.
+  # The Civic keeps the 0.6 floor.
   c = owner(CAR.HONDA_CRV_5G)
   c.set_factors(0.419, 1.0)
-  assert c.bosch_gas_factor == gl.HARD_LO == 0.6
+  assert c.bosch_gas_factor == 0.419
+  c.set_factors(0.2, 1.0)
+  assert c.bosch_gas_factor == 0.3
+  civic = owner()
+  civic.set_factors(0.419, 1.0)
+  assert civic.bosch_gas_factor == gl.HARD_LO == 0.6
+
+
+def test_crv_decay_keeps_the_crv_floor():
+  # Not learning: the factor drifts toward SOFT_LO at 0.01/min and is never re-clamped to the 0.6 Civic floor.
+  from opendbc.car.honda.bosch_gas_learner import CRV_CALIB, CivicGasLearner
+  crv = CivicGasLearner(0.3, 1.0, calib=CRV_CALIB)
+  for _ in range(50 * 60):  # 60 s at 50 Hz, disengaged
+    crv.update(0.0, 0.0, 0.0, 0.0, False, False, False, 10.0, 0.0, False)
+  assert abs(crv.raw_gasfactor - 0.31) < 1e-6
 
 
 def _crv_under_delivery(calib, factor=1.4, accel=1.4, ticks=300):
@@ -193,3 +207,15 @@ def test_other_cars_never_reset_saved_factors(tmp_path):
   learning = BoschLearningParams(saved, owner(CAR.HONDA_ACCORD), meta_path=str(meta))
   assert (learning.owner.bosch_gas_factor, learning.owner.bosch_wind_factor) == (1.4, 0.7)
   assert not meta.exists()
+
+
+def test_crv_gas_floor_and_start():
+  from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, CivicGasLearner, HARD_LO
+  assert CIVIC_CALIB.gas_hard_lo == HARD_LO == 0.6 and CIVIC_CALIB.start_gasfactor == 1.0
+  assert CRV_CALIB.gas_hard_lo == 0.3 and CRV_CALIB.start_gasfactor == 0.3
+  crv = CivicGasLearner(0.3, 1.0, calib=CRV_CALIB)
+  assert crv.raw_gasfactor == 0.3
+  crv.load(0.1, 0.1)
+  assert crv.raw_gasfactor == 0.3 and crv.raw_windfactor == HARD_LO  # wind floor unchanged
+  civic = CivicGasLearner(0.3, 1.0)
+  assert civic.raw_gasfactor == HARD_LO
