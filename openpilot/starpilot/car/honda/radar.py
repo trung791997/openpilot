@@ -211,13 +211,13 @@ XCP_LOWSPEED_NEARER = True
 XCP_LOWSPEED_VLEAD = 1.5      # m/s, tunable
 XCP_LOWSPEED_MAX_D = 25.0     # m, tunable
 XCP_LOWSPEED_PROB_MIN = 0.5
-#   Lead-stability combo (replay only, all default False = prior behaviour, each independent; replay --fix combo turns them all on together
+#   Lead-stability combo (replay evidence only, all default True; each independent and can be set False for the prior behaviour; replay --fix combo turns them all on together
 #   with the guard). None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source switch happens,
 #   the stop bound is min-only on dRel.
-LEAD_STAB_BLEND_RESET = False   # lead absent: reset all blend state (n, start_d, src), not just src, so a new lead starts fresh
-LEAD_STAB_VISION_HYST = False   # relaxed vision<->preferred-track lateral gate: a track already published keeps its match to threshold + margin
+LEAD_STAB_BLEND_RESET = True   # lead absent: reset all blend state (n, start_d, src), not just src, so a new lead starts fresh
+LEAD_STAB_VISION_HYST = True   # relaxed vision<->preferred-track lateral gate: a track already published keeps its match to threshold + margin
 LEAD_STAB_VISION_HYST_M = 0.5
-LEAD_STAB_XCP_HYST = False      # XCP qualify: an already locked target uses the exit thresholds below
+LEAD_STAB_XCP_HYST = True      # XCP qualify: an already locked target uses the exit thresholds below
 LEAD_STAB_XCP_DD_EXIT_ABS_M = 3.5
 LEAD_STAB_XCP_DD_EXIT_FRAC = 0.18
 LEAD_STAB_XCP_HYST_NEAR_RELEASE_M = 5.0  # no exit hysteresis when the camera point (or the vision lead) is this much nearer than XCP (never hold a farther XCP)
@@ -231,11 +231,11 @@ LEAD_STAB_XCP_DY_EXIT_ADD_M = 0.5
 # re-qualifies on the next frames through the normal entry band (max(2.5, 0.12*pd) scale-alias / max(2.5, 0.08*pd)), so the release did nothing and the farther
 # XCP range kept publishing. With this flag a released target is refused re-entry while the instantaneous near-release condition still holds for it.
 # D-041/D-042: refusing a farther XCP target hands the point to the nearer camera/vision source; it publishes a bound, it never drops the point or coasts.
-LEAD_STAB_XCP_RELEASED_NO_REENTRY = False
-LEAD_STAB_DWELL = False         # leadOne source change (vision/camera/xcp) takes effect after DWELL_FRAMES consecutive wins ...
+LEAD_STAB_XCP_RELEASED_NO_REENTRY = True
+LEAD_STAB_DWELL = True         # leadOne source change (vision/camera/xcp) takes effect after DWELL_FRAMES consecutive wins ...
 LEAD_STAB_DWELL_FRAMES = 3
 LEAD_STAB_DWELL_NEARER_M = 2.0  # ... unless the new source's dRel is nearer than the published one by more than this
-LEAD_STAB_STOP_BOUND = False    # rule R2: stopped behind a vision-confirmed lead, dRel never farther than stable vision x - RADAR_TO_CAMERA
+LEAD_STAB_STOP_BOUND = True    # rule R2: stopped behind a vision-confirmed lead, dRel never farther than stable vision x - RADAR_TO_CAMERA
 LEAD_STAB_STOP_V_EGO = 1.0
 LEAD_STAB_STOP_PROB = 0.8
 LEAD_STAB_STOP_DY_M = 1.5

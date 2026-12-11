@@ -8,6 +8,12 @@ from openpilot.starpilot.car.honda.radar import (XCP_RANGE_BLEND_FRAMES, Track, 
 V_EGO = 15.0
 
 
+@pytest.fixture(autouse=True)
+def _no_source_dwell(monkeypatch):
+  # These tests pin the blend ramp itself, which assumes a source change takes effect on the first frame; LEAD_STAB_DWELL (default on) delays it.
+  monkeypatch.setattr(radar_mod, 'LEAD_STAB_DWELL', False)
+
+
 class KalmanParams:
   A = [[1.0, 0.05], [0.0, 1.0]]
   C = [1.0, 0.0]
