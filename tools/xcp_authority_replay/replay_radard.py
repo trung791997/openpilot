@@ -21,7 +21,7 @@ from openpilot.selfdrive.controls.radard import RadarD
 ap = argparse.ArgumentParser()
 ap.add_argument('out'); ap.add_argument('--fix', default='off'); ap.add_argument('--xcp', default='off'); ap.add_argument('--segs', default='0:999'); ap.add_argument('--logdir', default='/route/r')
 a = ap.parse_args()
-CMB = ('combo', 'combo_noxh', 'combo_xh_tight')
+CMB = ('combo', 'combo2', 'combo_noxh', 'combo_xh_tight')
 hr.XCP_RANGE_AUTHORITY = a.fix in ('on', 'skip', 'guard') + CMB
 hr.XCP_LOWSPEED_NEARER = a.fix in ('guard',) + CMB
 if a.fix in CMB:  # guard + the lead-stability combo (each flag independent, default False in radar.py)
