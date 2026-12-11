@@ -211,6 +211,28 @@ XCP_LOWSPEED_NEARER = True
 XCP_LOWSPEED_VLEAD = 1.5      # m/s, tunable
 XCP_LOWSPEED_MAX_D = 25.0     # m, tunable
 XCP_LOWSPEED_PROB_MIN = 0.5
+#   Lead-stability combo (replay only, all default False = prior behaviour, each independent; replay --fix combo turns them all on together
+#   with the guard). None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source switch happens,
+#   the stop bound is min-only on dRel.
+LEAD_STAB_BLEND_RESET = False   # lead absent: reset all blend state (n, start_d, src), not just src, so a new lead starts fresh
+LEAD_STAB_VISION_HYST = False   # relaxed vision<->preferred-track lateral gate: a track already published keeps its match to threshold + margin
+LEAD_STAB_VISION_HYST_M = 0.5
+LEAD_STAB_XCP_HYST = False      # XCP qualify: an already locked target uses the exit thresholds below
+LEAD_STAB_XCP_DD_EXIT_ABS_M = 3.5
+LEAD_STAB_XCP_DD_EXIT_FRAC = 0.18
+LEAD_STAB_XCP_DY_EXIT_ADD_M = 0.5
+LEAD_STAB_DWELL = False         # leadOne source change (vision/camera/xcp) takes effect after DWELL_FRAMES consecutive wins ...
+LEAD_STAB_DWELL_FRAMES = 3
+LEAD_STAB_DWELL_NEARER_M = 2.0  # ... unless the new source's dRel is nearer than the published one by more than this
+LEAD_STAB_STOP_BOUND = False    # rule R2: stopped behind a vision-confirmed lead, dRel never farther than stable vision x - RADAR_TO_CAMERA
+LEAD_STAB_STOP_V_EGO = 1.0
+LEAD_STAB_STOP_PROB = 0.8
+LEAD_STAB_STOP_DY_M = 1.5
+LEAD_STAB_STOP_STABLE_M = 1.0
+LEAD_STAB_STOP_MIN_FRAMES = 10
+LEAD_STAB_STOP_WINDOW_S = 1.0
+LEAD_STAB_STOP_MARGIN_M = 1.0
+STOP_BOUND_CAMERA_OFFSET_M = 1.52  # camstop median published-minus-vision-x offset on vision-sourced low-speed frames (== RADAR_TO_CAMERA)
 XCP_BRIDGE_VISION_ABS_M = 6.0
 XCP_BRIDGE_VISION_FRAC = 0.15
 _CLOCK_BOOTTIME = getattr(time, "CLOCK_BOOTTIME", None)
@@ -305,7 +327,8 @@ def _xcp_target_qualifies(
   py = float(point.yRel)
   pv = float(point.vRel)
   dy = abs(xy - py)
-  if dy > XCP_ASSIST_MAX_DY_M:
+  stab_exit = LEAD_STAB_XCP_HYST and is_locked  # already locked on this target: exit thresholds (hysteresis, entry thresholds unchanged)
+  if dy > XCP_ASSIST_MAX_DY_M + (LEAD_STAB_XCP_DY_EXIT_ADD_M if stab_exit else 0.0):
     return False, math.inf
   op_tid = t.get("op_track_id")
   if op_tid is not None:
@@ -344,12 +367,16 @@ def _xcp_target_qualifies(
   if allow_scale_alias:
     dd = min(dd_raw, abs((xd - XCP_TRAILER_OFFSET_M) - pd))
     max_dd = max(2.5, 0.12 * pd)
+    if stab_exit:
+      max_dd = max(max_dd, LEAD_STAB_XCP_DD_EXIT_ABS_M, LEAD_STAB_XCP_DD_EXIT_FRAC * pd)
   elif allow_closing_dd:
     dd = dd_raw
     max_dd = max(XCP_ASSIST_LOCKED_CLOSING_MIN_DD_M, XCP_ASSIST_LOCKED_CLOSING_DD_RATIO * pd)
   else:
     dd = dd_raw
     max_dd = max(2.5, 0.08 * pd)
+    if stab_exit:
+      max_dd = max(max_dd, LEAD_STAB_XCP_DD_EXIT_ABS_M, LEAD_STAB_XCP_DD_EXIT_FRAC * pd)
   if glitch:
     max_dd = max(max_dd, XCP_ASSIST_GLITCH_MAX_DD_M)
   if dd > max_dd:
@@ -528,12 +555,12 @@ def post_standstill_radar_lead_is_urgent(lead: dict[str, Any]) -> bool:
 
 
 def track_matches_vision(
-  track: Track, lead: capnp._DynamicStructReader, v_ego: float, *, dist_scale: float, dist_floor: float, vel_limit: float, y_std_scale: float, y_floor: float
+  track: Track, lead: capnp._DynamicStructReader, v_ego: float, *, dist_scale: float, dist_floor: float, vel_limit: float, y_std_scale: float, y_floor: float, y_extra: float = 0.0
 ) -> bool:
   offset_vision_dist = lead.x[0] - RADAR_TO_CAMERA
   dist_sane = abs(track.dRel - offset_vision_dist) < max(abs(offset_vision_dist) * dist_scale, dist_floor)
   vel_sane = abs(track.vRel + v_ego - lead.v[0]) < vel_limit or v_ego + track.vRel > 3
-  lat_sane = abs(track.yRel + lead.y[0]) < max(y_floor, y_std_scale * max(float(lead.yStd[0]), 0.2))
+  lat_sane = abs(track.yRel + lead.y[0]) < max(y_floor, y_std_scale * max(float(lead.yStd[0]), 0.2)) + y_extra
   return dist_sane and vel_sane and lat_sane
 
 
@@ -690,6 +717,14 @@ class XcpRangeAuthority:
     self._v_ego = 0.0
     self.pub = [_fresh_blend_state(), _fresh_blend_state()]  # blend state of the published dRel (with the guard)
     self.ref = [_fresh_blend_state(), _fresh_blend_state()]  # shadow blend state without the guard: the published dRel is never farther than this
+    self.last_pub: list[dict[str, Any] | None] = [None, None]  # last published lead (before the stop bound), held during a dwell
+    self.pub_src = ['none', 'none']                            # base source (vision/camera/xcp) the published lead currently follows
+    self.dwell_cand = [None, None]
+    self.dwell_n = [0, 0]
+    self.vis_hist: list[deque[tuple[float, float]]] = [deque(), deque()]  # (t, vision x) for the stop bound's stability test
+    self._t = 0.0
+    self.stop_bound = [False, False]                           # for replay/debug: the stop bound reduced dRel this cycle
+    self.dwell_hold = [False, False]                           # for replay/debug: this cycle's lead is held by the dwell
 
   def _end(self, index: int, why: str) -> None:
     if self.bridge[index] is not None:
@@ -781,8 +816,13 @@ class XcpRangeAuthority:
   def _blend(self, index: int, lead: dict[str, Any], tracks: dict[int, Track], model_leads=None, model_v_ego: float | None = None) -> dict[str, Any]:
     pub, ref = self.pub[index], self.ref[index]
     self.guard[index] = False
+    self.stop_bound[index] = False
+    self.dwell_hold[index] = False
     if not lead.get('present', False):
       pub['src'] = ref['src'] = self.src[index] = 'none'
+      if LEAD_STAB_BLEND_RESET:  # a lead that returns later starts fresh, not blended from a stale start_d / n
+        self.pub[index], self.ref[index] = _fresh_blend_state(), _fresh_blend_state()
+      self.last_pub[index], self.pub_src[index], self.dwell_cand[index], self.dwell_n[index] = None, 'none', None, 0
       return lead
     if not lead.get('radar', False):
       src = 'vision'
@@ -790,6 +830,27 @@ class XcpRangeAuthority:
       track = tracks.get(int(lead.get('radarTrackId', -1)))
       src = 'xcp' if self.active[index] or (track is not None and track.xcp_active) else 'camera'
     d_x = float(lead['dRel'])
+    held_prev = self.last_pub[index]
+    if LEAD_STAB_DWELL and index == 0 and held_prev is not None and self.pub_src[index] != 'none' and src != self.pub_src[index]:
+      d_prev = float(held_prev['dRel'])
+      if d_x < d_prev - LEAD_STAB_DWELL_NEARER_M:  # clearly nearer: switch now
+        self.dwell_cand[index], self.dwell_n[index] = None, 0
+      else:
+        self.dwell_n[index] = self.dwell_n[index] + 1 if self.dwell_cand[index] == src else 1
+        self.dwell_cand[index] = src
+        if self.dwell_n[index] < LEAD_STAB_DWELL_FRAMES:
+          # keep publishing the previous lead (same source) for this cycle, dRel advanced by the new source's vRel
+          held = dict(held_prev)
+          d_hold = d_prev + float(lead['vRel']) * self.dt
+          held['dRel'] = d_hold
+          pub['last_d'] = ref['last_d'] = d_hold
+          self.last_pub[index] = held
+          self.dwell_hold[index] = True
+          self.src[index] = self.pub_src[index]
+          return self._stop_bound(index, held, model_leads)
+    else:
+      self.dwell_cand[index], self.dwell_n[index] = None, 0
+    self.pub_src[index] = src
     d_g = self._guard_d(index, lead, model_leads, model_v_ego) if src == 'xcp' else None
     self.guard[index] = d_g is not None
     self.src[index] = src
@@ -800,11 +861,38 @@ class XcpRangeAuthority:
     if d != d_x:
       lead = dict(lead)
       lead['dRel'] = d
+    self.last_pub[index] = lead
+    return self._stop_bound(index, lead, model_leads)
+
+  def _stop_bound(self, index: int, lead: dict[str, Any], model_leads) -> dict[str, Any]:
+    """LEAD_STAB_STOP_BOUND (rule R2): min-only dRel bound from a stable, high-probability vision lead while stopped."""
+    if not LEAD_STAB_STOP_BOUND or model_leads is None or index != 0:
+      return lead
+    m = model_leads[index]
+    hist = self.vis_hist[index]
+    vx = float(m.x[0])
+    if not (self._v_ego < LEAD_STAB_STOP_V_EGO and float(m.prob) >= LEAD_STAB_STOP_PROB and len(hist) >= LEAD_STAB_STOP_MIN_FRAMES
+            and abs(-float(m.y[0]) - float(lead['yRel'])) < LEAD_STAB_STOP_DY_M and math.isfinite(vx)):
+      return lead
+    xs = [x for _, x in hist]
+    if not all(math.isfinite(x) for x in xs) or max(xs) - min(xs) >= LEAD_STAB_STOP_STABLE_M:
+      return lead
+    bound = vx - STOP_BOUND_CAMERA_OFFSET_M
+    if float(lead['dRel']) - bound > LEAD_STAB_STOP_MARGIN_M:
+      lead = dict(lead)
+      lead['dRel'] = bound
+      self.stop_bound[index] = True
     return lead
 
   def apply(self, output: list[dict[str, Any]], tracks: dict[int, Track], snapshot, v_ego: float, model_leads=None,
             model_v_ego: float | None = None) -> list[dict[str, Any]]:
     self._v_ego = float(v_ego)
+    self._t += self.dt
+    if LEAD_STAB_STOP_BOUND and model_leads is not None:  # the stop bound's vision-x history grows every cycle, lead present or not
+      h = self.vis_hist[0]
+      h.append((self._t, float(model_leads[0].x[0])))
+      while h and self._t - h[0][0] > LEAD_STAB_STOP_WINDOW_S:
+        h.popleft()
     return [self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks, model_leads, model_v_ego) for index, lead in enumerate(output)]
 
 
@@ -838,6 +926,7 @@ def match_vision_to_track(
   lead: capnp._DynamicStructReader,
   tracks: dict[int, Track],
   preferred_track_id: int = -1,
+  preferred_hyst: bool = False,
 ):
   if not tracks:
     return None
@@ -846,7 +935,8 @@ def match_vision_to_track(
     return track
   preferred_track = tracks.get(preferred_track_id)
   if preferred_track is not None and preferred_track.cnt >= 3:
-    if track_matches_vision(preferred_track, lead, v_ego, dist_scale=0.4, dist_floor=8.0, vel_limit=13.0, y_std_scale=2.0, y_floor=1.5):
+    if track_matches_vision(preferred_track, lead, v_ego, dist_scale=0.4, dist_floor=8.0, vel_limit=13.0, y_std_scale=2.0, y_floor=1.5,
+                           y_extra=LEAD_STAB_VISION_HYST_M if (preferred_hyst and LEAD_STAB_VISION_HYST) else 0.0):
       return preferred_track
   if in_path_radar_keep(preferred_track, lead):
     return preferred_track
@@ -885,11 +975,12 @@ def get_lead(
   preferred_track_id: int = -1,
   *,
   vision_state,
+  preferred_hyst: bool = False,
 ) -> dict[str, Any]:
   lead_detection_probability = float(getattr(starpilot_toggles, 'lead_detection_probability', 0.35))
   filtered_lead_prob = float(lead_msg.prob if lead_prob is None else lead_prob)
   if len(tracks) > 0 and ready and (filtered_lead_prob > lead_detection_probability):
-    track = match_vision_to_track(v_ego, lead_msg, tracks, preferred_track_id=preferred_track_id)
+    track = match_vision_to_track(v_ego, lead_msg, tracks, preferred_track_id=preferred_track_id, preferred_hyst=preferred_hyst)
   else:
     track = None
   lead_dict = {'present': False}
@@ -1030,6 +1121,7 @@ class BoschALeadPolicy:
     self.starpilot_toggles = SimpleNamespace(lead_detection_probability=0.35)
     self.vision_state = SimpleNamespace(prev_aLeadK=0.0)
     self.prev_lead_track_ids = [-1, -1]
+    self._stab_pub = [-1, -1]  # radar track id of the lead published last cycle (-1: none or vision), for the vision-gate hysteresis
     self.preferred_stale_track_ids = [-1, -1]
     self.preferred_challenger_stale_counts = [0, 0]
     self.preferred_gross_distance_stale_counts = [0, 0]
@@ -1423,6 +1515,7 @@ class BoschALeadPolicy:
         lead_prob=radar.lead_prob_filters[index].x,
         preferred_track_id=self.prev_lead_track_ids[index],
         vision_state=self.vision_state,
+        preferred_hyst=LEAD_STAB_VISION_HYST and self._stab_pub[index] == self.prev_lead_track_ids[index] >= 0,
       )
       for index in range(2)
     ]
@@ -1455,6 +1548,7 @@ class BoschALeadPolicy:
                                              self.v_ego, model_v_ego)
     if self.xcp_assist and XCP_RANGE_AUTHORITY:
       output = self.xcp_range.apply(output, self.tracks, self._xcp_snapshot_now, float(radar.v_ego_hist[0]), leads, model_v_ego)
+    self._stab_pub = [int(ld.get('radarTrackId', -1)) if ld.get('present', False) and ld.get('radar', False) else -1 for ld in output]
     for index, lead in enumerate(output):
       if lead.get('present', False) and lead.get('radar', False):
         identifier = int(lead.get('radarTrackId', -1))

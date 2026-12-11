@@ -5,7 +5,7 @@ usage (container, /work = repo root, route dir mounted at /route with r/<route>/
   --xcp: BoschALeadPolicy xcp_assist (the AlphaHondaXcpRadarAssist toggle); XCP snapshots are rebuilt from the logged xcp_array_b_20hz
          logMessage events exactly as _snapshot_from_xcp_radar_msg builds them from cereal xcpRadar and injected with set_xcp_snapshot.
   --fix: on = radar.XCP_RANGE_AUTHORITY (the XCP range authority change; only does anything with --xcp on); skip = on + XCP_BLEND_SKIP_NEARER;
-         guard = on + XCP_LOWSPEED_NEARER (low-speed nearer-of guard); on/skip/off run with the guard disabled.
+         guard = on + XCP_LOWSPEED_NEARER (low-speed nearer-of guard); combo = guard + LEAD_STAB_* (blend reset, vision/XCP gate hysteresis, dwell, R2 stop bound); on/skip/off run with the guard disabled.
 Writes a pickle of per-modelV2 rows: replayed leadOne/leadTwo, logged leadOne/leadTwo (radarState whose mdMonoTime == modelV2 logMonoTime),
 the radard tracks, the model lead, vEgo, enabled/longActive, and the hold/bound flags. Replay evidence only."""
 import sys, glob, os, pickle, argparse, math, json, bisect
@@ -21,8 +21,10 @@ from openpilot.selfdrive.controls.radard import RadarD
 ap = argparse.ArgumentParser()
 ap.add_argument('out'); ap.add_argument('--fix', default='off'); ap.add_argument('--xcp', default='off'); ap.add_argument('--segs', default='0:999'); ap.add_argument('--logdir', default='/route/r')
 a = ap.parse_args()
-hr.XCP_RANGE_AUTHORITY = a.fix in ('on', 'skip', 'guard')
-hr.XCP_LOWSPEED_NEARER = a.fix == 'guard'  # variant: authority + low-speed nearer-of guard (plain 'on' = authority without it)
+hr.XCP_RANGE_AUTHORITY = a.fix in ('on', 'skip', 'guard', 'combo')
+hr.XCP_LOWSPEED_NEARER = a.fix in ('guard', 'combo')
+if a.fix == 'combo':  # guard + the lead-stability combo (each flag independent, default False in radar.py)
+  hr.LEAD_STAB_BLEND_RESET = hr.LEAD_STAB_VISION_HYST = hr.LEAD_STAB_XCP_HYST = hr.LEAD_STAB_DWELL = hr.LEAD_STAB_STOP_BOUND = True  # variant: authority + low-speed nearer-of guard (plain 'on' = authority without it)
 hr.XCP_BLEND_SKIP_NEARER = a.fix == 'skip'  # variant: fix + skip the blend on nearer handoffs
 XCP_ON = a.xcp == 'on'
 s0, s1 = map(int, a.segs.split(':'))
@@ -125,7 +127,8 @@ for s in range(s0, s1):
                  model=(float(m.x[0]), float(m.y[0]), float(m.v[0]), float(m.prob)) if m is not None else None,
                  model_ext=(float(m.xStd[0]), float(m.yStd[0]), float(rd.lead_prob_filters[0].x)) if m is not None else None,
                  tracks={int(k): (float(v.dRel), float(v.yRel), float(v.vRel), int(v.cnt)) for k, v in rd.tracks.items()},
-                 xin=xin, xb=list(pol.xcp_range.active) if hasattr(pol, 'xcp_range') else [False, False], xend=list(pol.xcp_range.ended) if hasattr(pol, 'xcp_range') else [None, None], xsrc=list(pol.xcp_range.src) if hasattr(pol, 'xcp_range') else ['', ''], xg=list(pol.xcp_range.guard) if hasattr(pol, 'xcp_range') else [False, False])
+                 xin=xin, xb=list(pol.xcp_range.active) if hasattr(pol, 'xcp_range') else [False, False], xend=list(pol.xcp_range.ended) if hasattr(pol, 'xcp_range') else [None, None], xsrc=list(pol.xcp_range.src) if hasattr(pol, 'xcp_range') else ['', ''], xg=list(pol.xcp_range.guard) if hasattr(pol, 'xcp_range') else [False, False],
+                 xsb=list(pol.xcp_range.stop_bound) if hasattr(pol, 'xcp_range') else [False, False], xdw=list(pol.xcp_range.dwell_hold) if hasattr(pol, 'xcp_range') else [False, False])
       rows.append(row); pending[t] = row
   print('seg', s, len(rows), file=sys.stderr, flush=True)
 print('xcpRadar events', nxcp, 'errors', nerr, file=sys.stderr)
