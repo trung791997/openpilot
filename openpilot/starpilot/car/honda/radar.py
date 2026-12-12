@@ -251,6 +251,12 @@ LEAD_STAB_XCP_LINK_DD_ABS_M = 12.5
 LEAD_STAB_XCP_LINK_DD_FRAC = 0.25
 LEAD_STAB_XCP_LINK_DY_M = 2.8
 LEAD_STAB_XCP_LINK_NEARER_M = 2.0
+# Camera-frame review (OoLogan R1): in-lane, kept XCP ~ vision (keep is good); on adjacent/curve tracks the kept XCP range ran 6-12 m long
+# (t=241.78: semi truck yRel~-4.7, vision ~51 m, op track ~55 m, kept XCP ~63 m, closing). A kept link must never look farther than vision, and
+# off-path (|yRel| > INPATH_Y_M) it is kept only while vision agrees within max(AGREE_ABS_M, AGREE_FRAC * xcp range).
+LEAD_STAB_XCP_LINK_INPATH_Y_M = 1.8
+LEAD_STAB_XCP_LINK_AGREE_ABS_M = 3.0
+LEAD_STAB_XCP_LINK_AGREE_FRAC = 0.08
 LEAD_STAB_KIN_BLEND: bool = True
 LEAD_STAB_KIN_BLEND_FRAMES = 8
 LEAD_STAB_KIN_ARM_FRAMES = 12
@@ -435,7 +441,7 @@ def _xcp_target_qualifies(
   return True, dd * dd + (2.0 * dy) ** 2 + (0.5 * dv) ** 2
 
 
-def _xcp_link_keep_ok(t: dict[str, Any], point) -> bool:
+def _xcp_link_keep_ok(t: dict[str, Any], point, vision_ds: list[float] | None = None) -> bool:
   """LEAD_STAB_XCP_LINK_KEEP: may a locked, link-recent XCP target stay matched although the normal exit gates fail (replay only)."""
   if t.get("stage") != "measured":
     return False
@@ -456,7 +462,13 @@ def _xcp_link_keep_ok(t: dict[str, Any], point) -> bool:
     return False
   if abs(xd - pd) > max(LEAD_STAB_XCP_LINK_DD_ABS_M, LEAD_STAB_XCP_LINK_DD_FRAC * xd):
     return False
-  return abs(xy - float(point.yRel)) <= LEAD_STAB_XCP_LINK_DY_M
+  if abs(xy - float(point.yRel)) > LEAD_STAB_XCP_LINK_DY_M:
+    return False
+  tol = max(LEAD_STAB_XCP_LINK_AGREE_ABS_M, LEAD_STAB_XCP_LINK_AGREE_FRAC * xd)
+  vd = min(vision_ds, key=lambda d: abs(d - pd)) if vision_ds else None
+  if vd is not None and xd - vd > tol:
+    return False  # vision says nearer: a kept link never lengthens the range
+  return abs(float(point.yRel)) <= LEAD_STAB_XCP_LINK_INPATH_Y_M or (vd is not None and abs(xd - vd) <= tol)
 
 
 def _xcp_near_release_cond(xd: float, pd: float, vision_ds: list[float]) -> bool:
@@ -1414,6 +1426,7 @@ class BoschALeadPolicy:
     release_ids: set[int] | None = None,
     refuse_keys: dict[int, tuple[Any, Any]] | None = None,
     link_keep_ids: set[int] | None = None,
+    vision_ds: list[float] | None = None,
   ) -> dict[int, dict[str, Any]]:
     if xcp_snapshot is None or not points:
       return {}
@@ -1459,7 +1472,7 @@ class BoschALeadPolicy:
           and locked_sk is not None
           and (t.get("slot"), t.get("rtid", t.get("radar_track_id"))) == locked_sk
           and not (refuse_keys and refuse_keys.get(identifier) == locked_sk)
-          and _xcp_link_keep_ok(t, point)
+          and _xcp_link_keep_ok(t, point, vision_ds)
         ):
           ok, cost = True, 1e6  # kept link: last resort, any normally-qualifying target wins
         if not ok:
@@ -1537,6 +1550,9 @@ class BoschALeadPolicy:
       and now_ns - tr.xcp_lock_ns >= XCP_ASSIST_GLITCH_LOCK_S * 1e9
       and (tr.xcp_dv_onset_ns == 0 or now_ns - tr.xcp_dv_onset_ns <= XCP_ASSIST_GLITCH_HOLD_S * 1e9)
     }
+    vision_ds: list[float] = []
+    if xcp_snapshot is not None and (LEAD_STAB_XCP_HYST or LEAD_STAB_XCP_LINK_KEEP):
+      vision_ds = [float(ld.x[0]) - RADAR_TO_CAMERA for ld in sm['modelV2'].leadsV3 if float(ld.prob) >= CAMERA_PROB_MIN]
     link_keep_ids: set[int] | None = None
     keep_hold_ids: set[int] = set()
     if LEAD_STAB_XCP_LINK_KEEP and xcp_snapshot is not None and locked_slot_keys:
@@ -1558,13 +1574,10 @@ class BoschALeadPolicy:
             break
         if tr.xcp_link_ns > 0 and now_ns - tr.xcp_link_ns <= LEAD_STAB_XCP_LINK_GRACE_S * 1e9:
           link_keep_ids.add(ident)
-          if ident in points and tgt is not None and _xcp_link_keep_ok(tgt, points[ident]):
+          if ident in points and tgt is not None and _xcp_link_keep_ok(tgt, points[ident], vision_ds):
             keep_hold_ids.add(ident)  # held by the link: the near-release logic below must not drop it
     release_ids: set[int] | None = None
     refuse_keys: dict[int, tuple[Any, Any]] | None = None
-    vision_ds: list[float] = []
-    if LEAD_STAB_XCP_HYST and xcp_snapshot is not None:
-      vision_ds = [float(ld.x[0]) - RADAR_TO_CAMERA for ld in sm['modelV2'].leadsV3 if float(ld.prob) >= CAMERA_PROB_MIN]
     if LEAD_STAB_XCP_HYST and xcp_snapshot is not None:
       release_ids = set()
       if LEAD_STAB_XCP_RELEASED_NO_REENTRY:
@@ -1600,7 +1613,7 @@ class BoschALeadPolicy:
     matches = (
       self._match_xcp_targets_one_to_one(
         points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys, dv_grace_ids=dv_grace_ids, release_ids=release_ids,
-        refuse_keys=refuse_keys, link_keep_ids=link_keep_ids,
+        refuse_keys=refuse_keys, link_keep_ids=link_keep_ids, vision_ds=vision_ds,
       )
       if xcp_snapshot is not None
       else {}

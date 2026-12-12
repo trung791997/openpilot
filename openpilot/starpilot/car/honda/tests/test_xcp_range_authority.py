@@ -309,13 +309,14 @@ def _lk_setup(monkeypatch, on=True):
   rad = SimpleNamespace(ready=True, v_ego=20.0, v_ego_hist=deque([20.0], maxlen=4), tracks={}, kalman_params=KalmanParams(1.0 / BOSCH_A_FREQ_HZ))
   frame = [0]
 
-  def step(t_s, targets, pd=28.0, py=0.2):
+  def step(t_s, targets, pd=28.0, py=0.2, vis=()):
     frame[0] += 1
     t_ns = int(t_s * 1e9)
 
     class SM(dict):
       pass
-    sm = SM({'carState': SimpleNamespace(aEgo=0.0, standstill=False), 'modelV2': SimpleNamespace(leadsV3=[])})
+    leads = [SimpleNamespace(x=[v + radar_mod.RADAR_TO_CAMERA], prob=0.9) for v in vis]
+    sm = SM({'carState': SimpleNamespace(aEgo=0.0, standstill=False), 'modelV2': SimpleNamespace(leadsV3=leads)})
     sm.recv_frame = {'radarTracks': frame[0]}
     sm.logMonoTime = {'radarTracks': t_ns, 'modelV2': t_ns}
     pt = SimpleNamespace(trackId=22, dRel=pd, yRel=py, vRel=-2.0, deprecated=SimpleNamespace(measured=True))
@@ -378,3 +379,33 @@ def test_link_keep_flag_off_is_unchanged(monkeypatch):
   step(10.00, [_lk_t(28.2)])
   tr = step(10.20, [_lk_t(38.0, op=None)])
   assert not tr.xcp_active and tr.vRel == pytest.approx(-2.0)
+
+
+# LINK_KEEP agree gate (OoLogan R1 t=241.78: off-path kept XCP ran 6-12 m long vs vision): never lengthen vs vision; off-path needs agreeing vision
+def _lk_lock(monkeypatch, py):
+  step = _lk_setup(monkeypatch)
+  step(10.00, [_lk_t(28.2, yRel_m=py)], py=py)
+  return step
+
+
+def test_link_keep_off_path_without_agreeing_vision_is_dropped(monkeypatch):
+  step = _lk_lock(monkeypatch, 2.5)
+  assert not step(10.20, [_lk_t(38.0, op=None, yRel_m=2.5)], py=2.5).xcp_active  # no vision at all
+  step = _lk_lock(monkeypatch, 2.5)
+  assert not step(10.20, [_lk_t(38.0, op=None, yRel_m=2.5)], py=2.5, vis=[28.0]).xcp_active  # vision nearer than XCP by > tol
+
+
+def test_link_keep_off_path_with_agreeing_vision_is_kept(monkeypatch):
+  step = _lk_lock(monkeypatch, 2.5)
+  tr = step(10.20, [_lk_t(38.0, op=None, yRel_m=2.5)], py=2.5, vis=[36.0])  # |38-36| = 2 <= max(3.0, 0.08*38)
+  assert tr.xcp_active and tr.vRel == pytest.approx(-3.2)
+
+
+def test_link_keep_in_path_vision_nearer_than_tol_is_dropped(monkeypatch):
+  step = _lk_lock(monkeypatch, 0.2)
+  assert not step(10.20, [_lk_t(38.0, op=None)], py=0.2, vis=[30.0]).xcp_active  # XCP 8 m longer than vision
+
+
+def test_link_keep_in_path_without_vision_is_kept(monkeypatch):
+  step = _lk_lock(monkeypatch, 0.2)
+  assert step(10.20, [_lk_t(38.0, op=None)], py=0.2).xcp_active
