@@ -242,6 +242,15 @@ LEAD_STAB_STOP_BOUND = True    # rule R2: stopped behind a vision-confirmed lead
 #     (m/s) or LEAD_STAB_KIN_STEP_A (m/s2) starts a linear ramp over LEAD_STAB_KIN_BLEND_FRAMES cycles from the last published value to the
 #     source value (tracking it every cycle, never frozen), so a true step is fully published after BLEND_FRAMES * 0.05 s (0.4 s). Only these four
 #     kinematic fields change; dRel, yRel, the point and the lead itself are untouched (D-041/D-042: a bound-free smoothing, nothing deleted or coasted).
+# Replay only (default off): keep a locked XCP match alive past the dd/dy exit gates while its op_track_id link to the camera track was seen
+# within LEAD_STAB_XCP_LINK_GRACE_S (OoLogan R1 t=242.3: slot 34 measured, camera point 8-12 m nearer, gates dropped it, vRel fell back to the camera list).
+LEAD_STAB_XCP_LINK_KEEP: bool = False
+LEAD_STAB_XCP_LINK_GRACE_S = 1.0
+LEAD_STAB_XCP_LINK_KIN_AGE_MS = 150.0
+LEAD_STAB_XCP_LINK_DD_ABS_M = 12.5
+LEAD_STAB_XCP_LINK_DD_FRAC = 0.25
+LEAD_STAB_XCP_LINK_DY_M = 2.8
+LEAD_STAB_XCP_LINK_NEARER_M = 2.0
 LEAD_STAB_KIN_BLEND: bool = True
 LEAD_STAB_KIN_BLEND_FRAMES = 8
 LEAD_STAB_KIN_ARM_FRAMES = 12
@@ -426,6 +435,30 @@ def _xcp_target_qualifies(
   return True, dd * dd + (2.0 * dy) ** 2 + (0.5 * dv) ** 2
 
 
+def _xcp_link_keep_ok(t: dict[str, Any], point) -> bool:
+  """LEAD_STAB_XCP_LINK_KEEP: may a locked, link-recent XCP target stay matched although the normal exit gates fail (replay only)."""
+  if t.get("stage") != "measured":
+    return False
+  try:
+    if float(t.get("kin_age_ms", 9999.0)) >= LEAD_STAB_XCP_LINK_KIN_AGE_MS:
+      return False
+    if bool(t.get("ghost", False)) or (int(t.get("flags", 0)) & 0x1020) != 0:
+      return False
+    xd = float(t["dRel_m"])
+    xy = float(t["yRel_m"])
+    xv = float(t["vRel_mps"])
+  except (KeyError, TypeError, ValueError):
+    return False
+  if not (math.isfinite(xd) and math.isfinite(xy) and math.isfinite(xv)) or xy == 0.0 or bool(t.get("coasting", False)):
+    return False
+  pd = float(point.dRel)
+  if xd < pd - LEAD_STAB_XCP_LINK_NEARER_M:
+    return False
+  if abs(xd - pd) > max(LEAD_STAB_XCP_LINK_DD_ABS_M, LEAD_STAB_XCP_LINK_DD_FRAC * xd):
+    return False
+  return abs(xy - float(point.yRel)) <= LEAD_STAB_XCP_LINK_DY_M
+
+
 def _xcp_near_release_cond(xd: float, pd: float, vision_ds: list[float]) -> bool:
   """Instantaneous release condition for a locked XCP target at range xd (replay only, LEAD_STAB_XCP_HYST).
 
@@ -516,6 +549,7 @@ class Track:
     self.last_xcp_match: dict[str, Any] | None = None
     self.xcp_slot_key: tuple[Any, Any] | None = None
     self.xcp_lock_ns = 0       # when the current XCP slot lock began (0 = none)
+    self.xcp_link_ns = 0  # LINK_KEEP: last time the locked target's op_track_id equalled this track id
     self.xcp_released_key: tuple[Any, Any] | None = None  # EB1: slot key of the XCP target released by the near-release logic (None = no mark)
     self.xcp_rel_since_ns = 0  # when the near-release condition began holding continuously (0 = not holding)
     self.xcp_dv_onset_ns = 0   # when the bank first read > XCP_ASSIST_MAX_DV_MPS more closing than the locked XCP (0 = not now)
@@ -1379,6 +1413,7 @@ class BoschALeadPolicy:
     dv_grace_ids: set[int] | None = None,
     release_ids: set[int] | None = None,
     refuse_keys: dict[int, tuple[Any, Any]] | None = None,
+    link_keep_ids: set[int] | None = None,
   ) -> dict[int, dict[str, Any]]:
     if xcp_snapshot is None or not points:
       return {}
@@ -1416,6 +1451,17 @@ class BoschALeadPolicy:
           hyst_release=None if release_ids is None else identifier in release_ids,
           refuse_key=refuse_keys.get(identifier) if refuse_keys else None,
         )
+        if (
+          not ok
+          and LEAD_STAB_XCP_LINK_KEEP
+          and link_keep_ids
+          and identifier in link_keep_ids
+          and locked_sk is not None
+          and (t.get("slot"), t.get("rtid", t.get("radar_track_id"))) == locked_sk
+          and not (refuse_keys and refuse_keys.get(identifier) == locked_sk)
+          and _xcp_link_keep_ok(t, point)
+        ):
+          ok, cost = True, 1e6  # kept link: last resort, any normally-qualifying target wins
         if not ok:
           continue
         op_tid = t.get("op_track_id")
@@ -1491,6 +1537,29 @@ class BoschALeadPolicy:
       and now_ns - tr.xcp_lock_ns >= XCP_ASSIST_GLITCH_LOCK_S * 1e9
       and (tr.xcp_dv_onset_ns == 0 or now_ns - tr.xcp_dv_onset_ns <= XCP_ASSIST_GLITCH_HOLD_S * 1e9)
     }
+    link_keep_ids: set[int] | None = None
+    keep_hold_ids: set[int] = set()
+    if LEAD_STAB_XCP_LINK_KEEP and xcp_snapshot is not None and locked_slot_keys:
+      link_keep_ids = set()
+      cands = [t for t in (xcp_snapshot.get("targets") or ()) if isinstance(t, dict)]
+      for ident, lk in locked_slot_keys.items():
+        tr = self.tracks.get(ident)
+        if tr is None:
+          continue
+        tgt = None
+        for t in cands:
+          if (t.get("slot"), t.get("rtid", t.get("radar_track_id"))) == lk:
+            try:
+              if t.get("op_track_id") is not None and int(t["op_track_id"]) == int(ident):
+                tr.xcp_link_ns = now_ns
+            except (TypeError, ValueError):
+              pass
+            tgt = t
+            break
+        if tr.xcp_link_ns > 0 and now_ns - tr.xcp_link_ns <= LEAD_STAB_XCP_LINK_GRACE_S * 1e9:
+          link_keep_ids.add(ident)
+          if ident in points and tgt is not None and _xcp_link_keep_ok(tgt, points[ident]):
+            keep_hold_ids.add(ident)  # held by the link: the near-release logic below must not drop it
     release_ids: set[int] | None = None
     refuse_keys: dict[int, tuple[Any, Any]] | None = None
     vision_ds: list[float] = []
@@ -1520,6 +1589,9 @@ class BoschALeadPolicy:
           cond = _xcp_near_release_cond(float(lm["dRel_m"]), float(points[ident].dRel), vision_ds)
         except (KeyError, TypeError, ValueError):
           cond = False
+        if ident in keep_hold_ids:
+          tr.xcp_rel_since_ns = 0
+          continue
         if _xcp_release_persist(tr, cond, now_ns):
           release_ids.add(ident)
           if LEAD_STAB_XCP_RELEASED_NO_REENTRY:
@@ -1528,7 +1600,7 @@ class BoschALeadPolicy:
     matches = (
       self._match_xcp_targets_one_to_one(
         points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys, dv_grace_ids=dv_grace_ids, release_ids=release_ids,
-        refuse_keys=refuse_keys,
+        refuse_keys=refuse_keys, link_keep_ids=link_keep_ids,
       )
       if xcp_snapshot is not None
       else {}
@@ -1556,6 +1628,11 @@ class BoschALeadPolicy:
         xcp_match = matches.get(identifier)
         if xcp_match is not None:
           slot_key = (xcp_match.get("slot"), xcp_match.get("rtid", xcp_match.get("radar_track_id")))
+          try:
+            if xcp_match.get("op_track_id") is not None and int(xcp_match["op_track_id"]) == int(identifier):
+              track.xcp_link_ns = now_ns  # LINK_KEEP: link seen on this very match
+          except (TypeError, ValueError):
+            pass
           kin_poll_ts_int = _parse_ns_int(xcp_match.get("kin_updated_ns"))
           kin_chg_ts_int = _parse_ns_int(xcp_match.get("kin_changed_ns"))
           kin_ts_int = kin_chg_ts_int if kin_chg_ts_int > 0 else kin_poll_ts_int

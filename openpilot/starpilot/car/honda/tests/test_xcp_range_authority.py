@@ -296,3 +296,85 @@ def test_clearly_nearer_lead_passes_unramped():
     run(xr, [lead(40.0, radar=False, v=-3.0, a=-1.0), {'present': False}], tracks, None)
   out = run(xr, [lead(30.0, radar=True, v=-6.0, a=-3.0), {'present': False}], tracks, None)[0]  # handoff AND 10 m nearer
   assert out['vRel'] == pytest.approx(-6.0) and out['aLeadK'] == pytest.approx(-3.0)
+
+
+# --- LEAD_STAB_XCP_LINK_KEEP (replay only): a locked XCP match survives the exit gates while its op_track_id link is recent --------------------
+def _lk_setup(monkeypatch, on=True):
+  from collections import deque
+  from types import SimpleNamespace
+  from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ
+  from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
+  monkeypatch.setattr(radar_mod, 'LEAD_STAB_XCP_LINK_KEEP', on)
+  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+  rad = SimpleNamespace(ready=True, v_ego=20.0, v_ego_hist=deque([20.0], maxlen=4), tracks={}, kalman_params=KalmanParams(1.0 / BOSCH_A_FREQ_HZ))
+  frame = [0]
+
+  def step(t_s, targets, pd=28.0, py=0.2):
+    frame[0] += 1
+    t_ns = int(t_s * 1e9)
+
+    class SM(dict):
+      pass
+    sm = SM({'carState': SimpleNamespace(aEgo=0.0, standstill=False), 'modelV2': SimpleNamespace(leadsV3=[])})
+    sm.recv_frame = {'radarTracks': frame[0]}
+    sm.logMonoTime = {'radarTracks': t_ns, 'modelV2': t_ns}
+    pt = SimpleNamespace(trackId=22, dRel=pd, yRel=py, vRel=-2.0, deprecated=SimpleNamespace(measured=True))
+    targets = [dict(x, kin_updated_ns=t_ns - 20_000_000, kin_changed_ns=t_ns - 20_000_000, lat_updated_ns=t_ns - 20_000_000) for x in targets]
+    pol.set_xcp_snapshot({'mono_ns': t_ns, 'targets': targets, 'tracks_by_op_id': {}})
+    pol.update_tracks(sm, SimpleNamespace(points=[pt]), rad)
+    return rad.tracks[22]
+  return step
+
+
+def _lk_t(d, *, op=22, slot=4, **kw):
+  t = {'slot': slot, 'rtid': 70 + slot, 'age': 30, 'stage': 'measured', 'ghost': False, 'flags': 0, 'dRel_m': d, 'yRel_m': 0.4, 'vRel_mps': -3.2,
+       'ax_mps2': -0.4, 'kin_age_ms': 40.0, 'lat_valid': True, 'op_track_id': op}
+  t.update(kw)
+  return t
+
+
+def test_link_keep_holds_match_inside_grace_window(monkeypatch):
+  step = _lk_setup(monkeypatch)
+  assert step(10.00, [_lk_t(28.2)]).xcp_active
+  for k in range(1, 9):  # +0.1..0.8 s: target 10 m farther than the camera point (normal exit gate ~5 m), link already gone
+    tr = step(10.0 + 0.1 * k, [_lk_t(38.0, op=None)])
+    assert tr.xcp_active and tr.vRel == pytest.approx(-3.2)
+
+
+def test_link_keep_drops_when_link_is_stale(monkeypatch):
+  step = _lk_setup(monkeypatch)
+  step(10.00, [_lk_t(28.2)])
+  assert step(10.50, [_lk_t(38.0, op=None)]).xcp_active
+  tr = step(11.10, [_lk_t(38.0, op=None)])  # 1.1 s since the link was last seen
+  assert not tr.xcp_active and tr.vRel == pytest.approx(-2.0)
+
+
+@pytest.mark.parametrize('kw', [{'stage': 'coasting'}, {'kin_age_ms': 160.0}])
+def test_link_keep_drops_when_target_not_fresh_measured(monkeypatch, kw):
+  step = _lk_setup(monkeypatch)
+  step(10.00, [_lk_t(28.2)])
+  assert not step(10.20, [_lk_t(38.0, op=None, **kw)]).xcp_active
+
+
+@pytest.mark.parametrize('d, y', [(41.0, 0.4), (38.0, 3.2)])  # dd 13 > cap 12.5, dy 3.0 > 2.8
+def test_link_keep_drops_past_the_cap(monkeypatch, d, y):
+  step = _lk_setup(monkeypatch)
+  step(10.00, [_lk_t(28.2)])
+  assert not step(10.20, [_lk_t(d, op=None, yRel_m=y)], py=0.2).xcp_active
+
+
+def test_link_keep_nearer_xcp_target_is_not_kept_and_new_nearer_source_preempts(monkeypatch):
+  step = _lk_setup(monkeypatch)
+  step(10.00, [_lk_t(28.2)])
+  assert not step(10.20, [_lk_t(20.0, op=None)]).xcp_active  # XCP 8 m nearer than the camera point and outside the normal gates
+  step2 = _lk_setup(monkeypatch)
+  step2(10.00, [_lk_t(28.2)])
+  tr = step2(10.20, [_lk_t(38.0, op=None), _lk_t(28.5, slot=9, op=22, vRel_mps=-1.0)])  # a normally-qualifying source wins over the kept one
+  assert tr.xcp_active and tr.last_xcp_match['slot'] == 9
+
+
+def test_link_keep_flag_off_is_unchanged(monkeypatch):
+  step = _lk_setup(monkeypatch, on=False)
+  step(10.00, [_lk_t(28.2)])
+  tr = step(10.20, [_lk_t(38.0, op=None)])
+  assert not tr.xcp_active and tr.vRel == pytest.approx(-2.0)
