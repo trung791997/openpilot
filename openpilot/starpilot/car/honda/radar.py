@@ -236,6 +236,19 @@ LEAD_STAB_DWELL = True         # leadOne source change (vision/camera/xcp) takes
 LEAD_STAB_DWELL_FRAMES = 3
 LEAD_STAB_DWELL_NEARER_M = 2.0  # ... unless the new source's dRel is nearer than the published one by more than this
 LEAD_STAB_STOP_BOUND = True    # rule R2: stopped behind a vision-confirmed lead, dRel never farther than stable vision x - RADAR_TO_CAMERA
+#   LEAD_STAB_KIN_BLEND (replay prototype, not road tested; R1 00000019--9fe113d354 242.1-242.2 s): dRel is blended on a lead-source handoff but
+#     vRel/vLead/vLeadK/aLeadK were not, so a stale vRel (-3.1) catching up to the new source (-4.5) published one 0.05 s step and aLeadK jumped
+#     -1.27 -> -3.00 (the clamp). For LEAD_STAB_KIN_ARM_FRAMES cycles after any source change, a published step larger than LEAD_STAB_KIN_STEP_V
+#     (m/s) or LEAD_STAB_KIN_STEP_A (m/s2) starts a linear ramp over LEAD_STAB_KIN_BLEND_FRAMES cycles from the last published value to the
+#     source value (tracking it every cycle, never frozen), so a true step is fully published after BLEND_FRAMES * 0.05 s (0.4 s). Only these four
+#     kinematic fields change; dRel, yRel, the point and the lead itself are untouched (D-041/D-042: a bound-free smoothing, nothing deleted or coasted).
+LEAD_STAB_KIN_BLEND: bool = True
+LEAD_STAB_KIN_BLEND_FRAMES = 8
+LEAD_STAB_KIN_ARM_FRAMES = 12
+LEAD_STAB_KIN_STEP_V = 0.5
+LEAD_STAB_KIN_STEP_A = 0.75
+LEAD_STAB_KIN_NEARER_M = 2.0   # a source/lead whose published dRel is nearer than the last by more than this passes at once (never delay a closer lead)
+_KIN_KEYS = ('vRel', 'vLead', 'vLeadK', 'aLeadK')
 LEAD_STAB_STOP_V_EGO = 1.0
 LEAD_STAB_STOP_PROB = 0.8
 LEAD_STAB_STOP_DY_M = 1.5
@@ -769,6 +782,48 @@ class XcpRangeAuthority:
     self._t = 0.0
     self.stop_bound = [False, False]                           # for replay/debug: the stop bound reduced dRel this cycle
     self.dwell_hold = [False, False]                           # for replay/debug: this cycle's lead is held by the dwell
+    self.kb: list[dict[str, Any]] = [self._fresh_kin(), self._fresh_kin()]  # LEAD_STAB_KIN_BLEND state
+    self.d_src = [0.0, 0.0]
+    self.kin_ramp = [False, False]                             # for replay/debug: this cycle's vRel/vLead/vLeadK/aLeadK are mid-ramp
+
+  @staticmethod
+  def _fresh_kin() -> dict[str, Any]:
+    return {'src': 'none', 'arm': 0, 'n': LEAD_STAB_KIN_BLEND_FRAMES, 'start': None, 'last': None}
+
+  def _kin_blend(self, index: int, lead: dict[str, Any]) -> dict[str, Any]:
+    """LEAD_STAB_KIN_BLEND: ramp vRel/vLead/vLeadK/aLeadK across a lead-source handoff (see the constants block)."""
+    self.kin_ramp[index] = False
+    st = self.kb[index]
+    if not LEAD_STAB_KIN_BLEND or not lead.get('present', False):
+      self.kb[index] = self._fresh_kin()
+      return lead
+    src = self.src[index]
+    if st['src'] != src and st['src'] != 'none':
+      st['arm'] = LEAD_STAB_KIN_ARM_FRAMES
+    st['src'] = src
+    target = {k: float(lead[k]) for k in _KIN_KEYS}
+    last, last_d = st['last'], st.get('last_d')
+    st['last_d'] = float(lead['dRel'])
+    if last is None or (last_d is not None and self.d_src[index] < last_d - LEAD_STAB_KIN_NEARER_M):
+      st['last'], st['n'] = target, LEAD_STAB_KIN_BLEND_FRAMES  # first sight, or clearly nearer: publish the source as is, abandon any ramp
+      return lead
+    if st['n'] >= LEAD_STAB_KIN_BLEND_FRAMES and st['arm'] > 0 and (
+        max(abs(target[k] - last[k]) for k in ('vRel', 'vLead', 'vLeadK')) > LEAD_STAB_KIN_STEP_V
+        or abs(target['aLeadK'] - last['aLeadK']) > LEAD_STAB_KIN_STEP_A):
+      st['n'], st['start'] = 0, dict(last)
+    if st['arm'] > 0:
+      st['arm'] -= 1
+    if st['n'] >= LEAD_STAB_KIN_BLEND_FRAMES:
+      st['last'] = target
+      return lead
+    st['n'] += 1
+    f = st['n'] / LEAD_STAB_KIN_BLEND_FRAMES
+    out = {k: st['start'][k] + (target[k] - st['start'][k]) * f for k in _KIN_KEYS}
+    st['last'] = out
+    self.kin_ramp[index] = True
+    lead = dict(lead)
+    lead.update(out)
+    return lead
 
   def _end(self, index: int, why: str) -> None:
     if self.bridge[index] is not None:
@@ -874,6 +929,7 @@ class XcpRangeAuthority:
       track = tracks.get(int(lead.get('radarTrackId', -1)))
       src = 'xcp' if self.active[index] or (track is not None and track.xcp_active) else 'camera'
     d_x = float(lead['dRel'])
+    self.d_src[index] = d_x  # LEAD_STAB_KIN_BLEND: the source's own range, before the dRel blend
     held_prev = self.last_pub[index]
     if LEAD_STAB_DWELL and index == 0 and held_prev is not None and self.pub_src[index] != 'none' and src != self.pub_src[index]:
       d_prev = float(held_prev['dRel'])
@@ -937,7 +993,8 @@ class XcpRangeAuthority:
       h.append((self._t, float(model_leads[0].x[0])))
       while h and self._t - h[0][0] > LEAD_STAB_STOP_WINDOW_S:
         h.popleft()
-    return [self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks, model_leads, model_v_ego) for index, lead in enumerate(output)]
+    return [self._kin_blend(index, self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks, model_leads, model_v_ego))
+            for index, lead in enumerate(output)]
 
 
 def weak_lead_distance_ratio(track: Track, lead: capnp._DynamicStructReader, model_v_ego: float) -> float:

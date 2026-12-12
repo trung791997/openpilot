@@ -251,3 +251,48 @@ def test_guard_never_publishes_farther_than_authority_alone():
     finally:
       radar_mod.XCP_LOWSPEED_NEARER = True
     assert og <= orf + 1e-9
+
+
+# LEAD_STAB_KIN_BLEND (replay prototype, not road tested): vRel/vLead/vLeadK/aLeadK ramp across a source handoff.
+def _kin_run(handoff: bool, v_new: float, a_new: float, n: int = 12):
+  xr = XcpRangeAuthority()
+  tracks = {7: Track(7, 13.0, KALMAN_PARAMS)}
+  for _ in range(5):  # settled vision lead
+    run(xr, [lead(40.0, radar=False, v=-3.0, a=-1.0), {'present': False}], tracks, None)
+  outs = []
+  for k in range(n):
+    out = run(xr, [lead(40.0 - 0.2 * k, radar=handoff, v=v_new, a=a_new), {'present': False}], tracks, None)[0]
+    outs.append(out)
+  return outs
+
+
+def test_handoff_step_in_kinematics_is_smoothed():
+  outs = _kin_run(True, -4.5, -3.0)
+  v = [o['vRel'] for o in outs]
+  a = [o['aLeadK'] for o in outs]
+  assert v[0] > -3.4 and a[0] > -1.5            # not a one-cycle step to -4.5 / -3.0
+  assert all(y <= x + 1e-9 for x, y in zip(v, v[1:], strict=False))  # monotone toward the source
+  assert v[-1] == pytest.approx(-4.5) and a[-1] == pytest.approx(-3.0)
+
+
+def test_sustained_true_step_reaches_90pct_within_half_second():
+  outs = _kin_run(True, -6.0, -3.0, n=int(0.5 / DT_MDL))
+  frac = (-3.0 - outs[-1]['vRel']) / (-3.0 - -6.0)
+  assert frac >= 0.9
+  assert outs[-1]['vLeadK'] == pytest.approx(V_EGO - 6.0, abs=0.3)
+
+
+def test_kin_blend_off_publishes_the_step_and_no_handoff_no_smoothing(monkeypatch):
+  monkeypatch.setattr(radar_mod, 'LEAD_STAB_KIN_BLEND', False)
+  assert _kin_run(True, -4.5, -3.0)[0]['vRel'] == pytest.approx(-4.5)
+  monkeypatch.setattr(radar_mod, 'LEAD_STAB_KIN_BLEND', True)
+  assert _kin_run(False, -4.5, -3.0)[0]['vRel'] == pytest.approx(-4.5)  # same source: a real step passes unchanged
+
+
+def test_clearly_nearer_lead_passes_unramped():
+  xr = XcpRangeAuthority()
+  tracks = {7: Track(7, 13.0, KALMAN_PARAMS)}
+  for _ in range(5):
+    run(xr, [lead(40.0, radar=False, v=-3.0, a=-1.0), {'present': False}], tracks, None)
+  out = run(xr, [lead(30.0, radar=True, v=-6.0, a=-3.0), {'present': False}], tracks, None)[0]  # handoff AND 10 m nearer
+  assert out['vRel'] == pytest.approx(-6.0) and out['aLeadK'] == pytest.approx(-3.0)
