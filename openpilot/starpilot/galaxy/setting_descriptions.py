@@ -26,6 +26,8 @@ DESCRIPTIONS = {
     "verified radar tracks. On a 36802-TBA-A150 radar it also logs the radar's AEB state " +
     "(brake demand, decel and flags) about 5 times a second for diagnostics; this never " +
     "affects driving. Off: no XCP reads at all."),
+  'LeadHandoffBlend': ('Smooths speed/accel across radar/vision lead handoffs and keeps a locked XCP target through brief track-link gaps ' +
+                       'when it agrees with vision. Replay-tested only, not road tested.'),
   'AlphaLongitudinalEnabled': ('Requests StarPilot speed control instead of factory ACC. May disable Automatic Emergency Braking. ' +
                               'Applies after the next startup; exact vehicle takeover checks remain required.'),
   'lane_change:enabled': 'Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin.',
@@ -223,6 +225,7 @@ INITIALIZATION = {
   'UseStarPilotLongitudinalPlanner': 'Applies when the planner next starts: each choice runs a different planner process with its own subscriptions and state.',
   'HondaBoschCoast': 'Applies on the next drive: the car controller reads this setting once when the car starts.',
   'AlphaHondaXcpRadarAssist': 'Applies on the next drive: the reader and radard read this setting once when the car starts.',
+  'LeadHandoffBlend': 'Applies on the next drive: radard reads this setting once when the car starts, and only while XCP Radar Assist is On.',
   'TurnAssist': ('Applies when driving processes next start: the selected torque controller creates its ' +
     'low-speed feedback controller and filter state at initialization.'),
   'ToyotaRadarMode': 'Chooses the supported Toyota front radar configuration, including the optional ARS510 retrofit.',

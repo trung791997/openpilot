@@ -244,7 +244,7 @@ LEAD_STAB_STOP_BOUND = True    # rule R2: stopped behind a vision-confirmed lead
 #     kinematic fields change; dRel, yRel, the point and the lead itself are untouched (D-041/D-042: a bound-free smoothing, nothing deleted or coasted).
 # Replay only (default off): keep a locked XCP match alive past the dd/dy exit gates while its op_track_id link to the camera track was seen
 # within LEAD_STAB_XCP_LINK_GRACE_S (OoLogan R1 t=242.3: slot 34 measured, camera point 8-12 m nearer, gates dropped it, vRel fell back to the camera list).
-LEAD_STAB_XCP_LINK_KEEP: bool = False
+LEAD_STAB_XCP_LINK_KEEP: bool = True   # code master switch; only active when the LeadHandoffBlend toggle is on (default off)
 LEAD_STAB_XCP_LINK_GRACE_S = 1.0
 LEAD_STAB_XCP_LINK_KIN_AGE_MS = 150.0
 LEAD_STAB_XCP_LINK_DD_ABS_M = 12.5
@@ -257,7 +257,7 @@ LEAD_STAB_XCP_LINK_NEARER_M = 2.0
 LEAD_STAB_XCP_LINK_INPATH_Y_M = 1.8
 LEAD_STAB_XCP_LINK_AGREE_ABS_M = 3.0
 LEAD_STAB_XCP_LINK_AGREE_FRAC = 0.08
-LEAD_STAB_KIN_BLEND: bool = True
+LEAD_STAB_KIN_BLEND: bool = True       # code master switch; only active when the LeadHandoffBlend toggle is on (default off)
 LEAD_STAB_KIN_BLEND_FRAMES = 8
 LEAD_STAB_KIN_ARM_FRAMES = 12
 LEAD_STAB_KIN_STEP_V = 0.5
@@ -809,8 +809,9 @@ def _fresh_blend_state() -> dict[str, Any]:
 class XcpRangeAuthority:
   """XCP_RANGE_* above: bridge a lead over camera-list dropouts from XCP (vision-corroborated) and blend dRel across source changes.
   Per lead index; call `apply` once per radard cycle on the final published leads, only with the XCP assist on."""
-  def __init__(self, dt: float = DT_MDL):
+  def __init__(self, dt: float = DT_MDL, *, lead_handoff_blend: bool = False):
     self.dt = dt
+    self.lead_handoff_blend = bool(lead_handoff_blend)  # LeadHandoffBlend toggle: gates LEAD_STAB_KIN_BLEND
     self.mem: list[dict[str, Any] | None] = [None, None]     # last XCP-backed camera-list lead: slot key, id, y, KF state
     self.bridge: list[dict[str, Any] | None] = [None, None]  # the running bridge: KF + last kin signature
     self.active = [False, False]                              # for replay/debug: this cycle's lead is a bridged XCP lead
@@ -840,7 +841,7 @@ class XcpRangeAuthority:
     """LEAD_STAB_KIN_BLEND: ramp vRel/vLead/vLeadK/aLeadK across a lead-source handoff (see the constants block)."""
     self.kin_ramp[index] = False
     st = self.kb[index]
-    if not LEAD_STAB_KIN_BLEND or not lead.get('present', False):
+    if not (self.lead_handoff_blend and LEAD_STAB_KIN_BLEND) or not lead.get('present', False):
       self.kb[index] = self._fresh_kin()
       return lead
     src = self.src[index]
@@ -1264,7 +1265,7 @@ class BoschALeadPolicy:
       self._was_standstill = False
       self._standstill_had_lead = False
 
-  def __init__(self, *, xcp_assist: bool = False, xcp_path: Path | None = XCP_SHM_PATH):
+  def __init__(self, *, xcp_assist: bool = False, xcp_path: Path | None = XCP_SHM_PATH, lead_handoff_blend: bool = False):
     self.starpilot_toggles = SimpleNamespace(lead_detection_probability=0.35)
     self.vision_state = SimpleNamespace(prev_aLeadK=0.0)
     self.prev_lead_track_ids = [-1, -1]
@@ -1292,7 +1293,8 @@ class BoschALeadPolicy:
     self.alead_xcp_out: list[dict[str, Any]] = [{}, {}]  # per lead slot: {'aLeadXcp', 'radarTrackId', 'xcpRtid'} when valid, else {}
     self._alead_xcp_state: list[tuple[int, Any, float] | None] = [None, None]  # per lead slot: (track id, xcp slot key, last value)
     self._xcp_snapshot_now: dict[str, Any] | None = None
-    self.xcp_range = XcpRangeAuthority()
+    self.lead_handoff_blend = bool(lead_handoff_blend)  # LeadHandoffBlend toggle (read once by radard): gates KIN_BLEND and XCP LINK_KEEP
+    self.xcp_range = XcpRangeAuthority(lead_handoff_blend=self.lead_handoff_blend)
 
   def _alead_xcp(self, sm, output: list[dict[str, Any]]) -> None:
     """Log-only: fill self.alead_xcp_out per lead slot. Reads nothing the planner uses and does not touch the lead dicts."""
@@ -1550,12 +1552,13 @@ class BoschALeadPolicy:
       and now_ns - tr.xcp_lock_ns >= XCP_ASSIST_GLITCH_LOCK_S * 1e9
       and (tr.xcp_dv_onset_ns == 0 or now_ns - tr.xcp_dv_onset_ns <= XCP_ASSIST_GLITCH_HOLD_S * 1e9)
     }
+    link_keep_on = self.lead_handoff_blend and LEAD_STAB_XCP_LINK_KEEP
     vision_ds: list[float] = []
-    if xcp_snapshot is not None and (LEAD_STAB_XCP_HYST or LEAD_STAB_XCP_LINK_KEEP):
+    if xcp_snapshot is not None and (LEAD_STAB_XCP_HYST or link_keep_on):
       vision_ds = [float(ld.x[0]) - RADAR_TO_CAMERA for ld in sm['modelV2'].leadsV3 if float(ld.prob) >= CAMERA_PROB_MIN]
     link_keep_ids: set[int] | None = None
     keep_hold_ids: set[int] = set()
-    if LEAD_STAB_XCP_LINK_KEEP and xcp_snapshot is not None and locked_slot_keys:
+    if link_keep_on and xcp_snapshot is not None and locked_slot_keys:
       link_keep_ids = set()
       cands = [t for t in (xcp_snapshot.get("targets") or ()) if isinstance(t, dict)]
       for ident, lk in locked_slot_keys.items():

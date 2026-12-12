@@ -2,6 +2,7 @@
 vision-corroborated bridge over a camera-list dropout. Driven directly on XcpRangeAuthority with real Track objects."""
 import pytest
 
+from openpilot.common.realtime import DT_MDL
 import openpilot.starpilot.car.honda.radar as radar_mod
 from openpilot.starpilot.car.honda.radar import (XCP_RANGE_BLEND_FRAMES, Track, XcpRangeAuthority, xcp_bridge_target_ok)
 
@@ -254,9 +255,9 @@ def test_guard_never_publishes_farther_than_authority_alone():
 
 
 # LEAD_STAB_KIN_BLEND (replay prototype, not road tested): vRel/vLead/vLeadK/aLeadK ramp across a source handoff.
-def _kin_run(handoff: bool, v_new: float, a_new: float, n: int = 12):
-  xr = XcpRangeAuthority()
-  tracks = {7: Track(7, 13.0, KALMAN_PARAMS)}
+def _kin_run(handoff: bool, v_new: float, a_new: float, n: int = 12, blend: bool = True):
+  xr = XcpRangeAuthority(lead_handoff_blend=blend)
+  tracks = {7: Track(7, 13.0, KalmanParams)}
   for _ in range(5):  # settled vision lead
     run(xr, [lead(40.0, radar=False, v=-3.0, a=-1.0), {'present': False}], tracks, None)
   outs = []
@@ -290,8 +291,8 @@ def test_kin_blend_off_publishes_the_step_and_no_handoff_no_smoothing(monkeypatc
 
 
 def test_clearly_nearer_lead_passes_unramped():
-  xr = XcpRangeAuthority()
-  tracks = {7: Track(7, 13.0, KALMAN_PARAMS)}
+  xr = XcpRangeAuthority(lead_handoff_blend=True)
+  tracks = {7: Track(7, 13.0, KalmanParams)}
   for _ in range(5):
     run(xr, [lead(40.0, radar=False, v=-3.0, a=-1.0), {'present': False}], tracks, None)
   out = run(xr, [lead(30.0, radar=True, v=-6.0, a=-3.0), {'present': False}], tracks, None)[0]  # handoff AND 10 m nearer
@@ -303,10 +304,10 @@ def _lk_setup(monkeypatch, on=True):
   from collections import deque
   from types import SimpleNamespace
   from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ
+  from openpilot.selfdrive.controls.radard import KalmanParams as RadardKalmanParams
   from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
-  monkeypatch.setattr(radar_mod, 'LEAD_STAB_XCP_LINK_KEEP', on)
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = SimpleNamespace(ready=True, v_ego=20.0, v_ego_hist=deque([20.0], maxlen=4), tracks={}, kalman_params=KalmanParams(1.0 / BOSCH_A_FREQ_HZ))
+  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None, lead_handoff_blend=on)
+  rad = SimpleNamespace(ready=True, v_ego=20.0, v_ego_hist=deque([20.0], maxlen=4), tracks={}, kalman_params=RadardKalmanParams(1.0 / BOSCH_A_FREQ_HZ))
   frame = [0]
 
   def step(t_s, targets, pd=28.0, py=0.2, vis=()):
@@ -409,3 +410,45 @@ def test_link_keep_in_path_vision_nearer_than_tol_is_dropped(monkeypatch):
 def test_link_keep_in_path_without_vision_is_kept(monkeypatch):
   step = _lk_lock(monkeypatch, 0.2)
   assert step(10.20, [_lk_t(38.0, op=None)], py=0.2).xcp_active
+
+
+# --- LeadHandoffBlend toggle (default off): off must equal the pre-KIN_BLEND/LINK_KEEP behaviour -----------------------------------------------
+def test_toggle_defaults_off_and_reaches_the_range_authority():
+  from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
+  assert BoschALeadPolicy().lead_handoff_blend is False and BoschALeadPolicy().xcp_range.lead_handoff_blend is False
+  pol = BoschALeadPolicy(lead_handoff_blend=True)
+  assert pol.lead_handoff_blend is True and pol.xcp_range.lead_handoff_blend is True
+
+
+def test_toggle_off_kinematics_equal_blend_constant_off(monkeypatch):
+  """Toggle off (default) publishes exactly what the code did with LEAD_STAB_KIN_BLEND False, i.e. before the blend existed."""
+  off = _kin_run(True, -4.5, -3.0, blend=False)
+  monkeypatch.setattr(radar_mod, 'LEAD_STAB_KIN_BLEND', False)
+  ref = _kin_run(True, -4.5, -3.0, blend=True)
+  assert off == ref
+  assert off[0]['vRel'] == pytest.approx(-4.5) and off[0]['aLeadK'] == pytest.approx(-3.0)
+  monkeypatch.setattr(radar_mod, 'LEAD_STAB_KIN_BLEND', True)
+  on = _kin_run(True, -4.5, -3.0, blend=True)
+  assert on[0]['vRel'] != pytest.approx(-4.5)  # the toggle really changes the output when on
+
+
+def test_toggle_off_xcp_matching_equal_link_keep_constant_off(monkeypatch):
+  def trace(blend):
+    step = _lk_setup(monkeypatch, on=blend)
+    out = []
+    for t_s, tg in ((10.00, [_lk_t(28.2)]), (10.20, [_lk_t(38.0, op=None)]), (10.40, [_lk_t(38.0, op=None)])):
+      tr = step(t_s, tg)
+      out.append((tr.xcp_active, tr.vRel, tr.dRel))
+    return out
+  off = trace(False)
+  monkeypatch.setattr(radar_mod, 'LEAD_STAB_XCP_LINK_KEEP', False)
+  assert trace(True) == off  # constant False wins over the runtime flag: same as the pre-LINK_KEEP path
+  monkeypatch.setattr(radar_mod, 'LEAD_STAB_XCP_LINK_KEEP', True)
+  assert trace(True)[1][0] is True and off[1][0] is False
+
+
+def test_always_on_stability_flags_stay_true(monkeypatch):
+  monkeypatch.undo()  # drop the autouse LEAD_STAB_DWELL override
+  for name in ('LEAD_STAB_BLEND_RESET', 'LEAD_STAB_VISION_HYST', 'LEAD_STAB_XCP_HYST', 'LEAD_STAB_DWELL', 'LEAD_STAB_STOP_BOUND',
+               'XCP_RANGE_AUTHORITY', 'XCP_LOWSPEED_NEARER', 'LEAD_STAB_XCP_RELEASED_NO_REENTRY'):
+    assert getattr(radar_mod, name) is True, name

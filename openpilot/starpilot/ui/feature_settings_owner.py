@@ -68,7 +68,9 @@ from openpilot.starpilot.car.gm.radar_recovery import KEY as RADAR_RECOVERY_KEY
 from openpilot.starpilot.car.honda.xcp_radar_assist import KEY as XCP_RADAR_ASSIST_KEY
 HONDA_BOSCH_COAST_REASON = ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
                             "gas and coasting. Honda Bosch only. Experimental: tested only in replay.")
+from openpilot.starpilot.ui.honda_lead_handoff_feature import HondaLeadHandoffFeature
 from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature
+from openpilot.starpilot.car.honda.lead_handoff_blend import KEY as LEAD_HANDOFF_BLEND_KEY
 from openpilot.starpilot.ui.volt_radar_feature import VoltRadarFeature
 from openpilot.starpilot.ui.panda_wake_feature import PandaWakeFeature
 from openpilot.starpilot.panda_wake import KEYS as PANDA_WAKE_KEYS
@@ -189,6 +191,7 @@ class FeatureSettingsOwner:
     self.gm_ev_preset = GmEvPresetFeature(self)
     self.volt_radar = VoltRadarFeature(self, galaxy=galaxy)
     self.honda_xcp_radar = HondaXcpRadarFeature(self, galaxy=galaxy)
+    self.honda_lead_handoff = HondaLeadHandoffFeature(self, galaxy=galaxy)
     self.panda_wake = PandaWakeFeature(self, galaxy=galaxy)
     self.traffic_profiles = TrafficFeature(self)
     self.lane_changes = LaneChangeFeature(params, authority, vehicle_fingerprint, self.vehicle_params,
@@ -1014,6 +1017,7 @@ class FeatureSettingsOwner:
       rows.extend(self.gm_ev_preset.rows(parked))
       rows.extend(self.volt_radar.rows())
       rows.extend(self.honda_xcp_radar.rows())
+      rows.extend(self.honda_lead_handoff.rows())
       rows.extend(self._honda_bosch_coast_rows(configurable, parked))
       rows.extend(row for row in self.panda_wake.rows(parked) if row.key != "IgnoreIgnitionLine")
       pedal_capability = self._pedal_setup_capability()
@@ -1331,6 +1335,7 @@ class FeatureSettingsOwner:
       if self._galaxy():
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
         rows.extend(self.honda_xcp_radar.rows())
+        rows.extend(self.honda_lead_handoff.rows())
         rows.extend(self._honda_bosch_coast_rows(configurable, parked))
       document, raw, valid = self._document()
       for category, field, label, choices in (
@@ -1544,6 +1549,8 @@ class FeatureSettingsOwner:
       return self._apply_honda_bosch_coast(request)
     if key == XCP_RADAR_ASSIST_KEY:
       return self.honda_xcp_radar.apply(request)
+    if key == LEAD_HANDOFF_BLEND_KEY:
+      return self.honda_lead_handoff.apply(request)
     if key == "EVTuning":
       return self.gm_ev_preset.apply(request)
     if key == "TruckTuning":

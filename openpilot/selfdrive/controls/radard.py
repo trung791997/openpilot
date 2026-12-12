@@ -203,7 +203,8 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
 class RadarD:
   def __init__(self, delay: float = 0.0, *, adjacent_enabled: bool = False, radar_available: bool = False,
                clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False,
-               adjacent_leads: bool = False, honda_bosch_a_xcp_assist: bool = False, xcp_alead_log: bool = False):
+               adjacent_leads: bool = False, honda_bosch_a_xcp_assist: bool = False, xcp_alead_log: bool = False,
+               lead_handoff_blend: bool = False):
     self.use_voacc = use_voacc
     # leadLeft/leadRight (lib/adjacent_leads.py). Published inside starpilotRadarState; main() enables it for VASMRadarAssist too.
     self.adjacent_leads = adjacent_leads
@@ -214,7 +215,7 @@ class RadarD:
     self.honda_bosch_a = None
     if honda_bosch_a_radar:
       from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
-      self.honda_bosch_a = BoschALeadPolicy(xcp_assist=honda_bosch_a_xcp_assist)
+      self.honda_bosch_a = BoschALeadPolicy(xcp_assist=honda_bosch_a_xcp_assist, lead_handoff_blend=lead_handoff_blend)
     if self.honda_bosch_a is not None:
       from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ  # the measured sweep rate (14.35 Hz), not a round 15
       self.kalman_params = KalmanParams(1.0 / BOSCH_A_FREQ_HZ)
@@ -465,6 +466,8 @@ def main() -> None:
   honda_bosch_a = CP.brand == "honda" and bosch_a_radar_platform(CP.carFingerprint) and not CP.radarUnavailable
   from openpilot.starpilot.car.honda.xcp_radar_assist import enabled as xcp_assist_enabled
   honda_bosch_a_xcp = honda_bosch_a and xcp_assist_enabled(params, CP)
+  from openpilot.starpilot.car.honda.lead_handoff_blend import enabled as lead_handoff_blend_enabled
+  lead_handoff_blend = honda_bosch_a_xcp and lead_handoff_blend_enabled(params, CP)  # read once at start, like the XCP assist
 
   # *** setup messaging
   # Honda Bosch-A: card's starpilotCarState carries the camera-bank points' F0 STATUS (radar_point_status); not a validity input
@@ -486,7 +489,8 @@ def main() -> None:
 
   RD = RadarD(CP.radarDelay, adjacent_enabled=adjacent_enabled, radar_available=not CP.radarUnavailable,
               honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP), adjacent_leads=adjacent_leads,
-              honda_bosch_a_xcp_assist=honda_bosch_a_xcp, xcp_alead_log=xcp_alead_log)
+              honda_bosch_a_xcp_assist=honda_bosch_a_xcp, xcp_alead_log=xcp_alead_log,
+              lead_handoff_blend=lead_handoff_blend)
   set_core_affinity([3, 5])
 
   while 1:

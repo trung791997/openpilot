@@ -411,6 +411,8 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return f"Select {request.value} for {row.label.lower()}? The selected planner starts with the next driving process."
   if key == "AlphaHondaXcpRadarAssist":
     return f"Turn {request.value} XCP Radar Assist (Beta)? On reads the radar\'s extra XCP data and blends it into radar tracks; Off = no XCP reads. Applies on the next drive."
+  if key == "LeadHandoffBlend":
+    return f"Turn {request.value} Lead handoff blend (experimental)? Replay-tested only, not road tested. Needs XCP Radar Assist. Applies on the next drive."
   if key in ("CustomCruise", "CustomCruiseLong"):
     if row.capability and row.capability[0] == "toyota":
       return f"Save {row.label.lower()} as {request.value}? Toyota cruise preferences refresh while this compatible drive is active."
