@@ -372,7 +372,10 @@ XCP_R3_ACC_MIN = -1.0        # R3: accel threshold for XCP_R3_ACC_GATE (m/s^2)
 XCP_R3_CAP_OFF = True        # R3: during hold/ramp publish min(hold/ramp value, the assist-off value); a
                              #     more-closing off value applies at once (the hold only guards a jump toward less closing)
 XCP_R5_GAP_S = 0.0           # R5: >0 = the "higher" run survives dips/pairing gaps shorter than this (s); 0 = resets on every dip
-XCP_R5_RATE_MPS = 2.0        # R5: >0 = no persistence; a higher radar speed applies at an upward rate limit of this (m/s per s)
+XCP_R5_RATE_MPS = 8.0        # R5: >0 = no persistence; a higher radar speed applies at an upward rate limit of this (m/s per s)
+                             #     8.0, not 2.0: 2.0 lagged a lead pulling away (replay of 16 Accord drives: mean |vRel - XCP vRel|
+                             #     0.071 at 2.0 vs 0.061 at 8.0 below 3 m/s, 0.392 vs 0.340 above). The f6 t=2002.2 glitch it was
+                             #     added for is cut by XCP_R5_RELEASE below, identically at both rates.
 # R5 release: the delay is for a radar speed that was low and then reads higher. It must not keep a low value that
 # nothing measured. The published speed goes straight to the lower of the two live readings when
 #   - the pairing started within XCP_R5_RELEASE_UNMEASURED_S of the decoder publishing an unmeasured speed for the

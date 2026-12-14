@@ -820,7 +820,7 @@ def test_c2_defaults_are_live():
   assert radar_mod.XCP_R3_HOLD is True
   assert radar_mod.XCP_R3_CAP_OFF is True
   assert radar_mod.XCP_R4_OFF_FALLBACK is True
-  assert radar_mod.XCP_R5_RATE_MPS == 2.0
+  assert radar_mod.XCP_R5_RATE_MPS == 8.0
   assert radar_mod.XCP_R5_ASYMMETRY is True
   assert radar_mod.XCP_R6_HEALTH is False
   assert radar_mod.XCP_R3_ACC_GATE is False
