@@ -1,5 +1,7 @@
 """Beta opt-in gate for fusing Bosch-A XCP Array B kinematics into radard."""
 
+from pathlib import Path
+
 from openpilot.starpilot.saved_source import read_saved
 
 KEY = "AlphaHondaXcpRadarAssist"
@@ -54,3 +56,28 @@ def enabled(params, cp) -> bool:
   except (OSError, TypeError, ValueError):
     return False
   return bool(readable and raw == b"1")
+
+
+# Lead policy (radar.py XCP_LEAD_POLICY: the R1-R6 speed rules, lead tweaks, Bosch hold, early confirm, lead vote). Alpha, on top
+# of the assist above: armed only by a flag file, read once at radard start-up, so the Beta toggle alone keeps the assist as it is.
+#   touch /data/xcp_assist_enable          arms the lead policy (needs the XCP Radar Assist toggle on as well)
+#   touch /data/xcp_lead_tweaks_disable    armed policy without the lead tweaks (T1 low-side gate, T2 list release)
+#   touch /data/xcp_lead_vote_disable      armed policy without the lead vote
+LEAD_POLICY_FLAG = Path("/data/xcp_assist_enable")
+LEAD_TWEAKS_DISABLE_FLAG = Path("/data/xcp_lead_tweaks_disable")
+LEAD_VOTE_DISABLE_FLAG = Path("/data/xcp_lead_vote_disable")
+
+
+def lead_policy_armed(flag_path: Path | None = None) -> bool:
+  """True only when the arming flag file is present."""
+  return (Path(flag_path) if flag_path is not None else LEAD_POLICY_FLAG).is_file()
+
+
+def lead_tweaks_enabled(flag_path: Path | None = None) -> bool:
+  """True unless the opt-out flag file is present (present = the armed policy without the lead tweaks)."""
+  return not (Path(flag_path) if flag_path is not None else LEAD_TWEAKS_DISABLE_FLAG).is_file()
+
+
+def lead_vote_enabled(flag_path: Path | None = None) -> bool:
+  """True unless the opt-out flag file is present (present = the armed policy without the lead vote)."""
+  return not (Path(flag_path) if flag_path is not None else LEAD_VOTE_DISABLE_FLAG).is_file()

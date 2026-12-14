@@ -470,6 +470,15 @@ def main() -> None:
   honda_bosch_a = CP.brand == "honda" and bosch_a_radar_platform(CP.carFingerprint) and not CP.radarUnavailable
   from openpilot.starpilot.car.honda.xcp_radar_assist import enabled as xcp_assist_enabled
   honda_bosch_a_xcp = honda_bosch_a and xcp_assist_enabled(params, CP)
+  if honda_bosch_a_xcp:
+    # Alpha lead policy on top of the assist (radar.py XCP_LEAD_POLICY): flag files, read once at start-up (xcp_radar_assist.py)
+    from openpilot.starpilot.car.honda import radar as honda_radar
+    from openpilot.starpilot.car.honda.xcp_radar_assist import lead_policy_armed, lead_tweaks_enabled, lead_vote_enabled
+    honda_radar.arm_lead_policy(lead_policy_armed())
+    honda_radar.XCP_LEAD_TWEAKS = lead_tweaks_enabled()
+    honda_radar.XCP_LEAD_VOTE = lead_vote_enabled()
+    cloudlog.warning(f"radard xcp lead policy: {'armed' if honda_radar.XCP_LEAD_POLICY else 'off'}, "
+                     f"tweaks {'on' if honda_radar.XCP_LEAD_TWEAKS else 'off'}, vote {'on' if honda_radar.XCP_LEAD_VOTE else 'off'}")
 
   # *** setup messaging
   # Honda Bosch-A: card's starpilotCarState carries the camera-bank points' F0 STATUS (radar_point_status); not a validity input
