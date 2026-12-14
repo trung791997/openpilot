@@ -392,7 +392,7 @@ XCP_R5_RELEASE = True
 XCP_R5_RELEASE_MIN_DV = 1.0         # m/s
 XCP_R5_RELEASE_UNMEASURED_S = 0.5   # s
 # --- Lead tweaks 2026-12-12. Evidence: radar-tracks/work/bm1211/replay (events_1211_reg3.txt, regress_reg3.txt, fcw_reg2.txt):
-# --- variant C6_D70 on 14 drives, 4.70 engaged h. XCP_LEAD_TWEAKS False = the behaviour of b750b3e761.
+# --- variant C6_D70 on 14 drives, 4.70 engaged h. XCP_LEAD_TWEAKS False = the behavior of b750b3e761.
 XCP_LEAD_TWEAKS = True              # master switch for the lead tweaks inside the armed policy
 XCP_LOW_SIDE_MAX_DV_MPS = 6.0       # T1: a radar target reading LOWER than the list point passes both speed gates up to this far below
                                     #     (lead braking shown 1.05 s / 1.25 s earlier, 2026-12-11 fd t=864 / fe t=842; 10 m/s broke fd t=1743)
@@ -528,7 +528,7 @@ def _xcp_target_qualifies(
   else:
     op_confirmed = False
   dd_raw = abs(xd - pd)
-  glitch = False  # upstream glitch grace; the R2 path keeps its replay-validated behaviour (no grace)
+  glitch = False  # upstream glitch grace; the R2 path keeps its replay-validated behavior (no grace)
   # defined in the non-R2 branch below; default False so the post-branch locked-closing DV check
   # (which references them) is well-formed on the R2 path too
   locked_lat_valid = False

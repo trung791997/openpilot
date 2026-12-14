@@ -812,7 +812,7 @@ def test_xcp_handoff_onto_flat_slot_does_not_heartbeat_next_cycle(monkeypatch):
 # ================= revised-assist prototype rules (R1-R6), each behind its own variant flag =================
 
 def test_c2_defaults_are_live():
-  # C2 is the behaviour of the assist switch: pin the live defaults (flag-for-flag equal to replay
+  # C2 is the behavior of the assist switch: pin the live defaults (flag-for-flag equal to replay
   # variant C2, proto/replay_variants.py:40) so a future edit cannot silently turn a rule back off
   assert radar_mod.XCP_R1_FRESH_ONLY is True
   assert radar_mod.XCP_R2_CLUSTER_GATE is True
@@ -1099,7 +1099,7 @@ def test_all_variant_flags_off_is_bit_identical_to_current_assist(monkeypatch):
   pol.set_xcp_snapshot({"mono_ns": now, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
   pol.update_tracks(_make_sm(now, frame=2), rr, rad)
   tr = rad.tracks[22]
-  # the current assist's exact behaviour: speed applied, no hold/fallback/asymmetry state engaged
+  # the current assist's exact behavior: speed applied, no hold/fallback/asymmetry state engaged
   assert tr.xcp_active and tr.vRel == -5.0
   assert tr.xcp_speed_applied and not tr.xcp_publishing_fallback
   assert tr.xcp_hold_age == -1.0 and tr.xcp_higher_age == 0.0
@@ -1836,7 +1836,7 @@ def test_lead_early_is_inert_when_disabled(monkeypatch):
   pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
   rad = _dummy_radar()
   pt = [_make_point(22, 40.0, 0.1, -7.0, measured=True)]
-  for k in range(12):  # switch on, rule off: exactly the round-1 behaviour (no list lead published, no hold)
+  for k in range(12):  # switch on, rule off: exactly the round-1 behavior (no list lead published, no hold)
     out = _hold_cycle(pol, rad, t0 + k * 50_000_000, k + 1, points=pt, lead_prob=0.0, raw_prob=0.25)
     assert out[0] == {"present": False}
     assert not pol.lead_early_active and not pol.lead_hold_active
