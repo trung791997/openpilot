@@ -1949,6 +1949,7 @@ def test_lead_tweaks_defaults_are_the_replayed_values():
 
 
 def test_t2_list_release_fires_after_two_measured_cycles_and_never_exceeds_the_list(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
   monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
   t0 = 700_000_000_000
   step = 50_000_000
@@ -1974,6 +1975,7 @@ def test_t2_list_release_fires_after_two_measured_cycles_and_never_exceeds_the_l
 
 
 def test_t2_list_release_needs_a_measured_list_point(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
   monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
   t0 = 710_000_000_000
   step = 50_000_000
@@ -1986,6 +1988,7 @@ def test_t2_list_release_needs_a_measured_list_point(monkeypatch):
 
 
 def test_t2_one_cycle_above_the_margin_does_not_release(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
   monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
   t0 = 720_000_000_000
   step = 50_000_000
@@ -2023,6 +2026,7 @@ def test_t2_floor_keeps_the_lead_ground_speed_at_or_above_min_zero_measured_list
 
 
 def test_t2_ground_cap_stops_the_downward_staircase_while_the_ego_brakes(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
   # the stock cap adds 0.1 m/s to LAST cycle's vRel and then the current, lower ego speed: with the ego braking at 4 m/s^2 the
   # published ground speed stepped down 0.1 m/s per radar sample although every sample read the lead standing (fd t=1741-1744)
   def run(tweaks):
