@@ -33,8 +33,8 @@ DESCRIPTIONS = {
   'lane_change:turn_signal_guidance': 'Uses your turn signal to help the model choose a turning path at intersections.',
   'HondaBoschCoast': ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
                       "gas and coasting. Honda Bosch only. Experimental: tested only in replay."),
-  'HondaXcpLeadPolicy': ('Adds lead rules tuned on a 10th-gen Accord on top of XCP Radar Assist, which must be on: the radar speed '
-                         'only while fresh and rising gently, a short hold when the pairing drops, keeping a dropped in-lane lead '
+  'HondaXcpLeadPolicy': ('Adds lead rules tuned on a 10th-gen Accord on top of XCP Radar Assist, which must be on: the radar speed ' +
+                         'only while fresh and rising gently, a short hold when the pairing drops, keeping a dropped in-lane lead ' +
                          'up to 2 s, an early lead the model also sees, and a vote against a contradicted camera speed.'),
   'AlphaHondaXcpRadarAssist': (
     "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +

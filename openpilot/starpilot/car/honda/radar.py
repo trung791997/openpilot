@@ -1387,8 +1387,8 @@ def _parse_ns_int(val: Any) -> int:
     return 0
 
 
-from openpilot.starpilot.car.honda import radar_lead_policy as _lead_policy  # noqa: E402
-from openpilot.starpilot.car.honda.radar_lead_policy import LeadPolicyMixin, _xcp_velocity_fresh  # noqa: E402,F401
+from openpilot.starpilot.car.honda import radar_lead_policy as _lead_policy
+from openpilot.starpilot.car.honda.radar_lead_policy import LeadPolicyMixin, _xcp_velocity_fresh  # noqa: F401
 
 
 class BoschALeadPolicy(LeadPolicyMixin):

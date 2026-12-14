@@ -12,7 +12,6 @@ import types
 from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 
 def _bootstrap() -> None:
@@ -62,27 +61,25 @@ def _bootstrap() -> None:
 
       m.Params = Params
       sys.modules["openpilot.common.params"] = m
-  import socket  # noqa: E402
+  import socket
   if not hasattr(socket, "AF_UNIX"):
-    import openpilot.common.swaglog as swaglog  # noqa: E402
+    import openpilot.common.swaglog as swaglog
     swaglog.UnixDomainSocketHandler.connect = lambda self: None
     swaglog.UnixDomainSocketHandler.emit = lambda self, record: None
 
 
 _bootstrap()
 
-from opendbc.car import gen_empty_fingerprint  # noqa: E402
-from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ  # noqa: E402
-from opendbc.car.honda.interface import CarInterface as HondaInterface  # noqa: E402
-from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags  # noqa: E402
-from openpilot.common.filter_simple import FirstOrderFilter  # noqa: E402
-from openpilot.common.realtime import DT_MDL  # noqa: E402
-from openpilot.starpilot.car.honda.radar import BoschALeadPolicy  # noqa: E402
-import openpilot.starpilot.car.honda.radar as radar_mod  # noqa: E402
-from openpilot.starpilot.car.honda import xcp_radar_assist as xra  # noqa: E402
-from openpilot.starpilot.car.honda.xcp_radar_assist import KEY, LABEL, capability, enabled  # noqa: E402,F401
-from openpilot.starpilot.car.honda.xcp_radar_logger import XcpRadarLogger  # noqa: E402
-import pytest  # noqa: E402
+from opendbc.car import gen_empty_fingerprint
+from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ
+from opendbc.car.honda.interface import CarInterface as HondaInterface
+from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
+from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.realtime import DT_MDL
+from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
+import openpilot.starpilot.car.honda.radar as radar_mod
+from openpilot.starpilot.car.honda.xcp_radar_assist import KEY, LABEL, capability, enabled  # noqa: F401
+from openpilot.starpilot.car.honda.xcp_radar_logger import XcpRadarLogger
 
 
 @pytest.fixture(autouse=True)
@@ -987,7 +984,9 @@ def test_r4_unpaired_publishes_assist_off_value(monkeypatch):
   assert out[0]["vRel"] < -2.0
   assert rad.tracks[22].xcp_publishing_fallback
   # and the published value is the shadow's (assist-off) value, not the raw camera vRel
-  assert out[0]["vRel"] == pol._shadow_published[0]["vRel"]
+  shadow = pol._shadow_published[0]
+  assert shadow is not None
+  assert out[0]["vRel"] == shadow["vRel"]
 
 
 def test_r5_lower_applies_at_once_higher_is_delayed(monkeypatch):
@@ -1389,7 +1388,9 @@ def test_r3_cap_off_applies_more_closing_off_value(monkeypatch):
   pol.update_tracks(_cap_sm_factory(ts2, 15.0), rr, rad)
   assert rad.tracks[22].xcp_hold_age >= 0.0  # in the hold
   out = pol.leads(_cap_sm_factory(ts2, 15.0), rad, 20.0)
-  assert out[0]["vRel"] == pol._shadow_published[0]["vRel"]  # the cap took the off value
+  shadow = pol._shadow_published[0]
+  assert shadow is not None
+  assert out[0]["vRel"] == shadow["vRel"]  # the cap took the off value
   assert out[0]["vRel"] < -5.0
   # without the cap the hold value would be published
   monkeypatch.setattr(radar_mod, "XCP_R3_CAP_OFF", False)

@@ -68,21 +68,19 @@ def _bootstrap() -> None:
 
       m.Params = Params
       sys.modules["openpilot.common.params"] = m
-  import socket  # noqa: E402
+  import socket
   if not hasattr(socket, "AF_UNIX"):
-    import openpilot.common.swaglog as swaglog  # noqa: E402
+    import openpilot.common.swaglog as swaglog
     swaglog.UnixDomainSocketHandler.connect = lambda self: None
     swaglog.UnixDomainSocketHandler.emit = lambda self, record: None
 
 
 _bootstrap()
 
-from openpilot.common.filter_simple import FirstOrderFilter  # noqa: E402
-from openpilot.common.realtime import DT_MDL  # noqa: E402
-from openpilot.starpilot.car.honda.radar import BOSCH_A_LEAD_ACCEL_MIN, BoschALeadPolicy  # noqa: E402
-import openpilot.starpilot.car.honda.radar as radar_mod  # noqa: E402
-from openpilot.starpilot.car.honda import xcp_radar_assist as xra  # noqa: E402
-import pytest  # noqa: E402
+from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.realtime import DT_MDL
+from openpilot.starpilot.car.honda.radar import BOSCH_A_LEAD_ACCEL_MIN, BoschALeadPolicy
+import openpilot.starpilot.car.honda.radar as radar_mod
 
 T0 = 10_000_000_000
 STEP = 50_000_000  # one radard cycle (DT_MDL)
@@ -177,7 +175,9 @@ def test_vote_raises_slow_unpaired_list_measurement_to_min_refs_minus_margin(mon
   assert tr.base_kf.x[0][0] == pytest.approx(14.5, abs=1e-9)
   # the published leadOne is the R4 shadow's bounded value, raised from the raw -12.0
   assert out[0]["radar"] and out[0]["radarTrackId"] == 22
-  assert out[0]["vRel"] == pol._shadow_published[0]["vRel"]
+  shadow = pol._shadow_published[0]
+  assert shadow is not None
+  assert out[0]["vRel"] == shadow["vRel"]
   assert out[0]["vRel"] == pytest.approx(-5.5, abs=1e-9)
   assert out[0]["aLeadK"] >= BOSCH_A_LEAD_ACCEL_MIN
   # with the vote off the same cycles feed and publish the raw -12.0
