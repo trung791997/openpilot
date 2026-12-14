@@ -156,7 +156,7 @@ def _cycle(pol: BoschALeadPolicy, rad, t: int, *, point_vrel: float, lead_v: flo
 
 @pytest.fixture(autouse=True)
 def _armed_lead_policy(monkeypatch):
-  """These tests cover the Alpha lead policy, which radard arms only when /data/xcp_assist_enable exists."""
+  """These tests cover the Alpha lead policy, which radard arms only when the XCP Lead Policy (Alpha) setting is on."""
   from openpilot.starpilot.car.honda import radar as _radar
   monkeypatch.setattr(_radar, "XCP_LEAD_POLICY", True)
 
@@ -326,11 +326,3 @@ def test_flag_off_is_the_unmodified_policy_over_a_multi_cycle_sequence(monkeypat
   assert len(off) == len(on) == 12
   for i, (a, b) in enumerate(zip(off, on, strict=True)):
     assert a == b, f"cycle {i} differs with the flag off: {a} vs {b}"
-
-
-def test_lead_vote_opt_out_flag_file(tmp_path):
-  flag = tmp_path / "xcp_lead_vote_disable"
-  assert xra.lead_vote_enabled(flag) is True
-  flag.write_text("")
-  assert xra.lead_vote_enabled(flag) is False
-  assert str(xra.LEAD_VOTE_DISABLE_FLAG).replace("\\", "/") == "/data/xcp_lead_vote_disable"

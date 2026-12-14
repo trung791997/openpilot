@@ -8,6 +8,7 @@
   "AggressiveJerkSpeed",
   "AggressiveJerkSpeedDecrease",
   "AlphaHondaXcpRadarAssist",
+  "HondaXcpLeadPolicy",
   "AlphaLongitudinalEnabled",
   "AlwaysAllowUploads",
   "AlwaysHoldEnhancedStops",

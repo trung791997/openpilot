@@ -393,7 +393,7 @@ XCP_R5_RELEASE_MIN_DV = 1.0         # m/s
 XCP_R5_RELEASE_UNMEASURED_S = 0.5   # s
 # --- Lead tweaks 2026-12-12. Evidence: radar-tracks/work/bm1211/replay (events_1211_reg3.txt, regress_reg3.txt, fcw_reg2.txt):
 # --- variant C6_D70 on 14 drives, 4.70 engaged h. XCP_LEAD_TWEAKS False = the behaviour of b750b3e761.
-XCP_LEAD_TWEAKS = True              # master switch; radard sets it False at start when /data/xcp_lead_tweaks_disable exists
+XCP_LEAD_TWEAKS = True              # master switch for the lead tweaks inside the armed policy
 XCP_LOW_SIDE_MAX_DV_MPS = 6.0       # T1: a radar target reading LOWER than the list point passes both speed gates up to this far below
                                     #     (lead braking shown 1.05 s / 1.25 s earlier, 2026-12-11 fd t=864 / fe t=842; 10 m/s broke fd t=1743)
 XCP_LOW_SIDE_MAX_D_M = 70.0         # T1: ... only for list points at or inside this range (slowdowns the list never confirmed: 10 -> 3 episodes)
@@ -445,7 +445,7 @@ LEAD_EARLY_MIN_RANGE_M = 2.0 # tracks closer than this are not candidates (m)
 # --- radar row agreed on about -2 m/s; plan target -3.5, the car lost 9 m/s at 65 mph); replayed on 16
 # --- routes / 6.62 engaged h in radar-tracks/work/bm1212/u1 (REPORT_cl_u4.txt).
 # --- XCP_LEAD_VOTE False = bit-identical to 592de84b41.
-XCP_LEAD_VOTE = True                # master switch; radard sets it False at start when /data/xcp_lead_vote_disable exists
+XCP_LEAD_VOTE = True                # master switch for the lead vote inside the armed policy
 XCP_VOTE_MARGIN_MPS = 3.0           # the bound is min(refA, refB) - this (m/s)
 XCP_VOTE_AGREE_MPS = 3.0            # refA and refB must agree within this (m/s)
 XCP_VOTE_VISION_PROB = 0.9          # min RAW vision-lead prob for reference (a)
@@ -454,8 +454,8 @@ XCP_VOTE_VISION_RANGE_FRAC = 0.2    # ... grows with the track range (fraction o
 XCP_VOTE_XCP_RANGE_M = 20.0         # max |row dRel - track dRel| for reference (b) (m)
 XCP_VOTE_INPATH_Y_M = 1.2           # in-path gate on the XCP row yRel (m)
 XCP_VOTE_RESEED_S = 1.0             # the re-seed window after first_seen_ns (s)
-# Our lead policy (R1-R6 speed rules, lead tweaks, Bosch hold, early confirm, lead vote): armed only when radard finds
-# /data/xcp_assist_enable at start-up (arm_lead_policy). False = the upstream XCP assist exactly, whatever the flags above say.
+# Our lead policy (R1-R6 speed rules, lead tweaks, Bosch hold, early confirm, lead vote): armed only when radard reads the
+# XCP Lead Policy (Alpha) setting on at start-up (arm_lead_policy). False = the upstream XCP assist exactly, whatever the flags above say.
 XCP_LEAD_POLICY: bool = False
 
 

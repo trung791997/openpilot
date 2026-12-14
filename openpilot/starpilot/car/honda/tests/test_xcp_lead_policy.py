@@ -1,8 +1,5 @@
-"""Tests for the Alpha XCP Radar Lag Removal flag-file gate, XcpRadarLogger shm export, and BoschALeadPolicy fusion.
-
-Ported from the maintainer's test of the same name (commit 86bac14fef). The param-based toggle (AlphaHondaXcpRadarAssist)
-is replaced by the flag file /data/xcp_assist_enable, read the same way this branch reads /data/xcp_reader_enable
-(xcpd.py); the Galaxy settings-page assertions (a folder this branch does not extend) are dropped.
+"""Tests for the Alpha XCP lead policy (radar.py XCP_LEAD_POLICY, setting HondaXcpLeadPolicy), XcpRadarLogger shm export,
+and BoschALeadPolicy fusion with the policy armed. Grown from the maintainer's XCP assist test (commit 86bac14fef).
 """
 from __future__ import annotations
 
@@ -150,7 +147,7 @@ def _make_point(track_id: int = 22, d_rel: float = 28.0, y_rel: float = 0.2, v_r
 
 @pytest.fixture(autouse=True)
 def _armed_lead_policy(monkeypatch):
-  """These tests cover the Alpha lead policy, which radard arms only when /data/xcp_assist_enable exists."""
+  """These tests cover the Alpha lead policy, which radard arms only when the XCP Lead Policy (Alpha) setting is on."""
   from openpilot.starpilot.car.honda import radar as _radar
   monkeypatch.setattr(_radar, "XCP_LEAD_POLICY", True)
 
@@ -163,16 +160,20 @@ def test_assist_flag_file_gate(tmp_path):
   other = SimpleNamespace(brand="toyota", carFingerprint="TOYOTA_RAV4_TSS2_2023", radarUnavailable=False, notCar=False,
                           passive=False, dashcamOnly=False)
   assert capability(other) is None
-  # the lead policy is armed only by its flag file; the opt-outs are on unless their file exists
-  from openpilot.starpilot.car.honda.xcp_radar_assist import lead_policy_armed, lead_tweaks_enabled, lead_vote_enabled
-  flag = tmp_path / "xcp_assist_enable"
-  assert lead_policy_armed(flag) is False
-  flag.touch()
-  assert lead_policy_armed(flag) is True
-  off = tmp_path / "xcp_lead_vote_disable"
-  assert lead_vote_enabled(off) is True and lead_tweaks_enabled(off) is True
-  off.touch()
-  assert lead_vote_enabled(off) is False and lead_tweaks_enabled(off) is False
+  # the lead policy follows its own saved setting, file-level like the other StarPilot rows; missing = off
+  from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY, lead_policy_enabled
+
+  class SavedParams:
+    def get_param_path(self, key=""):
+      return str(tmp_path / key)
+
+  params = SavedParams()
+  assert lead_policy_enabled(None) is False
+  assert lead_policy_enabled(params) is False
+  (tmp_path / LEAD_POLICY_KEY).write_bytes(b"1")
+  assert lead_policy_enabled(params) is True
+  (tmp_path / LEAD_POLICY_KEY).write_bytes(b"0")
+  assert lead_policy_enabled(params) is False
   # arm_lead_policy is the only switch radard flips
   radar_mod.arm_lead_policy(False)
   assert radar_mod.XCP_LEAD_POLICY is False
@@ -2095,11 +2096,3 @@ def test_lead_tweaks_never_release_an_unmeasured_decoder_speed(monkeypatch):
     pol.update_tracks(_make_sm(ts, frame=k + 1), rr, rad)
   assert rad.tracks[22].vRel <= -19.0 + 60 * 2.0 * 0.05 + 1e-6
   assert rad.tracks[22].vRel < -12.0
-
-
-def test_lead_tweaks_opt_out_flag_file(tmp_path):
-  flag = tmp_path / "xcp_lead_tweaks_disable"
-  assert xra.lead_tweaks_enabled(flag) is True
-  flag.write_text("")
-  assert xra.lead_tweaks_enabled(flag) is False
-  assert str(xra.LEAD_TWEAKS_DISABLE_FLAG).replace("\\", "/") == "/data/xcp_lead_tweaks_disable"
