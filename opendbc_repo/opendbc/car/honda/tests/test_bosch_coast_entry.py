@@ -28,15 +28,23 @@ def test_trusted_plausible_fit_coasts_without_any_coverage():
   assert controller.coast_in
 
 
-def test_untrusted_or_implausible_learner_never_coasts():
-  for c0, c2, n in ((0.2, 1e-4, 100), (0.3773, -1.9342e-4, 1584)):
-    controller = make_t(trusted=False)
-    controller.coast_learner.load(c0, c2, n)
-    controller.set_coast(True)
-    cc, cs = frame()
-    for _ in range(30):
-      controller.update(cc, cs, COAST_ACCEL)
-    assert not controller.coast_in and not controller.coast_withhold
+def test_untrusted_learner_never_coasts():
+  controller = make_t(trusted=False)
+  controller.coast_learner.load(0.2, 1e-4, 100)
+  controller.set_coast(True)
+  cc, cs = frame()
+  for _ in range(30):
+    controller.update(cc, cs, COAST_ACCEL)
+  assert not controller.coast_in and not controller.coast_withhold
+
+
+def test_trusted_but_implausible_fit_still_coasts():
+  controller = make_t(trusted=False)
+  controller.coast_learner.load(0.3773, -1.9342e-4, 1584)
+  controller.set_coast(True)
+  cc, cs = frame()
+  controller.update(cc, cs, COAST_ACCEL)
+  assert controller.coast_in
 
 
 def test_brake_wins_instantly():

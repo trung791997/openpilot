@@ -192,20 +192,39 @@ def test_trusted_and_plausible_fit_gives_coast_across_the_whole_span_without_any
   (0.30, -1e-4),         # c2 below PLAUSIBLE_C2_MIN
   (0.20, 4e-4),          # T(32) = 0.61 > decel_max(32) = 0.55
 ])
-def test_an_implausible_trusted_fit_gives_no_coast(c0, c2):
+def test_an_implausible_trusted_fit_coasts_with_a_bounded_conservative_decel(c0, c2):
   controller = make()
   learner = controller.coast_learner
   learner.load(c0, c2, 1700)
-  if learner.samples:  # load() itself may refuse an out-of-range pair; either way coast is off
-    assert learner.trusted
-  assert not learner.fit_plausible() and not learner.active
-  assert learner.coast_decel(20.0) is None and controller._coast_decel(20.0) is None
+  assert learner.trusted and not learner.fit_plausible() and learner.active
+  lo, hi = learner.coast_decel(BCL.MIN_V), learner.coast_decel(BCL.COAST_MAX_V)
+  assert BCL.DECEL_MIN - 1e-9 <= lo <= BCL.decel_max(BCL.MIN_V) + 1e-9 and BCL.DECEL_MIN - 1e-9 <= hi <= BCL.decel_max(BCL.COAST_MAX_V) + 1e-9
+  assert (hi - lo) / (BCL.COAST_MAX_V ** 2 - BCL.MIN_V ** 2) >= BCL.PLAUSIBLE_C2_MIN - 1e-12  # the slope floor holds
+  for v in np.linspace(5.0, 40.0, 36):
+    assert controller._coast_decel(float(v)) is not None
+
+
+def test_a_steep_negative_slope_is_fixed_by_lowering_the_low_speed_end_only():
+  learner = CivicCoastLearner(DT)
+  learner.load(0.3773, -1.9342e-4, 1700)  # route 166 end state: T(8) 0.365 (clamped to 0.35), T(32) 0.179
+  t_hi = learner.model_decel(BCL.COAST_MAX_V)
+  assert learner.coast_decel(BCL.COAST_MAX_V) == pytest.approx(t_hi)
+  assert learner.coast_decel(BCL.MIN_V) == pytest.approx(t_hi - BCL.PLAUSIBLE_C2_MIN * (32.0 ** 2 - 8.0 ** 2))
+  assert learner.coast_decel(BCL.MIN_V) < learner.model_decel(BCL.MIN_V)  # never raised
+
+
+def test_the_fit_from_peters_comma_that_kept_coast_off_now_coasts():
+  learner = CivicCoastLearner(DT)
+  learner.load(0.34534384800489853, -8.702721020398777e-05, 3016)
+  assert not learner.fit_plausible() and learner.active
+  assert learner.coast_decel(20.0) == pytest.approx(0.2874, abs=0.002)  # T(8) lowered 0.340 -> 0.304, T(32) 0.256 kept
 
 
 def test_plausibility_is_checked_at_both_edges_of_the_span():
   learner = CivicCoastLearner(DT)
   learner.load(0.10, 5.0e-4, 900)  # T(8) = 0.132, T(32) = 0.612 > decel_max(32) = 0.55 at the top edge
   assert not learner.fit_plausible()
+  assert learner.coast_decel(BCL.COAST_MAX_V) == pytest.approx(BCL.decel_max(BCL.COAST_MAX_V))  # used clamped, not off
   learner.load(0.10, 2.0e-4, 900)  # T(32) = 0.305
   assert learner.fit_plausible() and learner.coast_decel(20.0) == pytest.approx(learner.model_decel(20.0))
 
@@ -417,4 +436,4 @@ def test_decel_max_is_speed_dependent_and_the_band_uses_it():
   assert learner.fit_plausible()
   assert controller._coast_decel(32.0) == pytest.approx(0.466, abs=1e-3)  # not clamped to 0.35
   learner.load(0.20, 3.5e-4, 5000)  # T(32) = 0.558 > 0.55
-  assert not learner.fit_plausible() and controller._coast_decel(32.0) is None
+  assert not learner.fit_plausible() and controller._coast_decel(32.0) == pytest.approx(0.55)  # used clamped, not off

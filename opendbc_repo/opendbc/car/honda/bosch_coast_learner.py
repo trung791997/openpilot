@@ -167,17 +167,35 @@ class CivicCoastLearner:
     return self.samples >= TRUST_SAMPLES
 
   def fit_plausible(self) -> bool:
-    """The fit is trusted and physical over the whole span MIN_V..COAST_MAX_V (see PLAUSIBLE_T_MIN / PLAUSIBLE_C2_MIN)."""
+    """Diagnostic only: the raw fit is trusted and physical over the whole span MIN_V..COAST_MAX_V (see PLAUSIBLE_T_MIN /
+    PLAUSIBLE_C2_MIN). Since 2026-12-15 this no longer switches coast off; usable_decel() corrects a fit that fails it."""
     if not self.trusted or not math.isfinite(self.c2) or self.c2 < PLAUSIBLE_C2_MIN:
       return False
     return all(PLAUSIBLE_T_MIN <= self.model_decel(v) <= decel_max(v) + 1e-9 for v in (MIN_V, COAST_MAX_V))
 
   def freeze_plausible(self) -> bool:
-    """Decide plausibility once and hold it for the drive (called from load() and from set_coast(True)). Learning goes on and is
-    persisted, but it never changes this decision: a fit that drifts across the line mid-drive neither switches coast on nor off,
-    and a fit that was untrusted or implausible at load stays off until the next drive (the next load())."""
-    self._plausible = self.fit_plausible()
+    """Decide once whether coast may run this drive and hold it (called from load() and from set_coast(True)). Learning goes on
+    and is persisted, but never changes this decision. Coast runs when the learner is trusted and its numbers are finite; a raw fit
+    outside the physical envelope is no longer a reason to switch coast off (that left Peter's car with no coast for 5 drives in a
+    row on a fit of c2 = -8.7e-5 while his own samples fit c2 = -4.7e-5): usable_decel() pulls it back inside, never upward."""
+    self._plausible = bool(self.trusted and math.isfinite(self.c0) and math.isfinite(self.c2))
     return self._plausible
+
+  def _edge_decels(self):
+    """(T at MIN_V, T at COAST_MAX_V) of the fit made usable: each end clamped to [PLAUSIBLE_T_MIN, decel_max], and a slope steeper
+    than PLAUSIBLE_C2_MIN fixed by lowering the low-speed end (never raising anything: a lower decel only brakes earlier)."""
+    t_lo = min(max(self.model_decel(MIN_V), PLAUSIBLE_T_MIN), decel_max(MIN_V))
+    t_hi = min(max(self.model_decel(COAST_MAX_V), PLAUSIBLE_T_MIN), decel_max(COAST_MAX_V))
+    max_drop = -PLAUSIBLE_C2_MIN * (COAST_MAX_V ** 2 - MIN_V ** 2)
+    if t_lo - t_hi > max_drop:
+      t_lo = t_hi + max_drop
+    return t_lo, t_hi
+
+  def usable_decel(self, v_ego: float) -> float:
+    t_lo, t_hi = self._edge_decels()
+    v = min(max(v_ego, MIN_V), COAST_MAX_V)
+    w = (v * v - MIN_V ** 2) / (COAST_MAX_V ** 2 - MIN_V ** 2)
+    return t_lo * (1.0 - w) + t_hi * w
 
   @property
   def active(self) -> bool:
@@ -189,11 +207,11 @@ class CivicCoastLearner:
     return self._tl * (1.0 - w) + self._th * w
 
   def coast_decel(self, v_ego: float):
-    """Model decel for use: None unless the frozen decision (freeze_plausible) says trusted and plausible over the span (coast
-    stays off), else the live model with v held to MIN_V..COAST_MAX_V."""
+    """Model decel for use: None unless the frozen decision (freeze_plausible) says trusted (coast stays off), else the fit made
+    usable (usable_decel: ends clamped, slope floor applied by lowering, v held to MIN_V..COAST_MAX_V)."""
     if not self._plausible:
       return None
-    return self.model_decel(min(max(v_ego, MIN_V), COAST_MAX_V))
+    return self.usable_decel(v_ego)
 
   @property
   def c2(self) -> float:

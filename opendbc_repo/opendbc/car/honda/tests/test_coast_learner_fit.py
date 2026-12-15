@@ -54,7 +54,7 @@ def test_town_only_fit_is_held_at_the_span_edges_outside_8_to_32():
     ln.freeze_plausible()
     d = ln.coast_decel(28.0)
     if d is not None:
-      assert d == ln.model_decel(28.0) and ln.coast_decel(40.0) == ln.model_decel(32.0) and ln.coast_decel(5.0) == ln.model_decel(8.0)
+      assert d == ln.usable_decel(28.0) and ln.coast_decel(40.0) == ln.usable_decel(32.0) and ln.coast_decel(5.0) == ln.usable_decel(8.0)
 
 
 def test_fresh_learner_has_no_coast():

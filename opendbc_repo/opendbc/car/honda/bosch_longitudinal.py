@@ -681,7 +681,7 @@ class BoschLongitudinal:
       return braking
     coast_force = None
     coast_decel = self._coast_decel(v_ego) if not stopping and v_ego >= BOSCH_A_COAST_MIN_V else None
-    if coast_decel is not None:  # None = this car's learner is not trusted or not plausible: coast is off (no table fallback)
+    if coast_decel is not None:  # None = this car's learner is not trusted: coast is off (no table fallback)
       wind_factor = self.civic_learner.windfactor if self.civic_learner is not None else self.bosch_wind_factor
       coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, coast_decel)
     braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, v_ego, self.accel, coast_force,
@@ -720,8 +720,8 @@ class BoschLongitudinal:
 
   def _coast_decel(self, v_ego):
     """Total zero-pedal decel for the brake edge: None (coast off) unless the learner's frozen decision (decided at load and at
-    set_coast, CivicCoastLearner.freeze_plausible) is trusted and plausible over 8..32 m/s, then the live fit clamped to
-    decel_max(v) (0.35 at 8 m/s .. 0.55 at 32). No per-drive speed coverage is required."""
+    set_coast, CivicCoastLearner.freeze_plausible) says trusted, then the fit made usable over 8..32 m/s (ends clamped, a steep
+    negative slope fixed by lowering) and clamped to decel_max(v) (0.35 at 8 m/s .. 0.55 at 32). No per-drive coverage is required."""
     learner = self.coast_learner
     if learner is None:
       return None

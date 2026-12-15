@@ -32,22 +32,19 @@ def test_plausible_fit_drifting_implausible_mid_drive_does_not_toggle_coast():
   assert ln.active
 
 
-def test_implausible_fit_drifting_plausible_mid_drive_stays_off_until_the_next_drive():
+def test_implausible_trusted_fit_coasts_and_the_decision_is_held_through_a_drift():
   controller = make_t(trusted=False)
   ln = controller.coast_learner
   ln.load(0.3773, -1.9342e-4, 1584)
   controller.set_coast(True)
-  assert not ln.active
+  assert ln.active and not ln.fit_plausible()  # used corrected, not switched off
   cc, cs = frame()
   for i in range(200):
     if i == 50:
       ln._tl, ln._th = 0.22, 0.45
       assert ln.fit_plausible()
     controller.update(cc, cs, COAST_ACCEL)
-    assert not controller.coast_in and controller._coast_decel(15.0) is None
-  # the next drive: load() decides again, from the stored state
-  ln.load(*ln.state())
-  assert ln.active
+    assert controller.coast_in and controller._coast_decel(15.0) is not None
 
 
 def test_untrusted_learner_that_becomes_trusted_mid_drive_stays_off():
