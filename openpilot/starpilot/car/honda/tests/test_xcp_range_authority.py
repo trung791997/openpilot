@@ -452,3 +452,22 @@ def test_always_on_stability_flags_stay_true(monkeypatch):
   for name in ('LEAD_STAB_BLEND_RESET', 'LEAD_STAB_VISION_HYST', 'LEAD_STAB_XCP_HYST', 'LEAD_STAB_DWELL', 'LEAD_STAB_STOP_BOUND',
                'XCP_RANGE_AUTHORITY', 'XCP_LOWSPEED_NEARER', 'LEAD_STAB_XCP_RELEASED_NO_REENTRY'):
     assert getattr(radar_mod, name) is True, name
+
+
+def test_same_source_xcp_farther_jump_is_blended():
+  xr = XcpRangeAuthority()
+  tracks = {7: xcp_track(d=35.98)}
+  assert run(xr, [lead(35.98, radar=True), {'present': False}], tracks, None)[0]['dRel'] == pytest.approx(35.98)
+  # Sudden +5.90 m farther jump on the same locked XCP slot ramps over XCP_RANGE_BLEND_FRAMES.
+  out = [run(xr, [lead(41.88, radar=True), {'present': False}], tracks, None)[0]['dRel'] for _ in range(XCP_RANGE_BLEND_FRAMES)]
+  assert out[0] == pytest.approx(35.98 + (41.88 - 35.98) / XCP_RANGE_BLEND_FRAMES)
+  assert all(b > a for a, b in zip(out, out[1:], strict=False))
+  assert out[-1] == pytest.approx(41.88)
+
+
+def test_same_source_xcp_nearer_jump_is_immediate():
+  xr = XcpRangeAuthority()
+  tracks = {7: xcp_track(d=41.88)}
+  assert run(xr, [lead(41.88, radar=True), {'present': False}], tracks, None)[0]['dRel'] == pytest.approx(41.88)
+  # A nearer jump is never delayed by the farther-step blend.
+  assert run(xr, [lead(35.98, radar=True), {'present': False}], tracks, None)[0]['dRel'] == pytest.approx(35.98)

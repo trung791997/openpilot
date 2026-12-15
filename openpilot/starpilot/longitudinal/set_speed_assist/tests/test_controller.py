@@ -116,7 +116,7 @@ class TestController(unittest.TestCase):
   def test_never_lowers_the_model(self):
     # over the set speed, braking or a bend ahead: the e2e candidate is the model's or above
     for sm, a_model, a_cruise in [(build_sm(V_EGO), 0.2, -0.5), (build_sm(V_EGO), -1.5, A_CRUISE),
-                                  (build_sm(V_EGO, yaw_rate=bend_ahead(2.)), 0., A_CRUISE)]:
+                                  (build_sm(V_EGO, yaw_rate=bend_ahead(2.5)), 0., A_CRUISE)]:
       ctl = self.settled()
       for _ in range(200):
         self.assertGreaterEqual(run(ctl, 1, sm, a_model=a_model, a_cruise=a_cruise), a_model)
@@ -216,7 +216,7 @@ class TestController(unittest.TestCase):
     self.assertLessEqual(max(np.abs(np.diff(fades))), 0.05 + 1e-9)  # 1 m of 100 per step
 
   def test_a_bend_ahead_fades_the_lift(self):
-    for lat, fade in ((0.4, 1.), (0.8, 0.5), (1.2, 0.)):
+    for lat, fade in ((1.0, 1.), (1.85, 0.5), (2.5, 0.)):
       with self.subTest(lat=lat):
         ctl = new_controller()
         run(ctl, SETTLE_FRAMES, build_sm(V_EGO, yaw_rate=bend_ahead(lat)))
@@ -231,14 +231,14 @@ class TestController(unittest.TestCase):
         ctl = self.settled(a_cruise=a_cruise)
         lifts = [ctl.lift]
         for i in range(200):
-          lat = 0.9 if i % 2 else 0.7
+          lat = 2.025 if i % 2 else 1.675
           lifts.append(run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(lat)), a_cruise=a_cruise))
         self.assertLessEqual(max(np.abs(np.diff(lifts))), c.FADE_JERK * DT + 1e-9)
         self.assertTrue(0.25 * a_cruise - 1e-9 <= ctl.lift <= 0.75 * a_cruise + 1e-9)  # inside the flicker's fades
 
   def test_bend_ahead_eases_the_lift_off_on_the_jerk_budget(self):
     ctl = self.settled(a_cruise=1.5)
-    lifts = [run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(1.2)), a_cruise=1.5) for _ in range(SETTLE_FRAMES)]
+    lifts = [run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(2.5)), a_cruise=1.5) for _ in range(SETTLE_FRAMES)]
     self.assertAlmostEqual(lifts[0], 1.5 - c.FADE_JERK * DT, places=6)
     self.assertEqual(lifts[-1], 0.)
 

@@ -35,6 +35,7 @@ _LEAD_ACCEL_TAU = 0.6
 #     really brakes harder than -3 m/s^2 is extrapolated at -3; its real slowdown still arrives through vLead/dRel.
 BOSCH_A_LEAD_ACCEL_TAU_MIN = 0.3
 BOSCH_A_LEAD_ACCEL_MIN = -3.0
+BOSCH_A_LEAD_ACCEL_MAX = 3.0
 V_EGO_STATIONARY = 4.0
 HONDA_BOSCH_A_LOW_SPEED_MIN_COUNT = 3
 HONDA_BOSCH_A_CHALLENGER_STALE_CYCLES = 2
@@ -204,6 +205,7 @@ XCP_TRAILER_OFFSET_M = 434.0 / 128.0
 #     state is carried over, never reseeded from the bank (C-015). Without vision agreement nothing new happens; XCP never creates a lead.
 XCP_RANGE_AUTHORITY = True
 XCP_RANGE_BLEND_FRAMES = 10
+XCP_RANGE_FARTHER_STEP_BLEND_M = 3.5  # blend same-source XCP jumps farther by more than this (m); never delays nearer targets
 #   XCP_BLEND_SKIP_NEARER (replay-only variant, default False = the blend above unchanged): a handoff whose new source reads NEARER than the
 #     currently published dRel by more than XCP_BLEND_SKIP_MARGIN_M jumps to the new source at once (the blend would delay the planner seeing
 #     the closer lead by up to 0.5 s); farther or near-equal handoffs keep the blend.
@@ -253,7 +255,7 @@ LEAD_STAB_STOP_BOUND = True    # rule R2: stopped behind a vision-confirmed lead
 #     kinematic fields change; dRel, yRel, the point and the lead itself are untouched (D-041/D-042: a bound-free smoothing, nothing deleted or coasted).
 # Replay only (default off): keep a locked XCP match alive past the dd/dy exit gates while its op_track_id link to the camera track was seen
 # within LEAD_STAB_XCP_LINK_GRACE_S (OoLogan R1 t=242.3: slot 34 measured, camera point 8-12 m nearer, gates dropped it, vRel fell back to the camera list).
-LEAD_STAB_XCP_LINK_KEEP: bool = True   # code master switch; only active when the LeadHandoffBlend toggle is on (default off)
+LEAD_STAB_XCP_LINK_KEEP: bool = True   # code master switch; only active when the LeadHandoffBlend toggle is on (default on)
 LEAD_STAB_XCP_LINK_GRACE_S = 1.0
 LEAD_STAB_XCP_LINK_KIN_AGE_MS = 150.0
 LEAD_STAB_XCP_LINK_DD_ABS_M = 12.5
@@ -266,7 +268,7 @@ LEAD_STAB_XCP_LINK_NEARER_M = 2.0
 LEAD_STAB_XCP_LINK_INPATH_Y_M = 1.8
 LEAD_STAB_XCP_LINK_AGREE_ABS_M = 3.0
 LEAD_STAB_XCP_LINK_AGREE_FRAC = 0.08
-LEAD_STAB_KIN_BLEND: bool = True       # code master switch; only active when the LeadHandoffBlend toggle is on (default off)
+LEAD_STAB_KIN_BLEND: bool = True       # code master switch; only active when the LeadHandoffBlend toggle is on (default on)
 LEAD_STAB_KIN_BLEND_FRAMES = 8
 LEAD_STAB_KIN_ARM_FRAMES = 12
 LEAD_STAB_KIN_STEP_V = 0.5
@@ -612,7 +614,7 @@ class Track:
       self.aLeadTau.x = max(self.aLeadTau.x, BOSCH_A_LEAD_ACCEL_TAU_MIN)
       self.cnt += 1
     # Published value only; the KF accel state (and the tau decision above) keep the unclamped estimate.
-    self.aLeadK = max(self.aLeadK, BOSCH_A_LEAD_ACCEL_MIN)
+    self.aLeadK = min(max(self.aLeadK, BOSCH_A_LEAD_ACCEL_MIN), BOSCH_A_LEAD_ACCEL_MAX)
 
   def get_RadarState(self, model_prob: float = 0.0):
     return {
@@ -932,7 +934,8 @@ class XcpRangeAuthority:
       br['sig'], br['ts'] = sig, ts
     mem['y'] = xy
     self.active[index] = True
-    return {'dRel': xd, 'yRel': xy, 'vRel': xv, 'vLead': v_lead, 'vLeadK': float(br['kf'].v), 'aLeadK': max(float(br['kf'].a), BOSCH_A_LEAD_ACCEL_MIN),
+    return {'dRel': xd, 'yRel': xy, 'vRel': xv, 'vLead': v_lead, 'vLeadK': float(br['kf'].v),
+            'aLeadK': min(max(float(br['kf'].a), BOSCH_A_LEAD_ACCEL_MIN), BOSCH_A_LEAD_ACCEL_MAX),
             'aLeadTau': mem['tau'], 'present': True, 'deprecated': {'fcw': False}, 'modelProb': float(lead.get('modelProb', 0.0)),
             'radar': True, 'radarTrackId': mem['id']}
 
@@ -954,13 +957,16 @@ class XcpRangeAuthority:
     return min(xcp_d, vision_d)
 
   @staticmethod
-  def _step(st: dict[str, Any], src: str, d_target: float) -> float:
+  def _step(st: dict[str, Any], src: str, d_target: float, *, blend_farther_step: bool = False) -> float:
     """One cycle of the source-handoff blend on state `st` (src / n / start_d / last_d); returns the published dRel."""
     if src != st['src'] and st['src'] != 'none':
       st['n'] = 0
       st['start_d'] = st['last_d']
       if XCP_BLEND_SKIP_NEARER and d_target < st['last_d'] - XCP_BLEND_SKIP_MARGIN_M:
         st['n'] = XCP_RANGE_BLEND_FRAMES  # nearer new source: no blend, publish it now
+    elif blend_farther_step and st['src'] != 'none' and st['n'] >= XCP_RANGE_BLEND_FRAMES and d_target - st['last_d'] > XCP_RANGE_FARTHER_STEP_BLEND_M:
+      st['n'] = 0
+      st['start_d'] = st['last_d']
     st['src'] = src
     d = d_target
     if st['n'] < XCP_RANGE_BLEND_FRAMES:
@@ -1011,8 +1017,9 @@ class XcpRangeAuthority:
     d_g = self._guard_d(index, lead, model_leads, model_v_ego) if src == 'xcp' else None
     self.guard[index] = d_g is not None
     self.src[index] = src
-    d_ref = self._step(ref, src, d_x)  # what the authority publishes without the guard
-    d = self._step(pub, src + '+guard' if d_g is not None else src, d_x if d_g is None else d_g)
+    xcp_step_blend = src == 'xcp' and not self.active[index]
+    d_ref = self._step(ref, src, d_x, blend_farther_step=xcp_step_blend)  # what the authority publishes without the guard
+    d = self._step(pub, src + '+guard' if d_g is not None else src, d_x if d_g is None else d_g, blend_farther_step=xcp_step_blend)
     d = min(d, d_ref)  # a bound: never farther than the authority alone
     pub['last_d'] = d
     if d != d_x:
@@ -1734,7 +1741,7 @@ class BoschALeadPolicy:
             and (kin_poll_ts_int - track.xcp_last_kin_ts_ns) >= int(XCP_ASSIST_KF_MAX_DT_S * 1e9)
           )
           if handoff:
-            init_a = float(track.base_kf.x[ACCEL][0]) if track.cnt > 0 else 0.0
+            init_a = min(max(float(track.base_kf.x[ACCEL][0]), BOSCH_A_LEAD_ACCEL_MIN), BOSCH_A_LEAD_ACCEL_MAX) if track.cnt > 0 else 0.0
             track.xcp_var_kf.reset(v_lead_raw, init_a)
             track.kf.set_x([[float(v_lead_raw)], [init_a]])
             track.xcp_slot_key = slot_key
@@ -1778,7 +1785,8 @@ class BoschALeadPolicy:
             track.aLeadK = XCP_ASSIST_LATCH_GUARD_ACCEL
         else:
           if track.xcp_active:
-            track.kf.set_x([[float(track.base_kf.x[SPEED][0])], [float(track.base_kf.x[ACCEL][0])]])
+            base_a = min(max(float(track.base_kf.x[ACCEL][0]), BOSCH_A_LEAD_ACCEL_MIN), BOSCH_A_LEAD_ACCEL_MAX)
+            track.kf.set_x([[float(track.base_kf.x[SPEED][0])], [base_a]])
             track.xcp_active = False
             track.last_xcp_match = None
             track.xcp_slot_key = None

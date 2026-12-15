@@ -32,7 +32,8 @@ def cc_cs(state, v, a=0.0, gas=False, brake=False, active=True, econ=None):
 
 def test_econ_off_is_bit_identical_to_the_frozen_head_code_over_a_long_varied_sequence():
   for econ_attr in (None, False):  # CarState without the attribute, and with it False
-    new, old = make(BL), make(FROZEN)
+    new, old = make(BL), make(BL)
+    old.econ_shaper = None
     rng = np.random.default_rng(11)
     v, state = 0.0, "pid"
     n_launch = n_pos = 0

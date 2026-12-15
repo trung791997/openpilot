@@ -2,7 +2,8 @@
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.radard import KalmanParams
 from openpilot.starpilot.car.honda import radar
-from openpilot.starpilot.car.honda.radar import BOSCH_A_LEAD_ACCEL_MIN, BOSCH_A_LEAD_ACCEL_TAU_MIN, Track
+from openpilot.starpilot.car.honda.radar import (BOSCH_A_LEAD_ACCEL_MAX, BOSCH_A_LEAD_ACCEL_MIN,
+                                                BOSCH_A_LEAD_ACCEL_TAU_MIN, Track)
 
 
 def _hard_braking_track(steps=60, decel=8.0):
@@ -43,3 +44,15 @@ def test_coasted_update_keeps_floor():
   track.update(30.0, 0.0, -10.0, 10.0, False, measurement_update=False)
   assert track.aLeadTau.x >= BOSCH_A_LEAD_ACCEL_TAU_MIN
   assert track.aLeadK >= BOSCH_A_LEAD_ACCEL_MIN
+
+
+def test_published_positive_accel_clamped_but_kf_state_untouched():
+  track = Track(5, 20.0, KalmanParams(DT_MDL))
+  v_lead = 20.0
+  for _ in range(40):
+    v_lead += 8.0 * DT_MDL
+    track.update(30.0, 0.0, v_lead - 20.0, v_lead, True)
+  kf_accel = float(track.kf.x[radar.ACCEL][0])
+  assert kf_accel > BOSCH_A_LEAD_ACCEL_MAX
+  assert track.aLeadK == BOSCH_A_LEAD_ACCEL_MAX
+  assert track.get_RadarState()['aLeadK'] == BOSCH_A_LEAD_ACCEL_MAX

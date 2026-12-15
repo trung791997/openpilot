@@ -1,7 +1,8 @@
-"""Opt-in gate for the lead-handoff blend (LEAD_STAB_KIN_BLEND + LEAD_STAB_XCP_LINK_KEEP incl. its agreement gate) in radar.py.
+"""Default-on gate for the lead-handoff blend (LEAD_STAB_KIN_BLEND + LEAD_STAB_XCP_LINK_KEEP incl. its agreement gate) in radar.py.
 
-Replay-tested only, not road tested. It needs the XCP assist (LINK_KEEP is an XCP match feature and KIN_BLEND lives in the XCP
-range authority), so it is only offered where XCP Radar Assist is. radard reads it once at start, like the XCP assist.
+Default ON when XCP Radar Assist is enabled (`b"0"` turns it off). It needs the XCP assist (LINK_KEEP is an XCP match
+feature and KIN_BLEND lives in the XCP range authority), so it is only offered where XCP Radar Assist is. radard reads it
+once at start, like the XCP assist.
 """
 
 from openpilot.starpilot.car.honda.xcp_radar_assist import capability as _assist_capability, enabled as _assist_enabled
@@ -21,11 +22,11 @@ def capability(cp, params=None) -> tuple | None:
 
 
 def enabled(params, cp) -> bool:
-  """Fail-closed runtime gate: XCP assist on for this vehicle AND an exact saved b'1'."""
+  """Fail-closed runtime gate: XCP assist on for this vehicle AND unset (default "1") or exact saved b'1'."""
   if params is None or not _assist_enabled(params, cp):
     return False
   try:
     raw, readable = read_saved(params, KEY, 8)
   except (OSError, TypeError, ValueError):
     return False
-  return bool(readable and raw == b"1")
+  return bool(readable and raw in (None, b"1"))

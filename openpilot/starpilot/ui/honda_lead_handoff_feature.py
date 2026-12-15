@@ -24,10 +24,10 @@ class HondaLeadHandoffFeature:
       FeatureRow(
         KEY,
         LABEL,
-        ("On" if raw == b"1" else "Off") if valid else "Invalid saved choice",
+        ("Off" if raw == b"0" else "On") if valid else "Invalid saved choice",
         source=raw,
         choices=("Off", "On") if valid else (),
-        default_value="Off",
+        default_value="On",
         capability=binding,
         vehicle_fingerprint=self.owner.vehicle_fingerprint(),
         available=valid and self.owner.authority("preferences"),

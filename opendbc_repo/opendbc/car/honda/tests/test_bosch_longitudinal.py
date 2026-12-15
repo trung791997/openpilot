@@ -528,3 +528,45 @@ def test_set_launch_tune_applies_the_preference():
   civic = owner(CAR.HONDA_CIVIC_BOSCH)
   civic.set_launch_tune(True)
   assert not civic.launch_tune_enabled
+
+
+@pytest.mark.parametrize("coast", (False, True))
+def test_civic_mild_downhill_positive_accel_does_not_brake(coast):
+  from opendbc.car.honda import bosch_coast_learner as BCL
+  controller = owner(CAR.HONDA_CIVIC_BOSCH)
+  if coast and controller.coast_learner is not None:
+    controller.coast_learner.load(BCL.DEFAULT_C0, BCL.DEFAULT_C2, BCL.TRUST_SAMPLES)
+  controller.set_coast(coast)
+  controller.observe_orientation((0.0, math.radians(-2.0), 0.0))
+  cc, cs = inputs(speed=29.0)
+  for req in (0.05, 0.10, 0.20):
+    accel, _, _, braking = controller.update(cc, cs, req)
+    assert accel > 0.0
+    assert not braking
+
+
+def test_brake_edge_never_enters_or_keeps_braking_on_positive_accel():
+  from opendbc.car.honda.bosch_longitudinal import BOSCH_A_BRAKE_MIN_HOLD_S, BoschABrakeEdge
+  edge = BoschABrakeEdge(0.02)
+  # Positive non-stopping accel cannot start a brake request even if pedal force is below brake_on
+  assert not edge.update(-0.30, False, True, v_ego=29.0, accel=0.20)
+  # Hold past minimum hold time on a real brake request, then positive accel releases even if pedal force <= brake_release
+  for _ in range(int(BOSCH_A_BRAKE_MIN_HOLD_S / 0.02) + 2):
+    assert edge.update(-0.50, False, True, v_ego=29.0, accel=-0.50)
+  assert not edge.update(-0.30, False, True, v_ego=29.0, accel=0.20)
+
+
+def test_civic_gas_learner_keeps_flat_coast_force():
+  from opendbc.car.honda.bosch_longitudinal import CIVIC_FLAT_COAST_SHIFT
+  controller = owner(CAR.HONDA_CIVIC_BOSCH)
+  cc, cs = inputs(speed=29.0)
+  seen = []
+  orig_update = controller.civic_learner.update
+  def spy(*args, **kwargs):
+    seen.append((args, kwargs))
+    return orig_update(*args, **kwargs)
+  controller.civic_learner.update = spy
+  accel, _, gas_pedal_force, braking = controller.update(cc, cs, 0.10)
+  assert not braking
+  assert gas_pedal_force == pytest.approx(accel + CIVIC_FLAT_COAST_SHIFT)
+  assert len(seen) == 1 and seen[0][0][2] == pytest.approx(gas_pedal_force) and seen[0][0][3] == 0.0

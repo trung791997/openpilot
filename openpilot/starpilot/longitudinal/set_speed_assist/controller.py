@@ -82,8 +82,8 @@ FULL_SPEED = 8.0  # m/s
 # The model's acceleration wanders +-0.15 m/s^2 below 0.3 Hz in cruise and settles near -0.05..-0.1
 # at the set speed, where it pushes back toward its own pace; the gain ramps below both.
 GAIN_BP = [-0.3, -0.1]  # m/s^2
-# No lift where the road ahead bends harder than this at the current speed.
-FADE_LAT_BP = [0.6, 1.0]  # m/s^2
+# Gentle highway bends (<= 1.5 m/s^2) keep full lift; tighter bends fade out to zero before curve speed acts.
+FADE_LAT_BP = [1.5, 2.2]  # m/s^2
 HORIZON = 10.0  # s
 # The planned slowdown, read through GAIN_BP as its mean over HORIZON: the plan ending 1-3 m/s under
 # the current speed (its far end flickers by about 1 m/s on a straight road), or a lead closing this

@@ -35,6 +35,7 @@ def make(identity=CAR.HONDA_CIVIC_BOSCH, coast=True, trusted=True):
 def step(controller, f, v, gas=100.0, stopping=False, active=True, pedal=False):
   """One call of the braking decision with a given pedal force and a nonzero gas command; returns braking."""
   controller.gas = gas
+  controller.accel = 0.0
   return controller._update_braking(f, stopping, active, v, pedal)
 
 
@@ -64,9 +65,9 @@ class Before:
     elif self.braking:
       held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and f <= BOSCH_A_BRAKE_HOLD_ESCAPE
       near_stop_hold = v_ego < BOSCH_A_NEAR_STOP_HOLD_V and accel <= BOSCH_A_NEAR_STOP_GO_ACCEL
-      self.braking = near_stop_hold or held or f <= BOSCH_BRAKE_FORCE_RELEASE
+      self.braking = near_stop_hold or held or (accel <= 0.0 and f <= BOSCH_BRAKE_FORCE_RELEASE)
     else:
-      self.braking = f < BOSCH_A_BRAKE_FORCE_ON
+      self.braking = accel <= 0.0 and f < BOSCH_A_BRAKE_FORCE_ON
     if self.braking:
       self.hold_s = self.hold_s + self.dt if was_braking else 0.0
       self.release_s = math.inf

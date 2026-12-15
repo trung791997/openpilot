@@ -109,7 +109,7 @@ def test_wrong_high_learned_decel_still_brakes_once_the_request_passes_the_real_
         f" brake {late:.2f}s after the request passed -{REAL_DECEL}")
   # the car already slows at REAL_DECEL, so a request that is not harder than that is met by the coast; the brake must be in by
   # the time the request is 0.1 m/s^2 harder than what the car does anyway (stock threshold -0.24 plus a 0.26 margin)
-  assert fix_req >= -0.5 and late <= 0.3
+  assert fix_req >= BL.BOSCH_A_COAST_BRAKE_ON_FLOOR - jerk * FRAME_DT - 1e-9 and late <= 0.3
 
 
 # --- issue 8: a steady request of -0.6 at highway speed must brake even with a wrong-high learned T(32) = 0.549 ---
@@ -238,15 +238,17 @@ def _spy(monkeypatch):
 def test_civic_flat_25ms_brakes_on_the_first_tick_with_request_at_minus_0_5(monkeypatch):
   calls = _spy(monkeypatch)
   results = {}
+  wind_offset = None
   for request in (-0.49, -0.499, -0.501, -0.6):
     controller = make(coast=True)
+    wind_offset = BL.get_honda_bosch_wind_brake_mps2(25.0) * controller.civic_learner.windfactor
     _wrong_high(controller)
     cc, cs = frame(v=25.0, a_ego=-REAL_DECEL)
     results[request] = controller.update(cc, cs, request)[3]
   assert results == {-0.49: False, -0.499: False, -0.501: True, -0.6: True}
   assert len(calls) == 4
-  for a, _ in calls:  # the values passed are the terms of gas_pedal_force: offset = the Civic shift (wind zeroed), hill 0
-    assert a[6] == BL.CIVIC_FLAT_COAST_SHIFT and a[7] == 0.0
+  for a, _ in calls:  # the values passed to the brake edge are in the wind-consistent domain
+    assert a[6] == pytest.approx(wind_offset) and a[7] == 0.0
 
 
 @pytest.mark.parametrize("identity", (BL.CAR.HONDA_CIVIC_BOSCH, BL.CAR.HONDA_CRV_5G))
@@ -260,10 +262,10 @@ def test_values_passed_to_the_edge_are_the_terms_of_gas_pedal_force(monkeypatch,
   a, k = calls[0]
   assert not k
   edge_force, offset, hill = a[0], a[6], a[7]
-  assert edge_force == force
   assert hill == math.sin(pitch) * ACCELERATION_DUE_TO_GRAVITY
-  assert force == accel + hill + offset
+  assert offset == pytest.approx(BL.get_honda_bosch_wind_brake_mps2(25.0) * controller.civic_learner.windfactor) and offset > 0.0
+  assert edge_force == pytest.approx(accel + hill + offset)
   if identity == BL.CAR.HONDA_CIVIC_BOSCH:
-    assert offset == BL.CIVIC_FLAT_COAST_SHIFT  # wind term zeroed at v >= 8
-  else:  # CR-V 5G: its own wind term, no flat-coast shift
-    assert offset == BL.get_honda_bosch_wind_brake_mps2(25.0) * controller.civic_learner.windfactor and offset > 0.0
+    assert force == accel + hill + BL.CIVIC_FLAT_COAST_SHIFT  # gas_pedal_force keeps flat-coast for the gas learner
+  else:  # CR-V 5G: same force on both gas and brake paths
+    assert force == edge_force

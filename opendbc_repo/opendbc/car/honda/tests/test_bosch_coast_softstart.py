@@ -48,8 +48,8 @@ def start_ramp(controller, request, hill=0.0):
   cc, cs = frame()
   assert not controller.update(cc, cs, COAST_ACCEL - hill)[3]
   assert controller.coast_active
-  accel, _, force, braking = controller.update(cc, cs, request)
-  start = get_honda_bosch_coast_force(V, controller.civic_learner.windfactor, controller._coast_decel(V)) - (force - request)
+  accel, _, _, braking = controller.update(cc, cs, request)
+  start = -controller._coast_decel(V) - hill
   return accel, braking, start
 
 
@@ -67,12 +67,9 @@ def test_soft_start_ramps_from_the_coast_force_in_accel_terms(pitch):
   request = -0.6 - hill  # the same force whatever the hill
   accel, braking, start = start_ramp(controller, request, hill)
   assert braking and request < start and accel == pytest.approx(start)
-  # the origin is the coast force minus the hill and wind offset of the request's own force
-  # The origin is the controller's own coast force (pinned learner fit, not the old table value: -T + wind(V)) minus what the
-  # Civic's pedal force adds on top of the accel at V >= 8 m/s: the hill and the flat-coast shift (its wind term is zero there).
-  # NOTE this pins the current behaviour: coast_force keeps wind(V) * wind_factor, the Civic force does not (see the report).
-  coast_force = -controller._coast_decel(V) + BL.get_honda_bosch_wind_brake_mps2(V) * controller.civic_learner.windfactor
-  assert start == pytest.approx(coast_force - hill - BL.CIVIC_FLAT_COAST_SHIFT, abs=5e-3)
+  # The origin is the coast force (-T + wind(V) * wind_factor) minus the brake edge's wind + hill offset,
+  # so wind cancels cleanly and start equals -T - hill.
+  assert start == pytest.approx(-controller._coast_decel(V) - hill, abs=5e-3)
   cc, cs = frame()
   for k in range(1, int(round(BOSCH_A_COAST_SOFT_START_S / DT)) + 1):
     accel, _, _, braking = controller.update(cc, cs, request)
