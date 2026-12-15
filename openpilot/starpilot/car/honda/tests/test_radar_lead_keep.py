@@ -151,3 +151,40 @@ def test_next_lane_edge_track_is_not_kept():
   # Route 7b i5143 shape: box truck in the next lane at yRel -1.48 was kept under the first 1.5 m bound.
   track = make_track(39, d_rel=36.0, y_rel=-1.48, v_rel=-7.1, cnt=342, v_ego=17.7)
   assert match_vision_to_track(17.7, make_lead(x=70.0, v=17.7 - 2.0), {39: track}, preferred_track_id=39) is None
+
+
+def test_turning_lead_outside_lane_with_far_offset_vision_is_not_kept():
+  # Route 16c 4:05 shape: lead turned right out past KEEP_Y_MAX (yRel -1.27) while far vision V0 also had |y| >= 1.2.
+  track = make_track(37, d_rel=11.73, y_rel=-1.27, v_rel=-2.1, cnt=100, v_ego=12.0)
+  lead = make_lead(x=53.0, y=1.38, v=12.7, a=0.8)
+  assert match_vision_to_track(12.0, lead, {37: track}, preferred_track_id=37) is None
+
+
+def test_dwell_hold_does_not_resurrect_retired_preferred_track():
+  policy = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+  policy.ready = True
+  policy.v_ego = 12.0
+  track = make_track(37, d_rel=14.0, y_rel=-0.5, v_rel=-4.0, cnt=100, v_ego=12.0)
+  policy.tracks = {37: track}
+  rad = SimpleNamespace(lead_prob_filters=[SimpleNamespace(x=0.95), SimpleNamespace(x=0.0)], v_ego_hist=[12.0])
+  sm = {'modelV2': SimpleNamespace(leadsV3=[make_lead(x=14.0 + RADAR_TO_CAMERA, y=0.5, v=8.0),
+                                           make_lead(x=80.0, v=20.0, prob=0.0)]),
+        'carState': SimpleNamespace(standstill=False)}
+  # Establish track 37 as the published radar lead, then accumulate 2 gross-distance stale frames while still in lane.
+  policy.leads(sm, rad, 12.0)
+  policy.leads(sm, rad, 12.0)
+  assert policy.prev_lead_track_ids[0] == 37
+  track.yRel = -1.1
+  track.dRel = 11.5
+  track.vRel = 1.0
+  track.vLead = 13.0
+  sm['modelV2'].leadsV3[0] = make_lead(x=55.0, y=1.4, v=12.7, a=0.8)
+  policy.leads(sm, rad, 12.0)
+  policy.leads(sm, rad, 12.0)
+  assert policy.preferred_gross_distance_stale_counts[0] == 2
+  # Frame 5: track exits lane (yRel = -1.3) AND hits the 3rd gross-distance stale cycle so staleness retires
+  # prev_lead_track_ids[0] to -1. LEAD_STAB_DWELL holds track 37 for this cycle, and prev_lead_track_ids[0] must stay -1.
+  track.yRel = -1.3
+  policy.leads(sm, rad, 12.0)
+  assert policy.xcp_range.dwell_hold[0] is True
+  assert policy.prev_lead_track_ids[0] == -1

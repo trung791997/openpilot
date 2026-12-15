@@ -1109,11 +1109,11 @@ def match_vision_to_track(
     if track_matches_vision(preferred_track, lead, v_ego, dist_scale=0.4, dist_floor=8.0, vel_limit=13.0, y_std_scale=2.0, y_floor=1.5,
                            y_extra=LEAD_STAB_VISION_HYST_M if (preferred_hyst and LEAD_STAB_VISION_HYST) else 0.0):
       return preferred_track
-    # Keep a moving radar lead through a brief farther vision outlier; the policy bounds this grace.
-    # Not when vision puts the lead in our lane (|y| < KEEP_Y_MAX) and the track sits outside it: that is a different car,
-    # e.g. the next-lane box truck beside an on-centre vision lead that the 1.5 m floor alone kept (route 7b i5143).
-    next_lane = abs(lead.y[0]) < KEEP_Y_MAX <= abs(preferred_track.yRel)
-    if (preferred_track.vLead > 3.0 and not next_lane and not vision_braking_priority(preferred_track, lead) and
+    # Keep an in-lane moving radar lead through a brief farther vision outlier; the policy bounds this grace.
+    # Once the track itself sits outside KEEP_Y_MAX (e.g. a turning-off lead or next-lane box truck, route 7b i5143
+    # and route 16c 4:05), do not let the dist_scale=1.0 grace branch keep matching it to a farther vision lead.
+    if (preferred_track.vLead > 3.0 and abs(preferred_track.yRel) < KEEP_Y_MAX and
+        not vision_braking_priority(preferred_track, lead) and
         lead.x[0] - RADAR_TO_CAMERA > preferred_track.dRel and track_matches_vision(
                 preferred_track, lead, v_ego, dist_scale=1.0, dist_floor=8.0, vel_limit=13.0, y_std_scale=3.0, y_floor=1.5)):
       return preferred_track
@@ -1866,6 +1866,8 @@ class BoschALeadPolicy:
       output = self.xcp_range.apply(output, self.tracks, self._xcp_snapshot_now, float(radar.v_ego_hist[0]), leads, model_v_ego)
     self._stab_pub = [int(ld.get('radarTrackId', -1)) if ld.get('present', False) and ld.get('radar', False) else -1 for ld in output]
     for index, lead in enumerate(output):
+      if self.xcp_assist and XCP_RANGE_AUTHORITY and self.xcp_range.dwell_hold[index]:
+        continue
       if lead.get('present', False) and lead.get('radar', False):
         identifier = int(lead.get('radarTrackId', -1))
         if identifier != self.prev_lead_track_ids[index]:
