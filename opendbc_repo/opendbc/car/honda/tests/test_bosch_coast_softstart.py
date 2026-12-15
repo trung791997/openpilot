@@ -314,3 +314,16 @@ def test_set_coast_off_clears_the_soft_start_and_guard_state():
   assert controller.coast_a_ego is None and not controller.coast_active
 
 
+
+
+def test_downhill_hold_at_zero_request_coasts_with_coast_on_but_brakes_on_stock():
+  """Coast Downhills asks accel 0 on a descent. In force space coast holds the brake off to about a 4 % grade; stock brakes from about 2.5 %."""
+  from opendbc.car.honda import bosch_coast_learner as BCL
+  for coast, expect_brake in ((True, False), (False, True)):
+    controller = make(coast=coast, pitch=-0.04)
+    if coast:
+      controller.coast_learner.load(0.327, -4.7e-5, BCL.TRUST_SAMPLES)  # the car's own fit, flat about 0.31
+      assert controller.coast_learner.active
+    cc, cs = frame(v=20.0, a_ego=0.2)
+    braking = [controller.update(cc, cs, 0.0)[3] for _ in range(10)]
+    assert braking[-1] is expect_brake, (coast, braking)

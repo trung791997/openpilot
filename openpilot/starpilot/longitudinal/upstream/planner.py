@@ -18,6 +18,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
+from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downhill_speed_error
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -27,14 +28,16 @@ CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN,
-                     *, jerk_limit=True):  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
+                     *, jerk_limit=True, downhill_error=None):  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
   target_accel = np.clip(v_cruise - v_ego, a_min, ACCEL_MAX)
+  if downhill_error is not None:  # Coast Downhills: gravity may carry the car above set speed; never asks for gas
+    target_accel = np.clip(downhill_error, a_min, 0.)
   if not jerk_limit:
     return float(target_accel)
   j_cruise = np.interp(v_ego, J_CRUISE_BP, J_CRUISE_VALS)
   target_accel = float(np.clip(target_accel, min(a_cruise_prev, a_target_prev) - j_cruise * dt, a_cruise_prev + j_cruise * dt))
 
-  return target_accel
+  return min(target_accel, 0.) if downhill_error is not None else target_accel
 
 
 class LongitudinalPlanner:
@@ -83,6 +86,7 @@ class LongitudinalPlanner:
     # compat: upstream removed the throttle gate (#39097); nothing is gated now, so the constant keeps the field
     # longitudinalPlan.allowThrottle and planner_host's getattr(planner, 'allow_throttle') truthful (always True)
     self.allow_throttle = True
+    self.downhill_surplus_mps = 0.  # Coast Downhills allowance above set speed; plannerd refreshes it from the saved settings
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = init_a
@@ -172,9 +176,26 @@ class LongitudinalPlanner:
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
+    # Coast Downhills (same rule as the StarPilot planner, starpilot/longitudinal/downhill_coast.py): on a descent with nothing ahead,
+    # the speed error is held at zero up to the saved allowance above set speed, so gravity carries the car instead of the brakes.
+    downhill_error = None
+    cs_dh = sm['carState']
+    if (self.downhill_surplus_mps > 0. and self.CP.openpilotLongitudinalControl and sm['selfdriveState'].enabled and
+        not long_control_off and sm['carControl'].longActive and not reset_state and ceiling.effective_mps is None and
+        v_cruise == v_cruise_kph * CV.KPH_TO_MS and v_ego >= v_cruise >= 5. and not self.fcw and
+        not sm['controlsState'].forceDecel and not (output_should_stop_mpc or output_should_stop_e2e) and
+        getattr(self.mpc, 'solution_status', 0) == 0 and
+        not any(lead.present for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo)) and
+        not (cs_dh.standstill or cs_dh.gasPressed or cs_dh.brakePressed) and len(sm['carControl'].orientationNED) == 3 and
+        all(getattr(sm, 'valid', {}).get(s, False) and getattr(sm, 'alive', {}).get(s, False)
+            for s in ('carState', 'carControl', 'controlsState', 'radarState', 'modelV2'))):
+      limit = min(v_cruise + self.downhill_surplus_mps, V_CRUISE_MAX * CV.KPH_TO_MS)
+      downhill_error = downhill_speed_error(v_cruise, v_ego, cs_dh.aEgo, sm['carControl'].orientationNED[1], limit=limit, delay=action_t)
+
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
     # a_cruise_min is A_FORCE_DECEL_MIN only on forceDecel; v_cruise here is already after select_cruise_ceiling and the forceDecel zeroing
-    self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
+    self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min,
+                                   downhill_error=downhill_error)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     # Accel Boost (commaai per-personality boost): adds a bias and a gain on the model's accel to the e2e target while the plan
@@ -233,7 +254,7 @@ class LongitudinalPlanner:
       should_stop=bool(self.output_should_stop), v_ego=v_ego, standstill=bool(sm['carState'].standstill),
       reset_state=bool(reset_state))
     # ---- end BOSCH-A HOOK ----
-    self.output_a_target = np.clip(output_a_target, ACCEL_MIN, self.accel_ceiling)
+    self.output_a_target = np.clip(output_a_target, ACCEL_MIN, 0. if downhill_error is not None else self.accel_ceiling)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 

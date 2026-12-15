@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import time
 from collections import deque
 
 from opendbc.car.structs import car
@@ -32,6 +33,11 @@ def main():
   ldw = LaneDepartureWarning()
   from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
   longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP))
+  # Coast Downhills: the saved toggle and allowance are re-read about once a second (a change applies while driving).
+  from openpilot.starpilot.longitudinal.downhill_coast import read_surplus
+  downhill_available = bool(CP.openpilotLongitudinalControl and not (getattr(CP, 'passive', False) or getattr(CP, 'dashcamOnly', False) or
+                                                                    getattr(CP, 'notCar', False)))
+  downhill_next_ns = 0
   conditional = ConditionalPlannerHost(params) if feature_enabled(params, CP, 'conditional', os.environ) else None
   native_inputs = ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState']
   optional = ['deviceState', 'longitudinalPlan', 'starpilotRadarState', 'starpilotNavigation'] if conditional is not None else []
@@ -49,6 +55,9 @@ def main():
     while True:
       sm.update()
       if sm.updated['modelV2']:
+        if downhill_available and time.monotonic_ns() >= downhill_next_ns:
+          downhill_next_ns = time.monotonic_ns() + 1_000_000_000
+          longitudinal_planner.downhill_surplus_mps = read_surplus(params)
         longitudinal_planner.update(sm)
         if conditional is not None and 'REPLAY' not in os.environ:
           clocks = paired_clocks_ns()
