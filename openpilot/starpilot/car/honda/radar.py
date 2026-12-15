@@ -157,10 +157,15 @@ XCP_ALEAD_RATE = 15.0  # m/s^3
 # Plausibility gate (log-only; the slot's valid flag, no schema change). Evidence: on an evening drive the raw XCP ax carried a
 # range-proportional bias (about -0.037 m/s^2 per metre, all targets, switching on and off by segment) while trust_accel stayed true.
 # |aLeadXcp - aLeadK| has an sd of about 0.17-0.33 on normal drives; on the biased drive it sat at -1.3 to -2.7 (within-bin sd ~0.3).
-# A disagreement above XCP_ALEAD_DISAGREE for XCP_ALEAD_GATE_S marks the slot not valid; it recovers only after the same time of
-# continuous agreement. State is per published track and resets on a track change or when the slot is invalid for other reasons.
+# A disagreement above XCP_ALEAD_DISAGREE for XCP_ALEAD_GATE_S marks the slot not valid, and a sustained low-passed signed bias
+# above XCP_ALEAD_BIAS_DISAGREE for XCP_ALEAD_BIAS_GATE_S catches moderate biases (e.g. -0.82 m/s^2 at 27 m on route 0000016b seg 7)
+# that sit below the fast gate; it recovers once both clear for XCP_ALEAD_GATE_S. State is per published track and resets on a track
+# change or when the slot is invalid for other reasons.
 XCP_ALEAD_DISAGREE = 1.0  # m/s^2
 XCP_ALEAD_GATE_S = 1.0
+XCP_ALEAD_BIAS_TAU_S = 1.0  # s; signed EMA time constant on (aLeadXcp - aLeadK)
+XCP_ALEAD_BIAS_DISAGREE = 0.5  # m/s^2; catches moderate range-proportional bias (e.g. -0.82 m/s^2 at 27 m on route 0000016b seg 7) that sits under the 1.0 m/s^2 fast gate
+XCP_ALEAD_BIAS_GATE_S = 2.5  # s; sustained duration above XCP_ALEAD_BIAS_DISAGREE before tripping
 XCP_ASSIST_MIN_AGE = 5
 XCP_ASSIST_HOLD_FRAMES = 0
 XCP_ASSIST_MAX_DY_M = 1.2
@@ -1334,23 +1339,30 @@ class BoschALeadPolicy:
   def _alead_xcp_disagrees(self, index: int, key: tuple[int, Any], value: float, a_lead_k: Any) -> bool:
     """Plausibility gate for aLeadXcp against the aLeadK published with the same slot. True while the slot must be not valid."""
     try:
-      diff = abs(value - float(a_lead_k))
+      signed_diff = value - float(a_lead_k)
     except (TypeError, ValueError):
-      diff = math.nan
+      signed_diff = math.nan
+    diff = abs(signed_diff)
     g = self._alead_xcp_gate[index]
     if g is None or g['key'] != key:
-      g = self._alead_xcp_gate[index] = {'key': key, 'dev': 0, 'ok': 0, 'bad': False}
-    need = XCP_ALEAD_GATE_S / DT_MDL - 1e-9  # elapsed time since the first cycle of a run = (cycles - 1) * DT_MDL
-    if math.isfinite(diff) and diff > XCP_ALEAD_DISAGREE:
-      g['dev'] += 1
-      g['ok'] = 0
-      if (g['dev'] - 1) >= need:
-        g['bad'] = True
-    else:
+      g = self._alead_xcp_gate[index] = {'key': key, 'dev': 0, 'ok': 0, 'bias_ema': 0.0, 'bias_dev': 0, 'bad': False}
+    if math.isfinite(signed_diff):
+      alpha = DT_MDL / (XCP_ALEAD_BIAS_TAU_S + DT_MDL)
+      g['bias_ema'] += alpha * (signed_diff - g['bias_ema'])
+    need_fast = XCP_ALEAD_GATE_S / DT_MDL - 1e-9  # elapsed time since the first cycle of a run = (cycles - 1) * DT_MDL
+    need_bias = XCP_ALEAD_BIAS_GATE_S / DT_MDL - 1e-9
+    fast_bad = math.isfinite(diff) and diff > XCP_ALEAD_DISAGREE
+    bias_bad = abs(g['bias_ema']) > XCP_ALEAD_BIAS_DISAGREE
+    g['dev'] = g['dev'] + 1 if fast_bad else 0
+    g['bias_dev'] = g['bias_dev'] + 1 if bias_bad else 0
+    if (g['dev'] - 1) >= need_fast or (g['bias_dev'] - 1) >= need_bias:
+      g['bad'] = True
+    if not fast_bad and not bias_bad:
       g['ok'] += 1
-      g['dev'] = 0
-      if g['bad'] and (g['ok'] - 1) >= need:
+      if g['bad'] and (g['ok'] - 1) >= need_fast:
         g['bad'] = False
+    else:
+      g['ok'] = 0
     return g['bad']
 
   def _alead_xcp(self, sm, output: list[dict[str, Any]]) -> None:

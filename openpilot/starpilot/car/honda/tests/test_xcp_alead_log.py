@@ -163,9 +163,9 @@ def _gate_rig():
   return rig
 
 
-def test_gate_agreement_within_1p0_stays_valid():
+def test_gate_agreement_within_bias_stays_valid():
   rig = _gate_rig()
-  vals, _ = _gate_run(rig, _offset_ax(rig, 0.9), 60)
+  vals, _ = _gate_run(rig, _offset_ax(rig, 0.45), 100)
   assert all(vals)
 
 
@@ -179,15 +179,14 @@ def test_gate_steady_offset_goes_invalid_at_exactly_1s():
   assert first_bad == 22  # ramp: first cycle diff 0.75 (agrees), deviation run starts on cycle 2 -> invalid on cycle 22
 
 
-def test_gate_recovers_after_1s_of_agreement():
+def test_gate_recovers_after_agreement():
   rig = _gate_rig()
   _gate_run(rig, _offset_ax(rig, 1.5), 40)
   assert rig.policy.alead_xcp_out[0] == {}
-  vals, _ = _gate_run(rig, _offset_ax(rig, 0.0), 40)
+  vals, _ = _gate_run(rig, _offset_ax(rig, 0.0), 60)
   first_ok = vals.index(True) + 1
-  # rate limit ramps back at 0.75/step: cycle 1 is already 0.75 away (agrees), so the agreement run starts on cycle 1 -> valid on
-  # cycle 21, exactly 1.0 s later
-  assert first_ok == 21 and all(vals[first_ok - 1:]) and not any(vals[:first_ok - 1])
+  # rate limit ramps back at 0.75/step and bias_ema decays below 0.5 before the 1.0 s recovery counter finishes
+  assert 21 <= first_ok <= 55 and all(vals[first_ok - 1:]) and not any(vals[:first_ok - 1])
 
 
 def test_gate_short_spike_stays_valid():
@@ -212,6 +211,28 @@ def test_gate_track_change_resets_timers():
   rig2 = _gate_rig()
   _gate_run(rig2, _offset_ax(rig2, 1.5), 15)
   vals, _ = _gate_run(rig2, _offset_ax(rig2, 1.5), 15, slot=34, rtid=404)
+  assert all(vals)
+
+
+def test_gate_sustained_moderate_bias_trips_and_recovers():
+  rig = _gate_rig()
+  # -0.82 m/s^2 stays under the 1.0 fast gate, but trips the 0.5 EMA bias gate after 2.5 s
+  vals_bad, _ = _gate_run(rig, _offset_ax(rig, -0.82), 100)
+  first_bad = vals_bad.index(False) + 1
+  assert 51 <= first_bad <= 90
+  assert all(vals_bad[:first_bad - 1]) and not any(vals_bad[first_bad - 1:])
+  vals_ok, _ = _gate_run(rig, _offset_ax(rig, 0.0), 60)
+  first_ok = vals_ok.index(True) + 1
+  assert all(vals_ok[first_ok - 1:]) and not any(vals_ok[:first_ok - 1])
+
+
+def test_gate_zero_mean_noise_stays_valid():
+  rig = _gate_rig()
+  vals = []
+  for i in range(100):
+    ax = _offset_ax(rig, 0.8 if (i // 2) % 2 == 0 else -0.8)
+    out = rig.step(target(ax), a_ego=0.0)
+    vals.append(rig.policy.alead_xcp_out[0] != {})
   assert all(vals)
 
 
