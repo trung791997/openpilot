@@ -101,6 +101,11 @@ Evidence: replay (harness monkeypatch, sim-vs-log aEgo corr 0.998) and static lo
 The ramp (about -7 m/s²) is physically plausible, so physics bounds cannot separate it from a real brake. Rate: the latest 25 routes held 1.6 engaged radar-lead hours with 31 bank glitches at 2 m/s (41 raw entries in the JSON). Only seg 13 gave aTarget below -2. Unapplied fix diffs are in `fix/patches/` and `witness/patches/`.
 Revisit if: another bookmark shows a bank glitch braking below -2 m/s², or the bank feed, the XCP pairing or the :866 reseed changes.
 
+## C-016: V-ASM defaults to ATMv3's DSP model; run12 + Jetson offload kept behind SpotMonitorRun12 (2026-12-16)
+Decision: `spot_monitor/runtime.py`, `inference.py`, `policy.py`, `observation.py`, `dsp.py` and the native prep are ATMv3's files (vasm.dlc via SNPE, ATM's EMA policy). The saved confidence/smooth (0.90 / 0.2 s, set for run12) are ignored on the DSP path, which keeps ATM's WarningPolicy() defaults (0.85, 0.3 s, released below 0.425). Bob's run12 (tri-class ONNX, CPU, Jetson V-ASM offload, radar pass hold) lives in `spot_monitor/run12/`; BOOL param `SpotMonitorRun12` (default 0) routes `runtime.main()` to it, read once per process start. The Jetson V-ASM link is only created in `run12.inference`, so the DSP path never starts it; `jetson_link.py` stays for the sign reader's Jetson net.
+Evidence: static only. Tests that run here pass (spot_monitor, 3 new selection tests); cv2 and Linux-only DSP tests could not run on this Mac. Not run on the comma 4 DSP.
+Revisit if: the DSP model's trigger needs the Galaxy slider (rebuild the policy from the saved values in runtime.tick), or run12 is retired.
+
 ## Entry format
 ```
 ## C-NNN: <title> (YYYY-MM-DD)

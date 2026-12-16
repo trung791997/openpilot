@@ -435,6 +435,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SentryPausedUntil", {PERSISTENT | DONT_LOG, STRING}},
     {"VASMPreferences", {PERSISTENT | DONT_LOG, JSON}},
     {"VASMRadarAssist", {PERSISTENT, BOOL, "1"}},
+    {"SpotMonitorRun12", {PERSISTENT, BOOL, "0"}},
     {"LaneChangePreferences", {PERSISTENT | DONT_LOG, JSON}},
     {"SLCPriority1", {PERSISTENT, STRING, "Vision"}},
     {"SLCPriority2", {PERSISTENT, STRING, "Map Data"}},
