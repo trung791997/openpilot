@@ -8,6 +8,7 @@ from opendbc.car import gen_empty_fingerprint
 from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
 from openpilot.common.params import Params
+from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY
 from openpilot.starpilot.car.honda.xcpd_toggle import DEPRECATED_DAEMON_KEY, KEY, LABEL, capability, enabled
 from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsGateway
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
@@ -45,7 +46,8 @@ def test_rows_and_apply(tmp_path):
   cp = _civic_cp()
   owner = _owner(params, cp)
   feature = HondaXcpDaemonFeature(owner, galaxy=lambda: True)
-  row, = feature.rows()
+  row, lead_row = feature.rows()  # XCP Radar Assist, then XCP Lead Policy
+  assert lead_row.key == LEAD_POLICY_KEY and lead_row.value == "Off" and lead_row.choices == ("Off", "On")
   assert row.key == KEY and row.label == LABEL and row.value == "Off" and row.default_value == "Off"
   assert row.choices == ("Off", "On") and row.available
 
