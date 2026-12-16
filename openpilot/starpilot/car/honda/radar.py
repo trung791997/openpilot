@@ -351,7 +351,9 @@ XCP_R4_OFF_FALLBACK = True  # R4: an unpaired track publishes exactly the assist
 XCP_R5_ASYMMETRY = False     # R5: a lower radar speed applies at once; a higher one is delayed (persistence, or the
                              #     XCP_R5_RATE_MPS upward rate limit when that is > 0)
 XCP_R6_HEALTH = False        # R6: a 60 s stationary-ground health window vetoes the whole radar when unhealthy
-XCP_R1_FRESH_MAX_S = 0.2     # R1: max age of the velocity read a target may dictate speed with (s)
+XCP_R1_FRESH_MAX_S = 0.3     # R1: max age of the velocity read a target may dictate speed with (s). 0.3, not 0.2: kin_changed_ns ticks
+                             #     ~10 Hz and one missed tick reads 0.21 s, which unpaired the lead (camera range, ~1 s to re-pair). Replay:
+                             #     0.25 / 0.3 / 0.4 identical; comma approach dRel p95 3.46 -> 2.43 (common frames 1.64 -> 1.09, OFF 1.17)
 XCP_R2_NEAR_LO_M = -6.0      # R2: near cluster lower bound on X - d_cam (m)
 XCP_R2_NEAR_HI_M = 3.0       # R2: near cluster upper bound on X - d_cam (m), before the range slope term
 XCP_R2_NEAR_SLOPE = 0.03     # R2: near cluster upper bound grows by this * d_cam (m per m)

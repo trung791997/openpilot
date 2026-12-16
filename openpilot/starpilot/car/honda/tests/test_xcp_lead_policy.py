@@ -872,6 +872,22 @@ def test_r1_stale_velocity_does_not_dictate_speed(monkeypatch):
   assert not rad.tracks[22].xcp_speed_applied
 
 
+def test_r1_one_missed_kin_tick_keeps_the_pairing(monkeypatch):
+  # kin_changed_ns ticks ~10 Hz; one missed tick reads ~0.21 s. That must not unpair the lead (R1 limit 0.3 s).
+  monkeypatch.setattr(radar_mod, "XCP_R1_FRESH_ONLY", True)
+  t0 = 215_000_000_000
+  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+  rad = _dummy_radar()
+  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -2.0, measured=True)])
+  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
+  now = t0 + 50_000_000
+  tgt = _target(vx=-5.0, kin_upd=now, kin_chg=now - 210_000_000)
+  pol.set_xcp_snapshot({"mono_ns": now, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
+  pol.update_tracks(_make_sm(now, frame=2), rr, rad)
+  assert rad.tracks[22].vRel == -5.0
+  assert rad.tracks[22].xcp_speed_applied
+
+
 def test_r2_near_cluster_accepted_and_far_rejected_without_flag(monkeypatch):
   monkeypatch.setattr(radar_mod, "XCP_R2_CLUSTER_GATE", True)
   monkeypatch.setattr(radar_mod, "XCP_R2_FAR_CLUSTER", False)
