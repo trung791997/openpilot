@@ -28,7 +28,7 @@ def lkas_arm_only(params, policy) -> bool:
 
 def prepare_cp(cp, params):
   """Honda modified-EPS angle mode, before the interface exists (it sets steerControlType)."""
-  from openpilot.starpilot.car.honda.honda_meps_angle_mode import prepare
+  from openpilot.starpilot.car.honda.angle_mode_settings import prepare
   return prepare(cp, params)
 
 
@@ -46,8 +46,8 @@ def refresh_aol_settings(card):
 def init_late(card):
   """Once the interface exists, before VCruiseHelper. ICBM is read once, here: on only for Honda Bosch with radar on
   stock ACC."""
-  from opendbc.car.honda.eps_fault_text import FaultTextPublisher
-  from opendbc.car.honda.modified_eps import modified_eps
+  from opendbc.car.honda.meps.fault_text import FaultTextPublisher
+  from opendbc.car.honda.meps.modified_eps import modified_eps
   from openpilot.selfdrive.car.cruise import read_engage_at_set_speed, read_engage_speed_mph, read_set_speed_assist
   from openpilot.starpilot.car.honda import icbm_caller
   from openpilot.starpilot.longitudinal.planner_selection import read_selection

@@ -89,6 +89,8 @@ class TestPlannerSelection(unittest.TestCase):
     self.assertEqual({value for value in imports if value and value.startswith('openpilot.starpilot.')}, {
       'openpilot.starpilot.longitudinal.upstream.mpc', 'openpilot.starpilot.longitudinal.cruise_ceiling',
       'openpilot.starpilot.longitudinal.set_speed_assist.controller', 'openpilot.starpilot.longitudinal.set_speed_assist.hook',
+      'openpilot.starpilot.longitudinal.upstream',  # force_stop_port (alpha, flag file)
+      'openpilot.starpilot.longitudinal.lead_takeoff_op',  # Faster Lead Takeoff port
     })
 
 

@@ -7,8 +7,8 @@ panda's own safety code (libsafety, hondaNidec with the angle bit and profile 4)
 import pytest
 
 from opendbc.car import structs
-from opendbc.car.honda import honda_meps_angle_mode as cam
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps import angle_mode as cam
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.meps.linear_angle import SEND_FRAMES, STALE_FRAMES
 from opendbc.car.honda.tests.test_modified_eps import eps, params

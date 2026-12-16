@@ -1,4 +1,4 @@
-"""Radar Point Display: projection, the per-renderer dots, the saved choice and its settings row."""
+"""Camera & Radar Points: projection, the per-renderer dots, the saved choice and its settings row."""
 
 import json
 import math
@@ -178,7 +178,7 @@ def test_settings_row_saves_only_while_parked_and_keeps_the_layout(tmp_path, pro
   def row():
     return next(row for row in owner.snapshot(profile).rows if row.key == "RadarPoints")
 
-  assert (row().label, row().value, row().default_value, row().available) == ("Radar Point Display", "Off", "Off", True)
+  assert (row().label, row().value, row().default_value, row().available) == ("Camera & Radar Points", "Off", "Off", True)
   request = row_change(row(), 1)
   assert request is not None and owner.apply(request)
   saved = decode_document(path.read_bytes())

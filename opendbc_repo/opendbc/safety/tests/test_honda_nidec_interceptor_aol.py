@@ -1,7 +1,7 @@
 import unittest
 
 from opendbc.car import structs
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, safety_param_bits
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, safety_param_bits
 from opendbc.car.honda.values import CAR, HondaSafetyFlags
 from opendbc.safety.tests.test_honda_interceptor import TestHondaInterceptor
 

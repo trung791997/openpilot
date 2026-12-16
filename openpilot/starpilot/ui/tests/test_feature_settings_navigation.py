@@ -561,6 +561,45 @@ class FeatureNavigationTests(unittest.TestCase):
       self.assertTrue(owner.apply(request))
       self.assertTrue(params.get_bool("CurveSpeedController"))
 
+  def test_large_hub_reaches_manual_tuning(self):
+    from openpilot.starpilot.ui import runtime_app
+    from opendbc.car.hyundai.interface import CarInterface as HyundaiInterface
+    from opendbc.car.hyundai.values import CAR as HYUNDAI
+    with tempfile.TemporaryDirectory() as directory:
+      params = Params(directory)
+      cp = HyundaiInterface.get_non_essential_params(HYUNDAI.HYUNDAI_IONIQ_6)
+      session = runtime_app.StarShellSession.__new__(runtime_app.StarShellSession)
+      session._mode = runtime_app.ShellMode.SETTINGS
+      session.profile = runtime_app.Profile.LARGE
+      session.feature_page = session.feature_root_page = "hub"
+      session.feature_scroll = 0
+      session.feature_owner = FeatureSettingsOwner(params, lambda group: True,
+                                                   vehicle_fingerprint=lambda: str(cp.carFingerprint),
+                                                   vehicle_params=lambda: cp)
+      self.enterContext(patch.object(session, "_aol_save", None, create=True))
+      self.enterContext(patch.object(session, "configuration_allowed", return_value=True))
+      for name in ("_feature_authority", "_settings_preference_authority"):
+        self.enterContext(patch.object(session, name, return_value=True))
+      self.enterContext(patch.object(session, "_favorite_authority", return_value=False))
+      self.enterContext(patch.object(runtime_app, "ui_state", NS(is_metric=False)))
+      hub = session.feature_snapshot()
+      self.assertEqual((hub.rows[-1].page, hub.rows[-1].label), ("tuning", "Manual Steering Tune"))
+      self.assertNotIn("data", [row.page for row in hub.rows])
+      session.profile = runtime_app.Profile.COMPACT
+      self.assertNotIn("tuning", [row.page for row in session.feature_snapshot().rows])
+      session.profile = runtime_app.Profile.LARGE
+      tuning = session.feature_snapshot("tuning")
+      self.assertEqual(tuning.title, "Manual steering tune")
+      surface = [row for row in tuning.rows if row.key.startswith("torque:surface:") and row.key != "torque:surface:reset"]
+      self.assertTrue(surface)
+      self.assertTrue(all(row.available for row in surface))
+      request = row_change(surface[0])
+      assert request is not None
+      self.assertTrue(session.feature_request(request))
+      self.assertEqual(session.feature_snapshot("tuning").rows[0].value, "0.2500")
+      self.enterContext(patch.object(session, "configuration_allowed", return_value=False))
+      self.assertTrue(all(not row.available for row in session.feature_snapshot("tuning").rows))
+
   def test_compact_entry_opens_child_scroller(self):
     class Button:
       def __init__(self, text, value):

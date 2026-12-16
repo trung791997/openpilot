@@ -7,8 +7,8 @@ byte 2 via SET_ME_X00, byte 3 is always 0), and every 0xE4 through panda's own s
 import pytest
 
 from opendbc.car import structs
-from opendbc.car.honda import honda_meps_angle_mode as cam
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, CAR_ROWS, OWN_GEOMETRY, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps import angle_mode as cam
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, CAR_ROWS, OWN_GEOMETRY, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.meps.linear_angle import SEND_FRAMES, STALE_FRAMES
 from opendbc.car.honda.tests import test_rdx_angle_mode as rdx_test

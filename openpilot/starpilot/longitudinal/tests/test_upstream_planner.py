@@ -74,7 +74,9 @@ class TestUpstreamPlanner(unittest.TestCase):
     self.assertIn(('planner', cp, {}), calls)
     self.assertEqual([item for item in calls if item[0] == 'publish'], [('publish', ['longitudinalPlan', 'driverAssistance'])])
     subscribed = next(item[1] for item in calls if item[0] == 'subscribe')
-    self.assertEqual(subscribed, ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState'])
+    # deviceState (optional, ignored for liveness) carries the drive id the Faster Lead Takeoff port keys on
+    self.assertEqual(subscribed, ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState',
+                                  'deviceState'])
     self.assertFalse(any('starpilot' in value.lower() or value.startswith('slc') for value in subscribed))
     root = Path(__file__).parents[1] / 'upstream'
     self.assertEqual(Path(plannerd.__file__).resolve(), (root / 'plannerd.py').resolve())

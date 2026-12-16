@@ -4,7 +4,7 @@ import time
 import pytest
 
 from opendbc.car import gen_empty_fingerprint, structs
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, safety_param_bits
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, safety_param_bits
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.stock_aol import qualified
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, DBC
@@ -61,7 +61,7 @@ def exercise_startup(identity, alpha, release, aol, base_word, monkeypatch, firm
       saved.put_bool(key, value, block=True)
 
     initial = CarInterface.get_params(identity, fingerprint, list(firmware), card_module.alpha_long_requested(saved, is_release=release), release, False)
-    from openpilot.starpilot.car.honda.honda_meps_angle_mode import prepare as prepare_meps_angle_mode
+    from openpilot.starpilot.car.honda.angle_mode_settings import prepare as prepare_meps_angle_mode
     initial.carFw = list(firmware)   # car_helpers sets it before card's startup hook
     initial = prepare_meps_angle_mode(initial, saved)   # card's startup hook (default on)
     initial.carVin = "0" * 17

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from openpilot.cereal import log
 from openpilot.selfdrive.selfdrived import events as ev
-from opendbc.car.honda.eps_fault_text import FaultTextPublisher, read_fault_text
+from opendbc.car.honda.meps.fault_text import FaultTextPublisher, read_fault_text
 
 EventName = log.OnroadEvent.EventName
 GENERIC = ("Steering Assist Temporarily Unavailable", "Steering Temporarily Unavailable")

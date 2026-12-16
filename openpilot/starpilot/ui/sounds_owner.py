@@ -12,6 +12,7 @@ from openpilot.starpilot.audio.blindspot_alert import KEYS as BLINDSPOT_KEYS
 from openpilot.starpilot.audio.departure_alert import KEYS as DEPARTURE_KEYS, TOGGLES as DEPARTURE_TOGGLES
 
 from openpilot.starpilot.audio.alert_volume import AUTO, MAX_RAW_BYTES, SPECS, VOLUMES, read_volume
+from openpilot.starpilot.longitudinal.sp_planner_only import SP_ONLY_KEYS, sp_planner_notes, starpilot_planner_selected
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow, FeatureSettingsRequest, FeatureSettingsState
 
 AUTO_PREFIX = "sounds:auto:"
@@ -80,11 +81,14 @@ class SoundsOwner:
     defaults = dict.fromkeys(SPECS, 'Auto')
     defaults['SoundPack'] = PACK_LABELS.get(DEFAULT_PACK, DEFAULT_PACK)
     rows = tuple(replace(row, default_value=defaults[row.key]) if row.key in defaults else row for row in rows)
+    rows = tuple(sp_planner_notes(rows, lambda: starpilot_planner_selected(self.params)))
     return FeatureSettingsState(page="sounds", title="Sounds & Alerts",
                                 subtitle="Installed sound packs and alert levels; Auto follows ambient sound.",
                                 rows=tuple(rows), parked=parked)
 
   def apply(self, request: FeatureSettingsRequest) -> bool:
+    if request.key in SP_ONLY_KEYS and not starpilot_planner_selected(self.params):
+      return False
     if request.key in (*BLINDSPOT_KEYS, *DEPARTURE_KEYS):
       if request.value not in ("Off", "On") or request.expected not in (None, b"0", b"1"):
         return False

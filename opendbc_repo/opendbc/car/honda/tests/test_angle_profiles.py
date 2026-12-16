@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 
-from opendbc.car.honda.angle_profiles import MAX_ANGLE_PROFILE, ANGLE_PROFILES, CAR_ROWS, OWN_GEOMETRY, PANDA_ROWS, own_angle_limit, vm_angle_limit
+from opendbc.car.honda.meps.angle_profiles import MAX_ANGLE_PROFILE, ANGLE_PROFILES, CAR_ROWS, OWN_GEOMETRY, PANDA_ROWS, own_angle_limit, vm_angle_limit
 
 HONDA_H = Path(__file__).parents[3] / "safety" / "modes" / "honda.h"
 SPEEDS = np.linspace(5., 40., 71)

@@ -19,9 +19,9 @@ import pytest
 
 from opendbc.car import structs
 from opendbc.car.fw_versions import match_fw_to_car
-from opendbc.car.honda import honda_meps_angle_mode as cam
+from opendbc.car.honda.meps import angle_mode as cam
 from opendbc.car.honda import stock_aol
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, own_angle_limit, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, own_angle_limit, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.meps import tva_angle

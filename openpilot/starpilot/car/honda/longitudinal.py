@@ -93,7 +93,7 @@ class BoschLearningParams:
 
   def _persist_coast(self, frame):
     """One key per call, 100 frames (1 s at 100 Hz) apart, offset from the factor writes; skips unchanged values."""
-    if frame < 6000 or not getattr(self.owner, "coast_enabled", False) or self.coast_learner is None:
+    if frame < 6000 or not getattr(self.owner, "coast_enabled", False) or self.coast_learner is None or self.coast_saved is None:
       return
     slot = {100: 0, 200: 1, 300: 2}.get(frame % 6000)
     if slot is None:

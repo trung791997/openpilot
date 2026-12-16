@@ -18,9 +18,8 @@ modeld re-reads `model` every frame, and `modelV2.big` keeps its meaning.
 Until the swap the comma runs its own model and nothing else; the link idles
 on a keepalive ping. The large model is built on the swap frame and starts
 from a reset history, as at every modeld start. The second after the swap is
-its proof: the fork holds engagement off for it, and a large model that holds
-a frame in it (model_state.PROVING_FRAMES) hands back before anyone can
-engage. While it drives, a reply that is not back in time is not waited for:
+its proof: a large model that holds a frame in it (model_state.PROVING_FRAMES)
+hands back. StarPilot may already be engaged during this period. While it drives, a reply that is not back in time is not waited for:
 the previous frame's output is published again (a held frame,
 model_state.HOLD_FRAME) and the camera frame is not dropped. Too many holds
 hand the drive back to the small model, as a lost link does.
@@ -35,7 +34,8 @@ Two rules the swap keeps:
 - tinygrad work happens on modeld's thread. The joining thread does link IO
   only; building the JetlinkModelState unpickles a TinyJit, and doing that
   next to the small model running frames on the same device is not safe.
-- never swap while the plan is steering. The two models disagree by ~195 m of
+- upstream waits for disengagement by default. StarPilot explicitly opts into
+  automatic rejoining while engaged. The two models can disagree by ~195 m of
   planned path, and the swap costs a frame or two. The adapter says before
   every frame whether anything is in control (in_control), from openpilot's
   own messages; standstill alone is not enough, longitudinal control may still
@@ -49,6 +49,7 @@ import time
 
 from jetlink import protocol as P
 from jetlink.comma import gadget
+from jetlink.openpilot.interface import WIFI_DIAL
 from jetlink.openpilot.model_state import PROVING_FRAMES, JetlinkModelState
 from jetlink.transport.priority import background_thread
 
@@ -159,7 +160,8 @@ class JoiningModelState:
   """
 
   def __init__(self, small, connect, build, prepare=None, reset_small=None, *, progress, log, in_control=None,
-               name=None):
+               name=None, allow_engaged_swap=False):
+    self._allow_engaged_swap = allow_engaged_swap
     self._small = small
     self._active = small
     self._connect = connect
@@ -232,8 +234,7 @@ class JoiningModelState:
     self._host_left = False
     self._replugged = False
 
-    # in control until the adapter says otherwise, so a swap can never happen
-    # on no information
+    # The default policy waits for explicit confirmation of disengagement.
     self._in_control = True
     self._ask_in_control = in_control
     self._stop = threading.Event()
@@ -346,7 +347,7 @@ class JoiningModelState:
   @in_control.setter
   def in_control(self, value):
     # openpilot or MADS in control, by openpilot's own messages, asked before
-    # every run(): the swap waits for False. Not a thread polling selfdrived:
+    # every run(): the default policy waits for False. Not a thread polling selfdrived:
     # that wakes ~300 times a second and takes 6 to 11 % of a core inside modeld
     self._in_control = value
 
@@ -469,7 +470,9 @@ class JoiningModelState:
     Its first frame resets the host's history. A build that fails is backed
     off like a demote, or one that fails the same way every time is a connect
     and a build per second for the drive."""
-    if self._joined is None or self._in_control or self._small_frames < SMALL_WARMUP_FRAMES:
+    if self._in_control and not self._allow_engaged_swap:
+      return
+    if self._joined is None or self._small_frames < SMALL_WARMUP_FRAMES:
       return
     with self._lock:
       joined, self._joined = self._joined, None
@@ -501,6 +504,8 @@ class JoiningModelState:
     the link, moments later. Counted as a lost link or a hand-back for lag,
     and backed off."""
     big, self._big = self._big, None
+    # nothing more of this model's goes ahead on the link, from this frame on
+    getattr(big, 'stop_ahead', lambda wait: None)(wait=False)
     if why in LAGS:
       self._lags += 1
     else:
@@ -520,17 +525,34 @@ class JoiningModelState:
 
   def _close_retired(self, retired, why: str) -> None:
     """Say goodbye over the retired large model's link, then close it if it
-    is dead. A live one stays, on `Link`, for the next attempt, which is a
-    hello and a model request over it and not a reconnect: a model that fell
-    behind, or failed on the comma's side, leaves one. `retired` is the model
-    state, or the bare client of a build that failed."""
+    is dead or degraded to USB 2.0 high-speed on a lag demote. A live
+    SuperSpeed link stays on `Link` for the next attempt; a high-speed link
+    cannot sustain 20 Hz and is closed and bounced so the owner resets DWC3."""
+    try:
+      # before the goodbye: its thread writes to this link, kept or not
+      getattr(retired, 'stop_ahead', lambda: None)()
+    except Exception:
+      self._log.exception('jetlink: stopping the retired early warp')
     self._leave(retired, LEAVING.get(why, why))
-    if not getattr(getattr(retired, 'client', retired), 'dead', True):
+    client = getattr(retired, 'client', retired)
+    degraded_usb = (why in LAGS and gadget.link_kind() == 'usb'
+                    and gadget.usb_speed() == 'high-speed')
+    if not degraded_usb and not getattr(client, 'dead', True):
       return
+    if degraded_usb:
+      self._log.warning("jetlink: fell behind on USB high-speed (480 Mb/s); "
+                        "closing link and resetting USB controller for SuperSpeed")
     try:
       retired.close()
     except Exception:
       self._log.exception('jetlink: closing the retired link')
+    if degraded_usb:
+      bounce = getattr(getattr(client, 't', None), '_bounce', None)
+      if bounce is not None:
+        try:
+          bounce()
+        except Exception:
+          self._log.exception('jetlink: resetting USB controller after high-speed lag')
 
   def _leave(self, model, reason: str) -> None:
     """Tell the server why the large model `model` stops using its link, with
@@ -812,6 +834,26 @@ class JoiningModelState:
       close()
 
 
+def _ahead(cameras, client, warp, model_size: tuple[int, int], log):
+  """The early warp for a host that takes frames in parts, over the cameras
+  the join prepared (ahead.prepare); None without either, and the frame loop
+  is then exactly what it was. Light: this runs on a driving frame."""
+  if cameras is None or not getattr(client, 'frame_parts', False):
+    return None
+  if not getattr(getattr(client, 't', None), 'frames_ahead', False):
+    # a link a second thread cannot write to without the frame loop waiting
+    # on it, or one whose frames can pass each other (Transport.frames_ahead)
+    return None
+  from jetlink.openpilot import ahead
+  try:
+    made = ahead.AheadWarp(cameras, warp, client, model_size, log)
+    # off from the start: rows of this camera changed after they were read, earlier this drive
+    return None if made.off() is not None else made
+  except Exception as error:
+    log.warning("jetlink: no early warp here (%s: %s); frames warp when camerad publishes them", type(error).__name__, error)
+    return None
+
+
 def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
   """The model modeld runs: the small model now, the Jetson once it is there.
   Returns straight away; the join runs in the background.
@@ -824,7 +866,8 @@ def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
   op = parts.op
   face = op.model_face()
   ready: dict = {}
-  link = links.Link(parts.log)
+  # the setting as this modeld starts: a change waits for the next drive
+  link = links.Link(parts.log, dial=WIFI_DIAL if parts.settings.mode() == 'wifi' else None)
 
   def prepare():
     from jetlink.openpilot.interface import FrameWarp, conformance
@@ -851,18 +894,25 @@ def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
     except Exception:
       link.close()
       raise
-    ready.update(warp=warp, geometry=geometry)
+    from jetlink.openpilot import ahead
+    # over Wi-Fi no frame goes ahead (TcpTransport.frames_ahead): no cameras, no learning frames
+    cameras = None if link.dial is not None else ahead.prepare(op, warp, parts.log)
+    ready.update(warp=warp, geometry=geometry, cameras=cameras)
 
   def build(client, spec):
     img_h, img_w = spec.model_hw
     warp = ready.get('warp') if ready.get('geometry') == (img_w * 2, img_h * 2) else None
     if warp is None:
       raise RuntimeError('no prepared warp for the server model geometry')
-    return JetlinkModelState(client, spec, warp, face=face, log=parts.log, event=op.event)
+    state = JetlinkModelState(client, spec, warp, face=face, log=parts.log, event=op.event)
+    # last: its thread has an owner to stop it from here on
+    state.ahead = _ahead(ready.get('cameras'), client, warp, (img_w * 2, img_h * 2), parts.log)
+    return state
 
   def connect(should_stop=None):
     return links.open_link(parts, link, should_stop)
 
   return JoiningModelState(small, connect, build, prepare, reset_small=lambda: ready['reset_small'](),
                            progress=parts.progress, log=parts.log, in_control=op.in_control,
-                           name=parts.models.name_for)
+                           name=parts.models.name_for,
+                           allow_engaged_swap=getattr(op, 'ALLOW_ENGAGED_SWAP', False) is True)

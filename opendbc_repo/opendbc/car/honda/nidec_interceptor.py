@@ -4,7 +4,7 @@ import numpy as np
 
 from opendbc.car import structs
 from opendbc.car.can_definitions import CanData
-from opendbc.car.honda.angle_profiles import angle_param_mask, angle_profile, safety_param_bits
+from opendbc.car.honda.meps.angle_profiles import angle_param_mask, angle_profile, safety_param_bits
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState

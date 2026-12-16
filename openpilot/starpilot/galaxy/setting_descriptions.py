@@ -26,7 +26,9 @@ DESCRIPTIONS = {
   'TurnByTurnAutoHide': 'Keeps turn-by-turn as a small nav icon on the comma screen until a turn, maneuver or lane change is coming up.',
   'TurnByTurnPopout': 'Chooses what opens from the nav icon when a turn is coming up: the full card or a compact arrow and distance.',
   'ReduceMotion': 'Reduces interface animations for a steadier display.',
-  'RadarPoints': ('Draws a dot on the road view for every point the radar reports, on vehicles whose radar is read. ' +
+  'RadarPoints': ('Draws a dot on the road view for every object the car reports. Red: the object list the car publishes, which on Bosch ' +
+                  'Hondas comes from the Bosch LKAS Camera and not the radar. Blue: points read from the radar itself. ' +
+                  'Purple: a camera object the radar confirms. ' +
                   'Display only; it does not change how the car drives.'),
   'IsMetric': 'On displays speed and distance in kilometers; Off uses miles. Saved speed-limit offsets keep their physical values.',
   'IsRhdDetected': 'Sets the initial steering-wheel side used by driver monitoring. Applies next drive; automatic side detection continues.',
@@ -179,6 +181,11 @@ DESCRIPTIONS = {
                                     'racks differ and most cars do not need it.',
   'NrdrClarityAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
                                   'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
+  'HondaBoschLaunchTune': 'Stops the gas from building up while the brakes are still letting go at a launch from a stop, then uses a ' +
+                          'fixed gain for the first second of motion. Launches spend less time at full gas and follow the requested ' +
+                          'acceleration more closely. Takes effect the next time the car is started.',
+  'HondaAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
+                            'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
   'HondaMepsAngleMode': ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +
                             "(39990+XXX+YYY, '+' in the part number); a torque PTM image keeps torque mode. On a Clarity with any " +
                             'other EPS firmware steering stays unavailable, so turn this off. Applies at the next start.'),
@@ -213,6 +220,8 @@ DESCRIPTIONS = {
   'ScreenBrightnessOnroad': 'Sets screen brightness while driving. Auto follows the normal brightness policy.',
   'ScreenTimeout': 'Sets how long the parked screen remains on after interaction.',
   'ScreenTimeoutOnroad': 'Sets the wait after interaction before returning to the driving view or turning off the screen if configured.',
+  'OnroadScreenOffMinutes': 'Turns off the screen after this many minutes without a touch, an engagement change, or a new alert.',
+  'RetainCameraSaturation': 'Keeps the road camera colors at the fully engaged grade in every on-road driving state.',
   'KeepScreenOnGpuLoading': 'Keeps the driving screen visible while an eGPU model loads. Manual Screen Off still works.',
   'TurnOffCommaScreen': 'Pauses comma UI rendering to reduce CPU and GPU use. Tap once to wake the screen.',
   'LoudBlindspotAlert': 'Uses the soft-warning sound when a lane change is blocked by a detected blind-spot vehicle.',
@@ -234,12 +243,11 @@ DESCRIPTIONS = {
   'pip:mask:size': 'Sets the size of each camera-image crop shown in the preview.',
   'pip:mask:editor': 'Edits the source-image crop for the vehicle left and right camera views.',
   'pip:reset': 'Restores the default source-image camera crops.',
-  'vasm:enabled': ('Watches the configured window regions of the cabin camera for vehicles while in Drive. A detection is shown ' +
-                   'only through the blind-spot camera preview, when its blind-spot warning option is on.'),
-  'vasm:confidence': 'Sets the model confidence needed for a visual spot-monitor warning.',
-  'vasm:smooth': 'Sets how slowly visual spot-monitor warnings change.',
-  'vasm:annotation': 'Selects the camera-image regions corresponding to the vehicle windows for visual spot monitoring.',
-  'vasm:reset': 'Turns off visual spot monitoring and clears its configured camera regions.',
+  'vasm:enabled': 'Shows a warning when a vehicle is detected in the selected window areas.',
+  'vasm:confidence': 'Higher values may reduce false warnings but can miss some vehicles.',
+  'vasm:smooth': 'Sets how long a vehicle must be detected before a warning appears. Longer waits may reduce false warnings.',
+  'vasm:annotation': 'Annotate the window areas where the camera should look for vehicles.',
+  'vasm:reset': 'Turns off visual spot monitoring and clears the selected window areas.',
   'sentry:enabled': 'Monitors parked motion and stores detected events when fresh parked sensor evidence is available.',
   'sentry:sensitivity': 'Sets how large an acceleration change must be to count as parked motion. Lower values detect smaller changes.',
   'sentry:warning': 'Sets how long detected motion must persist before a warning is recorded.',
@@ -578,7 +586,7 @@ def description(row):
   warning = row.reason.strip().removeprefix('Saved for this vehicle. ')
   related = any(word in warning.lower() for word in
     ('temporarily ignored', 'temporarily ignores', 'stock power policy applies', 'fixed torque conversion', 'inactive while', 'custom display is off',
-     'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused'))
+     'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused', 'starpilot planner'))
   actionable = warning and (related or (not row.available or row.repair_value) and any(word in warning.lower() for word in
     ('invalid', 'unreadable', 'cannot be read', 'unavailable', 'not supported', 'not available', 'turn on', 'repair', 'not detected', 'paused', 'required')))
   if actionable and warning not in base and warning not in suffix:

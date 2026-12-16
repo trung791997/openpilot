@@ -8,7 +8,7 @@ import numpy as np
 
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.starpilot.lateral.blendful import Blendful
+from openpilot.starpilot.lateral.blendful import Blendful, custom_model_driving
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 X = np.array(ModelConstants.X_IDXS)

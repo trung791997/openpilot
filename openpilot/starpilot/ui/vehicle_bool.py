@@ -5,9 +5,9 @@ from openpilot.starpilot.car.volkswagen.preferences import MUTE_CLUSTER_TAKEOVER
 VEHICLE_BOOL_KEYS = frozenset((MUTE_CLUSTER_TAKEOVER, "KonaRadarTesting", "AlphaLongitudinalEnabled", "SubaruAvhStartup", "SubaruStopStartOff", "SubaruSNG",
                               "SubaruRedneckCruise", "RedneckCruise", "SLCCruiseAdjustments", "ToyotaEnhancedBsm", "ToyotaDashDistanceSync",
                               "GMPedalLongitudinal", "DisableOpenpilotLongitudinal", "LongPitch", "VoltSNG", "SNGHack", "GMAutoHold", "VoltOnePedalMode",
-                              "TeslaCoopSteering", "TeslaAOLDisengageOnBrake", "TeslaSpeedSync",
+                              "TeslaCoopSteering", "TeslaAOLDisengageOnBrake", "TeslaSpeedSync", "TeslaParkOffroad",
                               "RemoteStartBootsComma", "HKGRemoteStartBootsComma", "IgnoreIgnitionLine", "TeslaWakeOnCAN",
-                              "HondaBcanTurnSignals", "HondaAngleUndersteerCorrection", "HondaBoschLaunchTune",
+                              "HondaBcanTurnSignals", "HondaAngleUndersteerCorrection", "HondaBoschLaunchTune", "HondaBoschCoast",
                               "HondaClearDashFaults"))
 
 
@@ -66,6 +66,8 @@ def confirmation_question(request):
     return f"{verb} Tesla cooperative steering after the next startup? Light steering input adjusts the assisted steering angle within its limits."
   if request.key == "TeslaAOLDisengageOnBrake":
     return f"{verb} disarming Always On Lateral with the brake after the next startup? This applies with either Tesla harness."
+  if request.key == "TeslaParkOffroad":
+    return f"{verb} Go Offroad in Park?"
   if request.key == "TeslaSpeedSync":
     return (f"{verb} Comma can set speed on Tesla dashboard? While it is on, StarPilot keeps its own set speed and scrolls the " +
             "Tesla's set speed to match it.")
@@ -80,4 +82,7 @@ def confirmation_question(request):
   if request.key == "HondaBoschLaunchTune":
     return (f"{verb} the smoother launch after the next startup? " +
             "The gas no longer builds up while the car is still held at a stop.")
+  if request.key == "HondaBoschCoast":
+    return (f"{verb} coasting before braking after the next startup? The car coasts with the gas off before it uses the brakes, " +
+            "with a buffer so it does not flip between gas and coasting. Experimental: tested only in replay.")
   raise ValueError("Unsupported vehicle preference")

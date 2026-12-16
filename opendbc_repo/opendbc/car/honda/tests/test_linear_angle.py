@@ -92,7 +92,7 @@ def test_torque_mode_ignores_0x6A2():
 
 
 def test_sender_uses_linear_limits_when_latched(angle_on):
-  from opendbc.car.honda import honda_meps_angle_mode as cam
+  from opendbc.car.honda.meps import angle_mode as cam
   ci = T.clarity()
   drive(ci, 20, lin=0.0)
   T.e4(ci, True, 0.0, 0.0)

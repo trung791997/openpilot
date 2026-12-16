@@ -1,12 +1,12 @@
-"""Radar points on the road view: one dot per object, colored by which source saw it.
+"""Camera and radar points on the road view: one dot per object, colored by which source saw it.
 
-red = camera objects (radarTracks), blue = radar (XCP Array B overlay), purple = a camera object that XCP radar
-confirms (ConfirmTracker): drawn exactly where the red dot would be, so confirming changes only the colour. The XCP
-points that confirm it and other camera objects on the same car are not drawn. XCP points are rotated by the ego yaw
-since they were read (YawHistory).
+red = camera objects (radarTracks; on Bosch Hondas the Bosch LKAS Camera's list, not the radar), blue = radar (XCP
+Array B overlay), purple = a camera object that XCP radar confirms (ConfirmTracker): drawn exactly where the red dot
+would be, so confirming changes only the color. The XCP points that confirm it and other camera objects on the same
+car are not drawn. XCP points are rotated by the ego yaw since they were read (YawHistory).
 
 Off by default. The choice is the optional `radarPoints` boolean in the onroad layout document, set from
-"Radar Point Display" in the appearance settings. Display only: this never touches radar or control code.
+"Camera & Radar Points" in the appearance settings. Display only: this never touches radar or control code.
 """
 
 from collections import deque
@@ -368,6 +368,43 @@ class RadarPointsRenderer:
         self._xcp_raw_points = raw_pts
       except Exception:
         return None, []
+      sig: tuple[Any, ...] = ("sm", recv_frame)
+      if sig != self._xcp_file_sig:
+        try:
+          raw_mono, raw_pts = _points_from_xcp_radar(sm[XCP_SERVICE])
+          self._xcp_file_sig = sig
+          self._xcp_raw_mono_ns = raw_mono
+          self._xcp_raw_points = raw_pts
+        except Exception:
+          return None, []
+    else:
+      if self._xcp_path is None:
+        return None, []
+      try:
+        st = self._xcp_path.stat()
+      except OSError:
+        self._xcp_file_sig = None
+        self._xcp_raw_mono_ns = 0
+        self._xcp_raw_points = []
+        return None, []
+      sig = (int(getattr(st, "st_ino", 0)), int(st.st_mtime_ns))
+      if sig != self._xcp_file_sig:
+        try:
+          data = json.loads(self._xcp_path.read_bytes())
+          raw_mono = int(data["mono_ns"])
+          raw_pts = []
+          for k, p in enumerate(data.get("points", ())):
+            if len(p) < 2:
+              continue
+            # [d, y] (old files) or [d, y, age_kin_s, age_lat_s, id]; without an id the index stands in
+            full = len(p) >= 5
+            raw_pts.append((float(p[0]), float(p[1]), float(p[2]) if full else 0.0, float(p[3]) if full else 0.0,
+                            int(p[4]) if full else -1 - k))
+          self._xcp_file_sig = sig
+          self._xcp_raw_mono_ns = raw_mono
+          self._xcp_raw_points = raw_pts
+        except Exception:
+          return None, []
     if not self._xcp_raw_points or (now_ns - self._xcp_raw_mono_ns) > XCP_STALE_NS or self._xcp_raw_mono_ns > now_ns + 500_000_000:
       return None, []
     return sig, self._xcp_raw_points

@@ -7,7 +7,7 @@ import dataclasses
 import pytest
 
 from opendbc.car.honda.meps import protocol as P
-from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
 from opendbc.car.honda.tests import test_honda_meps_angle_mode as T
 from opendbc.car.honda.tests.test_eps_cal_status import Feed, v4
 
@@ -102,7 +102,7 @@ def test_v3_fast_press_and_release_never_yield():
 
 def test_v3_wheel_beyond_the_limit_never_yields():
   # a press that takes the wheel past panda's 3.6 m/s^2 angle: the frames stay DRIVE at the limit (no STANDBY, no YIELD)
-  from opendbc.car.honda import honda_meps_angle_mode as cam
+  from opendbc.car.honda.meps import angle_mode as cam
   ci, _ = start_v3()
   lim = cam.std_angle_limit(20.0, ci.CC.angle_sender.profile)
   for _ in range(100):

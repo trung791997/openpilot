@@ -1,5 +1,5 @@
 from opendbc.car.structs import car
-from opendbc.car.honda.angle_profiles import angle_param_mask
+from opendbc.car.honda.meps.angle_profiles import angle_param_mask
 from opendbc.car.honda.stock_aol import qualified as qualified_stock, BOSCH_WORDS, NIDEC_WORDS, temporary_restriction, \
   ALT_RADAR_STOCK, CLASSIC_BOSCH
 from openpilot.starpilot.car.honda.stock_intent import HondaStockCardIntent

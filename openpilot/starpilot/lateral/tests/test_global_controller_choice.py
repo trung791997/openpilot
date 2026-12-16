@@ -55,7 +55,9 @@ def test_niro_2023_choice_is_visible_and_saves(tmp_path):
   assert stock.steer_max == controller.steer_max
 
 
-def test_every_registered_torque_tune_can_save_both_choices():
+def test_every_registered_torque_tune_can_save_both_choices(monkeypatch):
+  from openpilot.starpilot.car.honda import steer_learner
+  monkeypatch.setattr(steer_learner, 'enabled', lambda params=None: False)   # learner on is covered in test_honda_steer_learner
   from openpilot.starpilot.lateral.controller_selection import generic_torque_supported
   checked = []
   for identity in interfaces:

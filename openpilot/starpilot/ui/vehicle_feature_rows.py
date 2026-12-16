@@ -3,13 +3,25 @@ from dataclasses import replace
 
 from openpilot.starpilot.car.hyundai import software_cruise_settings as hyundai_software_cruise, stock_slc_settings
 from openpilot.starpilot.car.subaru import software_cruise_settings as subaru_software_cruise
-from openpilot.starpilot.ui.feature_settings_state import FeatureRow, SettingLevel
+from openpilot.starpilot.ui.feature_settings_state import FeaturePage, FeatureRow, SettingLevel
 from openpilot.starpilot.car.volkswagen.preferences import MUTE_CLUSTER_TAKEOVER
 from openpilot.starpilot.ui.ford_rear_fog_feature import FordRearFogFeature
+
+HONDA_BOSCH_COAST_REASON = ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
+                            "gas and coasting. Honda Bosch only; on by default. Experimental: tested only in replay. " +
+                            "It starts after the car has learned its own coasting from your driving. " +
+                            "Applies after the next startup.")
 
 
 def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]:
   rows = list(self._alpha_long_rows(parked))
+  cluster_capability = self._honda_cluster_capability()
+  if cluster_capability is not None:
+    from opendbc.car.honda.cluster_profile import CLUSTER_KEY
+    row = self._bool_row(CLUSTER_KEY, "Honda Instrument Cluster",
+                         configurable and parked and self.authority("vehicle") and self.authority("parked_preferences"),
+                         "Show StarPilot’s lane lines and lead car on the instrument cluster. Applies after restarting.")
+    rows.append(replace(row, available=row.available and self._readable(CLUSTER_KEY), capability=cluster_capability))
   from openpilot.starpilot.longitudinal.drive_mode import capable as drive_mode_capable
   if drive_mode_capable(self.vehicle_params()):
     match_enabled, _, _ = self._value("DriveModeProfiles")
@@ -93,6 +105,11 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
                          "fixed gain for the first second of motion. Launches spend less time at full gas and follow the requested " +
                          "acceleration more closely. Takes effect the next time the car is started.")
     rows.append(replace(row, available=row.available and self._readable("HondaBoschLaunchTune"), capability=launch_tune_capability))
+  coast_capability = self._honda_bosch_coast_capability()
+  if coast_capability is not None:
+    row = self._bool_row("HondaBoschCoast", "Coast Before Braking",
+                         configurable and parked and self.authority("parked_preferences"), HONDA_BOSCH_COAST_REASON)
+    rows.append(replace(row, available=row.available and self._readable("HondaBoschCoast"), capability=coast_capability))
   pacifica_eco_capability = self._pacifica_eco_capability()
   if pacifica_eco_capability is not None:
     from opendbc.car.chrysler.pacifica_eco import PACIFICA_HYBRID_ECO_MAX_MPH, PACIFICA_HYBRID_ECO_MIN_MPH
@@ -139,7 +156,7 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
   rows.extend(self.tesla_coop.rows(parked))
   rows.extend(self.gm_cancel_remap.rows(parked))
 
-  rows.extend(self.preap_radar.rows())
+  rows.extend(self.preap_radar.page_rows(FeaturePage.VEHICLE))
   rows.extend(self.subaru_smoothing.rows(parked))
   rows.extend(self.gm_tune.rows(parked))
   rows.extend(self.gm_truck.rows(parked))
@@ -198,7 +215,7 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
   subaru_sng_capability = self._subaru_sng_capability()
   if subaru_sng_capability is not None:
     row = self._bool_row("SubaruSNG", "Stop-and-Go Assistance", parked and self.authority("parked_preferences"),
-                         "Assists lead departure and standstill hold with factory ACC. Applies after the next startup.")
+                         "Helps factory ACC hold at a standstill. Factory ACC handles resuming. Applies after the next startup.")
     rows.append(replace(row, available=row.available and self._readable("SubaruSNG"), capability=subaru_sng_capability))
   rows.extend(hyundai_software_cruise.rows(self, parked))
   rows.extend(stock_slc_settings.rows(self, parked))

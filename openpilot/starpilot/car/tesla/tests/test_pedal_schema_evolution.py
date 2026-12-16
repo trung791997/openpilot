@@ -291,8 +291,10 @@ def test_reviewed_vision_addition_does_not_allow_other_schema_changes(historical
   ('steeringLimitInfo @39 :StarPilotCarControl.SteeringLimitInfo;', 'steeringLimitInfo @39 :StarPilotCarState.Gps;'),
   ('gmRegenGear @40 :Bool;', 'gmRegenGear @40 :Bool = true;'),
   ('toyotaRadarBrakeHold @42 :Bool;', 'toyotaRadarBrakeHold @42 :Bool = true;'),
-  # @43-@45 are the Honda fields (radarPointStatus, radarTracksMonoTime, steeringAngleLinear), so the unreviewed slot is @46
-  ('toyotaRadarBrakeHold @42 :Bool;', 'toyotaRadarBrakeHold @42 :Bool; unreviewed @46 :Bool;'),
+  ('preapRadarStatus @43 :UInt8;', 'preapRadarStatus @43 :UInt8 = 1;'),
+  ('preapFollowDial @44 :UInt8;', 'preapFollowDial @44 :UInt8 = 1;'),
+  # @45-@47 are the Honda fields (radarPointStatus, radarTracksMonoTime, steeringAngleLinear), so the unreviewed slot is @48
+  ('preapFollowDial @44 :UInt8;', 'preapFollowDial @44 :UInt8; unreviewed @48 :Bool;'),
 ])
 def test_reviewed_steering_addition_does_not_allow_other_schema_changes(historical, tmp_path, before, after):
   source = Path(CEREAL_PATH, 'custom.capnp').read_text()

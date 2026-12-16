@@ -18,7 +18,7 @@ def _diagnostic_mask(cp):
     # configuration, and the bits must match the angle-mode flag (11-21: the exact 544 match missed the owner's 4640).
     # qualified() checks the row bits themselves.
     if cp.brand == 'honda' and len(cp.safetyConfigs) == 1:
-      from opendbc.car.honda.angle_profiles import angle_param_mask
+      from opendbc.car.honda.meps.angle_profiles import angle_param_mask
       from opendbc.car.honda.stock_aol import qualified, NIDEC_ANGLE_BIT
       from opendbc.car.honda.values import CAR, HondaFlags
       param = int(cp.safetyConfigs[0].safetyParam)

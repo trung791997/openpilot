@@ -1,4 +1,4 @@
-"""Clarity angle mode (honda_meps_angle_mode.py, eps_cal_status.py angle checks), protocol v3 only, with 0x6A4 layout-4 frames
+"""Clarity angle mode (meps/angle_mode.py, meps/cal_status.py angle checks), protocol v3 only, with 0x6A4 layout-4 frames
 an emulated EPS transmitted (honda_meps_v3_status_frames.json: the 0x0B emulator's frames from rwd-xray
 CLARITY_ANGLE_MODE_0x0B_20261121/proof0B, relabelled build 0x15 (byte 1 + checksum) on 2026-11-28; the layout-4 format is
 unchanged in v3). The v3 wire format itself is in test_honda_meps_v3.py."""
@@ -11,13 +11,13 @@ import pytest
 
 from opendbc.can import CANParser
 from opendbc.car import structs
-from opendbc.car.honda import honda_meps_angle_mode as cam
+from opendbc.car.honda.meps import angle_mode as cam
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.tests.test_clarity_mode_switch import honda_checksum_ok
 from opendbc.car.honda.tests.test_eps_cal_status import Feed, v1, v4
 from opendbc.car.honda.tests.test_modified_eps import eps, params
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, angle_param_mask, safety_param_bits
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, angle_param_mask, safety_param_bits
 from opendbc.car.honda.values import CAR, HondaFlags
 
 ADDR = 0x6A4
@@ -466,7 +466,7 @@ def test_no_angle_request_unless_the_build_reports_angle_support(angle_file, sta
 def test_press_never_yields_whatever_the_angle_settings(angle_file, setting):
   # the EPS owns the override law: the frames stay DRIVE whatever the angle-mode settings say (there are no override settings)
   import dataclasses
-  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+  from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
   ci = clarity(); ready(ci)
   ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, **setting)})()
   e4(ci, False, 0.0, 0.0)
@@ -495,7 +495,7 @@ def test_engage_fade_is_the_fixed_engage_time(angle_file):
 def test_steering_angle_rate_limit_caps_the_target_in_carcontroller(angle_file, limit):
   # Night Star "Steering Angle Rate Limit" (HondaEpsAngleRateLimit): applied to the angle target in CarController
   import dataclasses
-  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+  from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
   ci = clarity(); ready(ci)
   ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, angle_rate_limit_deg_s=limit)})()
   e4(ci, False, 0.0, 0.0, v=5.0)
@@ -567,7 +567,7 @@ def test_effort_fade_respects_the_eps_step_limit(v):
 
 def test_below_min_steer_speed_is_standby(angle_file):
   import dataclasses
-  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+  from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
   ci = clarity()
   ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, min_steer_speed_mph=10.0)})()
   ready(ci)
@@ -579,7 +579,7 @@ def test_min_steer_speed_zero_keeps_steering_at_standstill(angle_file):
   # 0 = no speed gate. At a stop vEgo dithers between 0 and about -1e-5; `v >= 0` dropped the request on every negative
   # sample (Clarity joystick 11-24: request on 0.3 s, off 0.3 s)
   import dataclasses
-  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+  from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
   ci = clarity()
   ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, min_steer_speed_mph=0)})()
   ready(ci)
@@ -590,13 +590,13 @@ def test_min_steer_speed_zero_keeps_steering_at_standstill(angle_file):
 # --- angle mode: the override levels are the settings up to 5 deg and rise to 1.28 x in sharp turns (from 45 deg) ---
 
 def test_angle_mode_threshold_curve():
-  from opendbc.car.honda.modified_eps import angle_mode_threshold
+  from opendbc.car.honda.meps.modified_eps import angle_mode_threshold
   assert [round(angle_mode_threshold(1300, a)) for a in (0, 5, -15, 30, 45, 200)] == [1300, 1300, 1404, 1534, 1664, 1664]
 
 
 def test_default_levels_match_the_old_single_setting():
   # the old 2000 setting scaled 0.78 / 0.84 / 1.0 at 5 / 15 / 45 deg, and a press ended under 0.4 of that
-  from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, angle_mode_threshold
+  from opendbc.car.honda.meps.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, angle_mode_threshold
   for a, old in ((0, 0.78), (15, 0.84), (45, 1.0)):
     assert angle_mode_threshold(ANGLE_OVERRIDE_START_TORQUE, a) == pytest.approx(2000 * old, rel=0.005)
     assert angle_mode_threshold(ANGLE_OVERRIDE_END_TORQUE, a) == pytest.approx(0.4 * 2000 * old, rel=0.005)

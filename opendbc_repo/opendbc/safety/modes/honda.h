@@ -33,6 +33,7 @@ static bool honda_brake_switch_prev = false;
 static bool honda_alt_brake_msg = false;
 static bool honda_fwd_brake = false;
 static bool honda_bosch_long = false;
+static bool honda_bosch_odyssey_long = false;
 static bool honda_bosch_radarless = false;
 static bool honda_bosch_canfd = false;
 static bool honda_accord_angle = false;
@@ -171,12 +172,13 @@ static uint16_t honda_angle_profile_of(uint16_t param_raw) {
   return profile;
 }
 
-// the param without the angle bits, for the exact-value checks of every other option. Bit 8 is an angle bit only with the
-// angle bit set (otherwise the Odyssey TWN's 260 / 804 words keep it).
+// the param without the angle bits, for the exact-value checks of every other option. Bits 15:13 and 8 are angle bits
+// only with the angle bit set: without it StarPilot's own words keep them (the radarless cluster's 8202 / 8203 use bit 13,
+// the Odyssey TWN's 260 / 804 use bit 8).
 static uint16_t honda_param_without_angle(uint16_t param_raw) {
-  uint16_t mask = HONDA_PARAM_ANGLE | HONDA_PARAM_ANGLE_PROFILE_MASK;
+  uint16_t mask = 0U;
   if (GET_FLAG(param_raw, HONDA_PARAM_ANGLE)) {
-    mask |= HONDA_PARAM_ANGLE_PROFILE_HI;
+    mask = HONDA_PARAM_ANGLE | HONDA_PARAM_ANGLE_PROFILE_MASK | HONDA_PARAM_ANGLE_PROFILE_HI;
   }
   return param_raw & (uint16_t)~mask;
 }
@@ -221,7 +223,7 @@ static float honda_angle_interp(const float *xs, const float *ys, int n, float x
   return ret;
 }
 
-// the angle profiles' vehicle models (index = profile - 1), the same rows as opendbc car/honda/angle_profiles.py
+// the angle profiles' vehicle models (index = profile - 1), the same rows as opendbc car/honda/meps/angle_profiles.py
 static const AngleSteeringParams HONDA_ANGLE_VM_PARAMS[] = {
   // measured on-center SR and understeer per platform, cautious side (angle_profiles.py); a platform shares a row only
   // when its limit stays within 0.90-1.00 of its own model (test_angle_profiles.py)
@@ -674,6 +676,11 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 
   bool tx = true;
 
+  if ((msg->addr == 0x6CD5554U) || (msg->addr == 0x6CD5557U) || (msg->addr == 0xF31AA54U)) {
+    tx = (GET_LEN(msg) == 8U) && (honda_get_checksum(msg) == ((honda_compute_checksum(msg) + 10U) & 0xFU));
+  }
+
+
   unsigned int bus_pt = honda_get_pt_bus();
   unsigned int bus_buttons = (honda_bosch_radarless) ? 2U : bus_pt;  // the camera controls ACC on radarless Bosch cars
 
@@ -725,8 +732,13 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     gas = to_signed(gas, 16);
 
     bool violation = false;
+    const LongitudinalLimits gas_limits = {
+      .min_gas = honda_bosch_odyssey_long ? -60 : HONDA_BOSCH_LONG_LIMITS.min_gas,
+      .max_gas = HONDA_BOSCH_LONG_LIMITS.max_gas,
+      .inactive_gas = HONDA_BOSCH_LONG_LIMITS.inactive_gas,
+    };
     violation |= longitudinal_accel_checks(accel, HONDA_BOSCH_LONG_LIMITS);
-    violation |= longitudinal_gas_checks(gas, HONDA_BOSCH_LONG_LIMITS);
+    violation |= longitudinal_gas_checks(gas, gas_limits);
 
     // AEB: block all actuation
     violation |= GET_BIT(msg, 33U);  // AEB_STATUS
@@ -910,6 +922,7 @@ static safety_config honda_nidec_init(uint16_t param_raw) {
   honda_fwd_brake = false;
   honda_alt_brake_msg = false;
   honda_bosch_long = false;
+  honda_bosch_odyssey_long = false;
   honda_bosch_radarless = false;
   honda_bosch_canfd = false;
   honda_rdx_high_gas = false;
@@ -1030,6 +1043,18 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
     {0x30C, 0, 8, .check_relay = true},
   };
 
+#ifdef ALLOW_DEBUG
+  static const CanMsg HONDA_RADARLESS_LONG_CLUSTER_TX_MSGS[] = {
+    {0xE4, 0, 5, .check_relay = true},
+    {0x33D, 0, 8, .check_relay = true},
+    {0x1C8, 0, 8, .check_relay = true},
+    {0x30C, 0, 8, .check_relay = true},
+    {0x6CD5554, 0, 8, .check_relay = true},
+    {0x6CD5557, 0, 8, .check_relay = true},
+    {0xF31AA54, 0, 8, .check_relay = true},
+  };
+#endif
+
   static const CanMsg HONDA_CANFD_TX_MSGS[] = {
     {0xE4, 0, 5, .check_relay = true},
     {0x296, 0, 4, .check_relay = false},
@@ -1067,13 +1092,16 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   // Checking for alternate brake override from safety parameter
   honda_alt_brake_msg = GET_FLAG(param, HONDA_PARAM_ALT_BRAKE);
   honda_rdx_high_gas = false;
+  honda_bosch_odyssey_long = false;
 
   // radar disabled so allow gas/brakes
 #ifdef ALLOW_DEBUG
   const uint16_t HONDA_PARAM_BOSCH_LONG = 2;
+  const uint16_t HONDA_PARAM_ODYSSEY_LONG = 4;
   honda_bosch_long = GET_FLAG(param, HONDA_PARAM_BOSCH_LONG);
+  honda_bosch_odyssey_long = honda_bosch_long && GET_FLAG(param, HONDA_PARAM_ODYSSEY_LONG);
   honda_rdx_high_gas = (param == 131U) || (param == 163U) || (param == 2211U);
-  aol_honda_bosch_long = honda_bosch_long && ((param == 34U) || (param == 35U) || (param == 163U));
+  aol_honda_bosch_long = honda_bosch_long && ((param == 34U) || (param == 35U) || (param == 39U) || (param == 163U));
 #endif
   if (aol_honda_bosch_long) {
     static const AolSafetyPolicy aol_honda_policy = {
@@ -1134,6 +1162,11 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   if (honda_bosch_radarless) {
     if (honda_bosch_long) {
       SET_TX_MSGS(HONDA_RADARLESS_LONG_TX_MSGS, ret);
+#ifdef ALLOW_DEBUG
+      if ((param == (8192U | 10U)) || (param == (8192U | 11U))) {
+        SET_TX_MSGS(HONDA_RADARLESS_LONG_CLUSTER_TX_MSGS, ret);
+      }
+#endif
     } else {
       SET_TX_MSGS(HONDA_RADARLESS_TX_MSGS, ret);
     }

@@ -10,8 +10,8 @@ import pytest
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, structs
-from opendbc.car.honda import honda_meps_angle_mode as cam
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, CAR_ROWS, OWN_GEOMETRY, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps import angle_mode as cam
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, CAR_ROWS, OWN_GEOMETRY, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.tests import test_rdx_angle_mode as rdx_t
 from opendbc.car.honda.tests.test_modified_eps import eps, params
 from opendbc.car.honda.values import CAR, DBC, MODIFIED_EPS_FW, HondaFlags, HondaSafetyFlags

@@ -17,22 +17,22 @@ def recorded_frames():
 
 
 class TestHondaNormalDiscovery(unittest.TestCase):
-  def test_recorded_bosch_startup_never_switches_to_obd(self):
+  def test_recorded_bosch_startup_without_a_firmware_match_runs_the_full_scan(self):
+    # Only one exact classic-Bosch match stays on the normal wiring; no match at all falls back to the OBD scan
     switches = []
     with patch('opendbc.car.car_helpers.get_vin', return_value=(-1, -1, VIN_UNKNOWN)) as vin, \
          patch('opendbc.car.car_helpers.get_fw_versions', return_value=[]) as query, \
-         patch('opendbc.car.car_helpers.get_present_ecus') as present, \
-         patch('opendbc.car.car_helpers.get_fw_versions_ordered') as generic_query, \
+         patch('opendbc.car.car_helpers.get_present_ecus', return_value=set()) as present, \
+         patch('opendbc.car.car_helpers.get_fw_versions_ordered', return_value=[]) as generic_query, \
          patch('opendbc.car.car_helpers.match_fw_to_car', return_value=(True, set())), \
          patch('opendbc.car.car_helpers.can_fingerprint', return_value=(None, {})):
       actual = fingerprint(lambda wait_for_one=False: [recorded_frames()], lambda frames: None, switches.append, None)
-    self.assertFalse(any(switches))
-    self.assertTrue(switches)
+    self.assertEqual(switches, [False, True, False])
     query.assert_called_once()
     self.assertEqual(query.call_args.kwargs, {'query_brand': 'honda', 'normal_bus_only': True})
     self.assertEqual(vin.call_args.args[2], (0, 1))
-    present.assert_not_called()
-    generic_query.assert_not_called()
+    present.assert_called_once()
+    generic_query.assert_called_once()
     self.assertIsNone(actual[0])
 
   def test_prelude_discovers_firmware_without_probing_unused_bus(self):
@@ -73,42 +73,49 @@ class TestHondaNormalDiscovery(unittest.TestCase):
   def _accord_discovery(self, normal_read, obd_read):
     switches = []
     with patch('opendbc.car.car_helpers.get_vin', return_value=(-1, -1, VIN_UNKNOWN)) as vin, \
-         patch('opendbc.car.car_helpers.get_fw_versions', side_effect=[normal_read, obd_read]) as query, \
+         patch('opendbc.car.car_helpers.get_fw_versions', return_value=normal_read) as query, \
+         patch('opendbc.car.car_helpers.get_present_ecus', return_value=set()), \
+         patch('opendbc.car.car_helpers.get_fw_versions_ordered', return_value=obd_read) as full_scan, \
          patch('opendbc.car.car_helpers.match_fw_to_car', return_value=(True, {CAR.HONDA_ACCORD})), \
          patch('opendbc.car.car_helpers.can_fingerprint', return_value=(None, {})):
       actual = fingerprint(lambda wait_for_one=False: [recorded_frames()], lambda frames: None, switches.append, None)
-    return switches, vin, query, actual
+    return switches, vin, query, full_scan, actual
 
-  def test_accord_without_an_eps_read_queries_the_obd_port(self):
+  def test_accord_without_an_eps_read_runs_the_full_obd_scan(self):
     radar = SimpleNamespace(brand="honda", ecu="fwdRadar", logging=False, responseAddress=0, subAddress=0, bus=1)
     eps = SimpleNamespace(brand="honda", ecu="eps", logging=False, responseAddress=0, subAddress=0, bus=1)
-    switches, vin, query, actual = self._accord_discovery([radar], [radar, eps])
+    switches, vin, query, full_scan, actual = self._accord_discovery([radar], [radar, eps])
     self.assertEqual(switches, [False, True, False])
     self.assertEqual(vin.call_count, 2)
-    self.assertEqual([call.kwargs for call in query.call_args_list],
-                     [{'query_brand': 'honda', 'normal_bus_only': True}, {'query_brand': 'honda'}])
+    query.assert_called_once()
+    self.assertEqual(query.call_args.kwargs, {'query_brand': 'honda', 'normal_bus_only': True})
+    full_scan.assert_called_once()
     self.assertEqual(actual[3], [radar, eps])
 
   def test_accord_with_an_eps_read_stays_on_normal_wiring(self):
     eps = SimpleNamespace(brand="honda", ecu="eps", logging=False, responseAddress=0, subAddress=0, bus=1)
-    switches, vin, query, _ = self._accord_discovery([eps], AssertionError("no second query"))
+    switches, vin, query, full_scan, _ = self._accord_discovery([eps], [])
     self.assertFalse(any(switches))
     query.assert_called_once()
+    full_scan.assert_not_called()
 
-  def test_rdx_without_an_eps_read_queries_the_obd_port(self):
+  def test_rdx_without_an_eps_read_runs_the_full_obd_scan(self):
     # the RDX's EPS sits behind a gateway like the Accord's: without its image there is no PTM or VGR detection
     radar = SimpleNamespace(brand="honda", ecu="fwdRadar", logging=False, responseAddress=0, subAddress=0, bus=1)
     serial = SimpleNamespace(brand="honda", ecu="eps", logging=True, responseAddress=0, subAddress=0, bus=1)
     eps = SimpleNamespace(brand="honda", ecu="eps", logging=False, responseAddress=0, subAddress=0, bus=1)
     switches = []
     with patch('opendbc.car.car_helpers.get_vin', return_value=(-1, -1, VIN_UNKNOWN)), \
-         patch('opendbc.car.car_helpers.get_fw_versions', side_effect=[[radar, serial], [radar, eps]]) as query, \
+         patch('opendbc.car.car_helpers.get_fw_versions', return_value=[radar, serial]) as query, \
+         patch('opendbc.car.car_helpers.get_present_ecus', return_value=set()), \
+         patch('opendbc.car.car_helpers.get_fw_versions_ordered', return_value=[radar, eps]) as full_scan, \
          patch('opendbc.car.car_helpers.match_fw_to_car', return_value=(True, {CAR.ACURA_RDX_3G})), \
          patch('opendbc.car.car_helpers.can_fingerprint', return_value=(None, {})):
       actual = fingerprint(lambda wait_for_one=False: [recorded_frames()], lambda frames: None, switches.append, None)
     self.assertEqual(switches, [False, True, False])
-    self.assertEqual([call.kwargs for call in query.call_args_list],
-                     [{'query_brand': 'honda', 'normal_bus_only': True}, {'query_brand': 'honda'}])
+    query.assert_called_once()
+    self.assertEqual(query.call_args.kwargs, {'query_brand': 'honda', 'normal_bus_only': True})
+    full_scan.assert_called_once()
     self.assertEqual(actual[3], [radar, eps])
 
   def test_manually_selected_accord_queries_eps_when_radar_and_camera_cannot_identify_it(self):
@@ -124,13 +131,16 @@ class TestHondaNormalDiscovery(unittest.TestCase):
         if version is not None:
           obd_fw.append(structs.CarParams.CarFw.new_message(ecu="eps", address=0x18DA30F1, fwVersion=version, brand="honda"))
         with patch('opendbc.car.car_helpers.get_vin', return_value=(-1, -1, VIN_UNKNOWN)), \
-             patch('opendbc.car.car_helpers.get_fw_versions', side_effect=[normal_fw, obd_fw]) as query, \
+             patch('opendbc.car.car_helpers.get_fw_versions', return_value=normal_fw) as query, \
+             patch('opendbc.car.car_helpers.get_present_ecus', return_value=set()), \
+             patch('opendbc.car.car_helpers.get_fw_versions_ordered', return_value=obd_fw) as full_scan, \
              patch('opendbc.car.car_helpers.can_fingerprint', return_value=(None, {0: {}, 1: {}, 2: {}})):
           interface = get_car(lambda wait_for_one=False: [recorded_frames()], lambda frames: None, switches.append,
                               False, False, forced_candidate=CAR.HONDA_ACCORD)
         self.assertEqual(switches, [False, True, False])
-        self.assertEqual([call.kwargs for call in query.call_args_list],
-                         [{'query_brand': 'honda', 'normal_bus_only': True}, {'query_brand': 'honda'}])
+        query.assert_called_once()
+        self.assertEqual(query.call_args.kwargs, {'query_brand': 'honda', 'normal_bus_only': True})
+        full_scan.assert_called_once()
         self.assertEqual(interface.CP.fingerprintSource, structs.CarParams.FingerprintSource.fixed)
         self.assertEqual(interface.CP.steerControlType == structs.CarParams.SteerControlType.angle, angle)
         self.assertEqual(bool(interface.CP.flags & HondaFlags.EPS_FW_UNREAD), version is None)

@@ -38,6 +38,7 @@ from jetlink.openpilot import link
 # The owner presented the gadget; a box that is asleep answers the bind in
 # about 8 s, one that is off never does and the next run will find it
 WAKE_TIMEOUT = 20.0
+PROVISION_WAKE_TIMEOUT = 30.0
 
 
 class ProvisioningRun:
@@ -96,22 +97,31 @@ class ProvisioningRun:
       return None
     parts = self.parts
     model = parts.models.selected_model() or {}
-    size = model.get('size') or 0
     got = 0.0
 
-    def progress(frac: float) -> None:
+    def transfer(state: str, got_bytes: int, total: int, speed: float) -> None:
       nonlocal got
-      got = frac
-      got_mb, total_mb = int(frac * size) >> 20, size >> 20
-      parts.progress.report('download', frac, f"downloading {got_mb} of {total_mb} MB" if size else 'downloading',
-                            code='downloading', args={'got_mb': got_mb, 'total_mb': total_mb} if size else None)
+      if state != 'downloading' or not total:
+        return
+      got = got_bytes / total
+      got_mb, total_mb = got_bytes >> 20, total >> 20
+      parts.progress.report('download', got, f"downloading {got_mb} of {total_mb} MB", code='downloading',
+                            args={'got_mb': got_mb, 'total_mb': total_mb, 'speed': round(speed)})
 
     def retrying(error, delay: float) -> None:
       parts.progress.report('download', got, f"download stalled, retrying in {delay:.0f} s",
                             code='download_stalled', args={'retry_s': round(delay)})
 
+    from jetlink.openpilot.fetch import NotAllowed, network_block
     try:
-      path = parts.models.fetch_shipped_model(progress=progress, should_stop=lambda: self.stop, retrying=retrying)
+      path = parts.models.fetch_shipped_model(transfer=transfer, should_stop=lambda: self.stop, retrying=retrying,
+                                              block=network_block)
+    except NotAllowed as e:
+      # parked with no network: the fetch run waits for one once this run is over
+      self.log.warning("jetlink: no network for the large model (%s)", e.reason)
+      parts.progress.report('waiting', got, 'offline', code=e.reason)
+      self.fetch_failed = True
+      return None
     except Exception:
       if self.stop:
         self.log.warning("jetlink: download stopped, the next run carries on from where it got to")
@@ -201,19 +211,16 @@ class ProvisioningRun:
 
   def without_jetson(self) -> None:
     """No Jetson came to the bind: a car whose Jetson is switched with the
-    ignition has none while parked. Only the Jetson needs the model, and one
-    that can download it gets it itself when it is on; the comma fetches it
-    now only for a Jetson that cannot (no internet when it was last here, or
-    too old to say), so the build can start the moment it is."""
+    ignition has none while parked. The comma's own download (the fetch run,
+    which the owner starts once this run is over) gets the model meanwhile,
+    so the build can start the moment the Jetson is on."""
     if not self.has_work():
       return
     if self.needs_download():
-      if server_fetches():
-        self.parts.progress.report('waiting', 0.0, 'the jetson downloads it when it is on', code='waiting_for_host')
-        return
-      if self.fetch_model() is None:
-        return
-    self.parts.progress.report('waiting', 0.0, 'downloaded, builds when the jetson is on',
+      self.parts.progress.report('waiting', 0.0, 'the comma downloads it, builds when the device is on',
+                                 code='waiting_for_host')
+      return
+    self.parts.progress.report('waiting', 0.0, 'downloaded, builds when the device is on',
                                code='downloaded_waiting_host')
 
   def has_work(self) -> bool:
@@ -231,7 +238,7 @@ class ProvisioningRun:
     try:
       if not self.open_link():
         raise RuntimeError("could not open the link")
-      if not self.wait_for_jetson():
+      if not self.wait_for_jetson(WAKE_TIMEOUT):
         raise TimeoutError(f"no jetson attached within {WAKE_TIMEOUT:.0f} s")
       # a hello first: the gadget can have stayed bound since the last
       # borrower, and the server's session with it. This client's seqs start
@@ -247,10 +254,10 @@ class ProvisioningRun:
 
   # -- one run --------------------------------------------------------------
 
-  def wait_for_jetson(self) -> bool:
-    """Has a host enumerated within WAKE_TIMEOUT? A sleeping Jetson wakes to the bind."""
-    return gadget.wait_for_host(WAKE_TIMEOUT, bounce=self.bounce, should_stop=lambda: self.stop,
-                                mode=self.parts.settings.mode())
+  def wait_for_jetson(self, timeout: float = PROVISION_WAKE_TIMEOUT) -> bool:
+    """Has a host enumerated within `timeout`? A sleeping Jetson wakes to the bind."""
+    return gadget.wait_for_host(timeout, bounce=self.bounce, should_stop=lambda: self.stop,
+                                mode=self.parts.settings.mode(), recovery={'host absent': 0.0})
 
   def bounce(self) -> bool:
     """Ask the owner to bounce the gadget, over the lease. On a phone's cable
@@ -291,7 +298,7 @@ class ProvisioningRun:
       if not self.open_link():
         return False
       if not self.wait_for_jetson():
-        self.log.warning("jetlink: no jetson within %.0f s, leaving it for the next run", WAKE_TIMEOUT)
+        self.log.warning("jetlink: no jetson within %.0f s, leaving it for the next run", PROVISION_WAKE_TIMEOUT)
         self.close_link()
         self.without_jetson()
         return False
@@ -302,12 +309,6 @@ class ProvisioningRun:
     finally:
       self.close_link()
     return finished
-
-
-def server_fetches() -> bool:
-  """Did the server the comma last spoke to say it downloads a model itself
-  (its hello's `fetches`, as the owner keeps it)? No for one too old to say."""
-  return (gadget.read_record(gadget.SERVER) or {}).get('fetches') is True
 
 
 def main(argv: list[str] | None = None) -> None:

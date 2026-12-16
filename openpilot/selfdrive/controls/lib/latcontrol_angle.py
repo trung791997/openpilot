@@ -2,7 +2,7 @@ import math
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
-from opendbc.car.honda.honda_meps_angle_mode import angle_mode as honda_angle_mode
+from opendbc.car.honda.meps.angle_mode import angle_mode as honda_angle_mode
 from opendbc.car.honda.steer_ratio import get_honda_vgr_inverse, vgr_linear_to_physical
 from opendbc.car.honda.values import HondaFlags
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl

@@ -1,6 +1,5 @@
 """Galaxy's vehicle page shows ICBM only on a stock-ACC Honda Bosch and writes the same bytes as the device row."""
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 from openpilot.starpilot.galaxy.setting_descriptions import description
@@ -30,6 +29,12 @@ def owner(cp, params):
                               vehicle_fingerprint=lambda: cp.carFingerprint, vehicle_params=lambda: cp)
 
 
+def change(row):
+  request = row_change(row)
+  assert request is not None
+  return request
+
+
 def icbm_rows(o):
   state = o.snapshot(FeaturePage.VEHICLE, parked=False, system_long=False, lateral_context=False, metric=False)
   return [row for row in state.rows if row.key == 'ICBM']
@@ -41,11 +46,11 @@ def test_eligible_honda_has_a_writable_icbm_row_that_writes_the_device_bytes(tmp
   row, = icbm_rows(o)
   assert row.available and row.value == 'Off'
   assert 'next time you start the car' in row.reason
-  assert o.apply(replace(row_change(row), confirmation=True))
+  assert o.apply(replace(change(row), confirmation=True))
   assert (tmp_path / 'ICBM').read_bytes() == b'1'
   row, = icbm_rows(o)
   assert row.value == 'On'
-  assert o.apply(replace(row_change(row), confirmation=True))
+  assert o.apply(replace(change(row), confirmation=True))
   assert (tmp_path / 'ICBM').read_bytes() == b'0'
 
 

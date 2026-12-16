@@ -29,6 +29,12 @@ function agnos_init {
   # set success flag for current boot slot
   sudo abctl --set_success
 
+  # Some images ship an empty, root-owned model directory. Leave existing data untouched.
+  if [ -d /data/models ] && [ ! -L /data/models ] && [ ! -w /data/models ] &&
+     [ ! -e /data/models/v26 ] && [ ! -L /data/models/v26 ] && [ "$(stat -c %u /data/models)" = 0 ]; then
+    sudo -n install -d -m 0755 -o comma -g comma /data/models/v26
+  fi
+
   # TODO: do this without udev in AGNOS
   # udev does this, but sometimes we startup faster
   sudo chgrp gpu /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0
@@ -73,6 +79,35 @@ EOF
     '; then
       echo "Panda USB permission setup failed; continuing startup."
     fi
+  fi
+}
+
+# AGNOS without udev never activates the device unit that the /data/media entry in
+# /etc/fstab waits for, so systemd gives up on the SSD at every boot and drive logs
+# go to the small internal storage instead. Mount it here before the manager starts.
+function mount_data_media {
+  # The SSD's block device exists about 1 s after the kernel starts, long before this
+  # runs. The wait is margin only: at most 10 s, in steps of 0.1 s.
+  local dev waited=0 limit=100
+  dev="$(awk '$1 !~ /^#/ && $2 == "/data/media" { print $1; exit }' /etc/fstab 2>/dev/null)"
+  if [ -z "$dev" ] || mountpoint -q /data/media; then
+    return 0
+  fi
+  # No NVMe controller means no SSD is fitted: do not delay startup for it.
+  if [[ "$dev" == /dev/nvme* ]] && ! compgen -G "/sys/class/nvme/nvme*" > /dev/null; then
+    limit=0
+  fi
+  while [ ! -b "$dev" ] && [ "$waited" -lt "$limit" ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if [ ! -b "$dev" ]; then
+    echo "/data/media: no $dev after waiting $((waited / 10)) s; drive logs stay on internal storage."
+  elif sudo timeout -k 1s 10s mount /data/media; then
+    sudo chown comma: /data/media
+    echo "/data/media: mounted $dev after waiting $((waited / 10)).$((waited % 10)) s."
+  else
+    echo "/data/media: mounting $dev failed; drive logs stay on internal storage."
   fi
 }
 
@@ -169,6 +204,7 @@ function launch {
 
   # hardware specific init
   if [ -f /AGNOS ]; then
+    mount_data_media
     agnos_init || return $?
     if ! "$DIR/scripts/install_boot_logo.sh"; then
       echo "StarPilot boot image update failed; continuing startup."

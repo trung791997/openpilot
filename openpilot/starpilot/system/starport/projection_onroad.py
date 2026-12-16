@@ -578,6 +578,7 @@ class ProjectionOnroad:
     from openpilot.starpilot.system.starport.projection_favorites import destination_label
     data = self.map_feed.read(self.native.ui_state.sm, navigation_requested=requested,
                               destination=destination_label(document) if document is not None else None)
+    self.map.north_up = self.customization is not None and self.customization.get('mapNorthUp') is True
     # No route, no destination, or an ended / cancelled navigation: the card is hidden and does no work.
     self._map_navigating = bool(getattr(data, 'navigation_active', False))
     if not self._map_navigating:

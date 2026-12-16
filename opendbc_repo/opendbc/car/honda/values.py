@@ -112,6 +112,7 @@ class HondaSafetyFlags(IntFlag):
   RDX_HIGH_GAS = 128
   GAS_INTERCEPTOR = 32
   NIDEC_ALT = 4
+  ODYSSEY_LONG = 4  # Bosch only: allows -60 GAS_COMMAND bridge (NIDEC_ALT is Nidec-only)
   RADARLESS = 8
   BOSCH_CANFD = 16
   BOSCH_CANFD_MVL = 64

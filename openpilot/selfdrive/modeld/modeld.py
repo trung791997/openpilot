@@ -33,7 +33,7 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
-from opendbc.car.honda.modified_eps import lane_change_nudge_torque
+from opendbc.car.honda.meps.modified_eps import lane_change_nudge_torque
 from openpilot.cereal.messaging import PubMaster, SubMaster
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.cereal.visionipc import VisionStreamType
@@ -52,13 +52,14 @@ from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePo
 from openpilot.starpilot.lateral.auto_lane_change import (
   ClockEpochGuard, auto_evidence, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
 )
-from openpilot.starpilot.lateral.blendful import Blendful
+from openpilot.starpilot.lateral.blendful import Blendful, custom_model_driving
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction as StatusDirection, LaneChangeStatus, Phase as StatusPhase, encode_optional as encode_lane_status,
 )
 from openpilot.starpilot.lateral.model_turn_assist import _plan_circle_curvature
 from openpilot.starpilot.models.receipt import ModelReceiptOwner
+from openpilot.starpilot.models.road_context import model_road_context
 from openpilot.starpilot.car.volkswagen.model_smoothing import seconds as volkswagen_smoothing
 from openpilot.starpilot.car.hyundai.model_smoothing import seconds as kona_smoothing
 from openpilot.starpilot.car.gm.model_smoothing import seconds as bolt_smoothing
@@ -74,8 +75,8 @@ import uuid
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
+from openpilot.selfdrive.modeld.honda_angle_lookahead import angle_manual_lookahead, lateral_model_times, timed_action_head
 from openpilot.selfdrive.modeld.fill_model_msg import distrust_pose_msg, HANDOVER_DISTRUST_FRAMES
-from openpilot.selfdrive.modeld.clarity_lookahead import clarity_manual_lookahead, lateral_model_times, timed_action_head
 from openpilot.selfdrive.modeld.loop_timing import CatalogInferenceTiming, ModelLoopTiming
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS, ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, modeld_pkl_path, load_oob, wait_for_chestnut
@@ -447,7 +448,7 @@ def main(demo=False):
   global LAT_SMOOTH_SECONDS
   LAT_SMOOTH_SECONDS = lateral_smooth_seconds(CP, LAT_SMOOTH_SECONDS)
   # Steering Prediction Time (Clarity angle mode, default off): an absolute lateral horizon for a timed action head
-  manual_lookahead = clarity_manual_lookahead(params, CP)
+  manual_lookahead = angle_manual_lookahead(params, CP)
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
   subaru_smoothing = read_frozen(CP, params)
   kona_tau = kona_smoothing(CP)
@@ -579,8 +580,11 @@ def main(demo=False):
   pub_socks = ["modelIdentity", "modelV2", "drivingModelData", "cameraOdometry", "laneChangeAssistWire", "starpilotBlendfulState"] + \
     (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
+  road_context_services = ["slcState", "radarTracks"] if any(
+    isinstance(running, ChronosModelState) and running.has_road_context for running in (model, small_model)
+  ) else []
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay", "starpilotNavigation", "longitudinalPlan"])
+                  "carControl", "controlsState", "lateralDelay", "starpilotNavigation", "longitudinalPlan", *road_context_services])
 
   publish_state = PublishState()
   params = Params()
@@ -734,6 +738,9 @@ def main(demo=False):
       inputs['prev_action'] = np.array([prev_action.desiredCurvature * max(1.0, v_ego) ** 2,
                                         prev_action.desiredAcceleration], dtype=np.float32)
       inputs['lateral_control_params'] = np.array([v_ego, lat_delay], dtype=np.float32)
+
+    if isinstance(model, ChronosModelState) and model.has_road_context:
+      inputs["speed_limit"] = model_road_context(sm, time.monotonic_ns(), SERVICE_LIST)
 
     model.lat_delay = lat_delay
     model.blinker_on = (bool(sm['carState'].leftBlinker or sm['carState'].rightBlinker) or

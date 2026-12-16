@@ -232,7 +232,7 @@ def test_interceptor_clarity_in_angle_mode_keeps_the_same_admission():
   # the owner's car: Clarity + pedal + stock AOL + angle mode = 544 | 4096 | row 11 (11-21: the exact 544 match missed 4640)
   from opendbc.car import gen_empty_fingerprint
   from opendbc.car.honda.interface import CarInterface
-  from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, safety_param_bits
+  from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, safety_param_bits
   from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
   from openpilot.starpilot.aol.panda_faults import blocking_fault_mask
   fp = gen_empty_fingerprint()

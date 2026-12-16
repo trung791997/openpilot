@@ -20,7 +20,7 @@ import os
 
 import pytest
 
-from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
 from opendbc.car.honda.tests import test_honda_meps_angle_mode as T
 from opendbc.car.honda.tests.test_eps_cal_status import v4
 

@@ -207,7 +207,7 @@ class CarInterface(CarInterfaceBase):
       ret.lateralTuning.pid.kiBP, ret.lateralTuning.pid.kiV = [[0, 10], [0.0125, 0.125]]
 
     elif candidate == CAR.HONDA_CLARITY:
-      # angle mode, if chosen, is applied after this by card's startup hook (honda_meps_angle_mode.py)
+      # angle mode, if chosen, is applied after this by card's startup hook (meps/angle_mode.py)
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.8], [0.24]]
       # upstream's stopAccel -2.0 (nrdr's Clarity runs it too): the stopping brake keeps building from the last request
       # instead of holding it flat, which was only the ~33 creep term when a stop began with a faded request
@@ -270,6 +270,8 @@ class CarInterface(CarInterfaceBase):
       ret.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.BOSCH_LONG.value
       if candidate == CAR.ACURA_RDX_3G:
         ret.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.RDX_HIGH_GAS.value
+      if candidate == CAR.HONDA_ODYSSEY_5G_MMR:
+        ret.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.ODYSSEY_LONG.value
     if ret.flags & HondaFlags.BOSCH_RADARLESS:
       ret.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.RADARLESS.value
     if ret.flags & HondaFlags.BOSCH_CANFD:

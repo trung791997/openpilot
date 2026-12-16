@@ -14,7 +14,7 @@ from openpilot.common.params import Params
 from openpilot.starpilot.lateral.lane_change_preferences import read_saved
 from openpilot.starpilot.ui import runtime_app
 from openpilot.starpilot.ui.appearance_owner import AppearanceOwner
-from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
+from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner, large_hub
 from openpilot.starpilot.ui.feature_settings import FeatureSettingsView
 from openpilot.starpilot.ui.feature_settings_state import (
   FeatureInput, FeaturePage, FeatureRow, FeatureSettingsState, FeatureUiAction, feature_row_top,
@@ -196,7 +196,7 @@ class ValueEditorTests(unittest.TestCase):
       large = self.session.feature_snapshot()
       original = self.owner.snapshot(page, parked=True, system_long=True, lateral_context=True, metric=False,
                                      configure_while_driving=True)
-      for before, after in zip(original.rows, large.rows, strict=True):
+      for before, after in zip(large_hub(original).rows, large.rows, strict=True):
         if before.step and not before.repair_value and float_or_none(before.value) is not None:
           self.assertTrue(after.presets, before.key)
         self.assertEqual(replace(after, page=before.page, presets=before.presets), before)

@@ -19,12 +19,11 @@ def read_home_stats(metric: bool, *, store: Path | None = None, clock: Callable[
   from openpilot.starpilot.storage import starpilot_storage_root
   from openpilot.system.timed import current_timezone
 
-  # Days, today and the week are local dates: a drive after 7 PM Eastern is not tomorrow's.
-  timezone = timezone or current_timezone() or 'UTC'
-
   path = store if store is not None else starpilot_storage_root() / 'galaxy/drive-stats.json'
   if not path.is_file():
     return None
+  # Days are the driver's local days: timed sets this zone from GPS. UTC until it has one.
+  timezone = timezone or current_timezone() or 'UTC'
   owner = DriveStatsOwner(store=path, permitted=lambda: False, clock=clock, metric=lambda: metric)
   try:
     data = owner.snapshot(timezone)

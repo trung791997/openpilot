@@ -1,12 +1,14 @@
 import hashlib
 
 from openpilot.starpilot.aol.vehicle import policy_for
+from openpilot.starpilot.car.honda.stock_intent import default_lkas_toggle as honda_default_lkas_toggle
 from openpilot.starpilot.car.hyundai.stock_slc_settings import slc_configurable
 from openpilot.starpilot.conditional_mode.manual import ioniq6_media_eligible
 from openpilot.starpilot.feature_capabilities import lateral_supported
 from openpilot.starpilot.controllers.wheel_actions import (
   ACTIONS, ACTION_VALUES, DEFAULTS, FACTORY_CRUISE_KEYS, KEYS, PADDLE_KEY, SCREEN_OFF_ACTION, button_reported, eligible, paddle_bookmark_available,
 )
+from openpilot.starpilot.longitudinal.sp_planner_only import button_action_label, starpilot_planner_selected
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow
@@ -103,7 +105,13 @@ class WheelFeature:
         codes.discard(10)
       else:
         codes.add(10)
-    return tuple(label for label, code in ACTIONS.items() if code in codes)
+    return tuple(button_action_label(label, code, starpilot_planner_selected(self.owner.params))
+                 for label, code in ACTIONS.items() if code in codes)
+
+  def _code_for(self, label: str):
+    # Stored actions map by number; the displayed label may carry the StarPilot-planner suffix.
+    return next((code for name, code in ACTIONS.items()
+                 if button_action_label(name, code, starpilot_planner_selected(self.owner.params)) == label), None)
 
   def rows(self):
     capability = self.capability()
@@ -112,6 +120,7 @@ class WheelFeature:
     rows = []
     cp = self.owner.vehicle_params()
     policy = self._policy(cp)
+    starpilot_selected = starpilot_planner_selected(self.owner.params)
     for key, label in zip(KEYS, LABELS, strict=True):
       fixed = self.fixed_role(cp, key, policy)
       if fixed is not None:
@@ -125,7 +134,7 @@ class WheelFeature:
         continue
       raw, readable = read_saved(self.owner.params, key, 8)
       number = DEFAULTS.get(key, 0) if raw is None else int(raw) if raw in ACTION_VALUES else -1
-      selected = next((name for name, code in ACTIONS.items() if code == number), None)
+      selected = next((button_action_label(name, code, starpilot_selected) for name, code in ACTIONS.items() if code == number), None)
       factory_cruise_button = key in FACTORY_CRUISE_KEYS and number == 10 and slc_configurable(cp, self.owner.params)
       if factory_cruise_button:
         selected = "Factory cruise" if key == KEYS[1] else "Factory cancel"
@@ -136,7 +145,8 @@ class WheelFeature:
         ordinary_actions = (None, *(str(code).encode() for code in ACTIONS.values() if code != 9))
         implicit_toggle = independent_cruise_buttons_supported(cp) and all(ok and value in ordinary_actions
                                                                           for value, ok in sources)
-      lkas_default = key == KEYS[0] and policy.explicit_latch and policy.runtime_supported and cp.brand in ('ford', 'tesla')
+      lkas_default = (key == KEYS[0] and policy.explicit_latch and policy.runtime_supported and
+                      (cp.brand in ('ford', 'tesla') or cp.brand == 'honda' and honda_default_lkas_toggle(cp)))
       if raw is None and key == KEYS[0] and cp.brand == 'hyundai' and policy.explicit_latch:
         from opendbc.car.hyundai.blended_stock_aol import qualified, qualified_alpha
         lkas_default |= qualified(cp) or qualified_alpha(cp)
@@ -158,11 +168,12 @@ class WheelFeature:
 
   def apply(self, request):
     key = request.key.removeprefix(PREFIX)
-    if key not in KEYS or request.value not in self.choices(key) or request.capability != self.capability():
+    code = self._code_for(request.value)
+    if key not in KEYS or code is None or request.value not in self.choices(key) or request.capability != self.capability():
       return False
     capability = request.capability
     def authorized():
       return (self.owner.authority("preferences") and capability == self.capability() and
               request.value in self.choices(key))
-    return commit_exact(self.owner.params, key=key, max_bytes=8, raw=str(ACTIONS[request.value]).encode(),
+    return commit_exact(self.owner.params, key=key, max_bytes=8, raw=str(code).encode(),
                         expected=request.expected, authorized=authorized, temp_prefix=".tmp_wheel_").committed

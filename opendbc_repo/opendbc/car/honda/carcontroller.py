@@ -1,21 +1,24 @@
 import math
 
 import numpy as np
-from opendbc.car import ACCEL_MAX_TAKEOFF
+from opendbc.car import ACCEL_MAX_TAKEOFF, ACCELERATION_DUE_TO_GRAVITY
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, rate_limit, make_tester_present_msg, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import hondacan
-from opendbc.car.honda.angle_profiles import angle_profile
-from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, RAW_PER_DEG, AngleModeSender, angle_mode
+from opendbc.car.honda.meps.angle_profiles import angle_profile
+from opendbc.car.honda.meps.angle_mode import ENGAGE_FADE_S, RAW_PER_DEG, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
-from opendbc.car.honda.modified_eps import below_min_steer_speed, current_settings
+from opendbc.car.honda.meps.modified_eps import below_min_steer_speed, current_settings
 from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command, qualified as interceptor_qualified
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, qualified as bosch_long_qualified
 from opendbc.car.honda import pcm_acc
+from opendbc.car.honda.insight_long import InsightCoastLog
+from opendbc.car.honda.bosch_longitudinal import get_honda_bosch_wind_brake_mps2
+from opendbc.car.carlog import carlog
 from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, CarControllerParams
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.lateral import apply_steer_angle_limits_vm, get_max_angle_delta_vm
@@ -159,6 +162,9 @@ class CarController(CarControllerBase):
     self.CAN = hondacan.CanBus(CP)
     self.bosch_longitudinal = BoschLongitudinal(CP, self.params) if bosch_long_qualified(CP) else None
     self.bosch_learning_params = None
+    # Insight only, log only (coast entry/exit); never read back into any command
+    self.insight_coast_log = (InsightCoastLog(self.params.BOSCH_GAS_LOOKUP_BP[0])
+                              if CP.carFingerprint == CAR.HONDA_INSIGHT and self.bosch_longitudinal is not None else None)
     self.nidec_interceptor = NidecInterceptor(CP) if interceptor_qualified(CP) else None
     self.interceptor_learning_params = None
     self.accord_mvl_stock = AccordMvlStock() if mvl_stock_qualified(CP) else None
@@ -197,6 +203,12 @@ class CarController(CarControllerBase):
     self.gas = 0.0
     self.brake = 0.0
     self.last_torque = 0.0
+    # Steering auto-learner (lateral_model.py, mvl-boston): None unless openpilot attaches one (controller_extensions,
+    # only where honda/steer_learner.supported(CP) and the HondaSteerLearner toggle hold). lat_model_store persists it.
+    self.lat_model = None
+    self.lat_model_store = None
+    self.steer_limit = 1.0
+    self.steer_torque = 0.0
     # frames the driver has been turning the wheel (+) or let go (-), for the cluster lanes
     self.override_frames = 0
 
@@ -309,6 +321,19 @@ class CarController(CarControllerBase):
       limited_torque = 0.0
       mset = current_settings(self.modified_eps_settings)
       lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
+    elif self.lat_model is not None:
+      # learned feedforward on top of the torque controller's request, then ISO jerk/accel bounds and the wire bound
+      # (lateral_model.update / limit); torque-tune Hondas only (steer_learner.supported)
+      eps_ok = not (CS.out.steerFaultTemporary or CS.out.steerFaultPermanent)   # no STEER_CONTROL_ACTIVE signal in these DBCs
+      self.steer_torque = self.lat_model.update(torque_cmd, self.last_torque, CC.latActive, eps_ok, CS.out.steeringPressed,
+                                                CS.out.vEgo, actuators.curvature, CC.currentCurvature,
+                                                CS.out.steeringAngleDeg, CS.out.steeringRateDeg)
+      self.steer_limit = float(self.lat_model.wire_limit)
+      limited_torque = float(np.clip(self.lat_model.limit(self.steer_torque, self.last_torque, CS.out.vEgo),
+                                     -self.steer_limit, self.steer_limit))
+      if not eps_ok:
+        limited_torque = 0.0
+      lkas_active = CC.latActive
     else:
       limited_torque = rate_limit(torque_cmd, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
                                   self.params.STEER_DELTA_UP * DT_CTRL)
@@ -432,6 +457,14 @@ class CarController(CarControllerBase):
           gas_force = braking = None
           if self.bosch_longitudinal is not None:
             self.accel, self.gas, gas_force, braking = self.bosch_longitudinal.update(CC, CS, accel)
+            if self.insight_coast_log is not None:
+              bl = self.bosch_longitudinal
+              coast_msg = self.insight_coast_log.update(
+                self.frame, CC.longActive, braking, gas_force, self.accel, self.gas,
+                get_honda_bosch_wind_brake_mps2(CS.out.vEgo) * bl.bosch_wind_factor, math.sin(bl.pitch) * ACCELERATION_DUE_TO_GRAVITY,
+                CS.out.vEgo, CS.out.aEgo, bl.pitch, hud_control.setSpeed)
+              if coast_msg is not None:
+                carlog.info(coast_msg)
           else:
             self.accel = float(np.clip(accel, self.params.BOSCH_ACCEL_MIN, ACCEL_MAX_TAKEOFF))
             self.gas = float(np.interp(accel, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
@@ -442,7 +475,8 @@ class CarController(CarControllerBase):
           self.stopping_counter = self.stopping_counter + 1 if stopping else 0
           can_sends.extend(hondacan.create_acc_commands(self.packer, self.CAN, CC.enabled, CC.longActive, self.accel, self.gas,
                                                         self.stopping_counter, self.CP, gas_force=gas_force, braking=braking,
-                                                        coast_hold=bool(self.bosch_longitudinal is not None and self.bosch_longitudinal.coast_withhold)))
+                                                        coast_hold=bool(self.bosch_longitudinal is not None and self.bosch_longitudinal.coast_withhold),
+                                                        gas_bridge=bool(self.bosch_longitudinal is not None and self.bosch_longitudinal.gas_bridge_active)))
         else:
           brake_fraction = np.clip(self.brake_last - wind_brake, 0.0, 1.0)
           if self.CP.flags & HondaFlags.HYBRID:
@@ -530,6 +564,13 @@ class CarController(CarControllerBase):
       new_actuators.steeringAngleDeg = self.angle_sender.out_angle
     elif self.angle_mode:
       new_actuators.steeringAngleDeg = apply_angle  # torqueOutputCan above is the 0xE4 field as sent (-10 x deg)
+    elif self.lat_model is not None:
+      # effective torque (request plus only the limiting that happened), not the raw wire: controlsd freezes the
+      # integrator when this differs from the request, and torqued fits latAccelFactor to it (lateral_model, "Reporting")
+      new_actuators.torque = self.lat_model.reported_torque(actuators.torque, self.steer_torque, self.last_torque, self.steer_limit)
+
+    if self.lat_model is not None and self.lat_model_store is not None and self.frame % 6000 == 3000:
+      self.lat_model_store.put(self.lat_model.learned_values())
 
     self.frame += 1
     if _projection is not None:
