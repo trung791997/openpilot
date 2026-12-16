@@ -15,6 +15,7 @@ import math
 import time
 from typing import Any
 from capnp.lib.capnp import _DynamicStructReader
+from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
 from openpilot.starpilot.galaxy.access import AccessStatus, GalaxyAccessOwner
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice, OnroadAppearance, onroad_appearance
 from openpilot.starpilot.ui.brand import DISPLAY_VERSION, home_description
@@ -672,6 +673,11 @@ class RuntimeSnapshotAdapter:
         )
     elif not started or traffic_wire is not None and getattr(traffic_wire, 'version', 0) == 1:
       self._traffic.reset()
+    # ICBM: selfdrived runs Conditional Experimental Mode as op-long (long_cp), but carControl.longActive stays false, so mirror
+    # icbm_planner._long_active here or the CEM status would never show on a stock-ACC Honda.
+    icbm_cem_active = bool(cp is not None and display_selfdrive is not None and display_car_valid and
+                           getattr(display_selfdrive, 'enabled', False) and getattr(getattr(display_car, 'cruiseState', None), 'enabled', False) and
+                           not display_car.gasPressed and not display_car.brakePressed and icbm_planner_active(cp, ui.params))
     conditional = self._conditional.project(
       conditional_envelope, now_ns=now_ns,
       event_ns=int(sm.logMonoTime['starpilotSelfdriveState']) if conditional_envelope is not None else 0,
@@ -679,8 +685,9 @@ class RuntimeSnapshotAdapter:
       drive_id=drive_id,
       selfdrive_experimental=bool(display_selfdrive.experimentalMode) if display_selfdrive is not None else False,
       selfdrive_enabled=bool(getattr(display_selfdrive, 'enabled', False)) if display_selfdrive is not None else False,
-      long_active=bool(display_control is not None and display_control.longActive), car_valid=display_car_valid,
-      system_long=bool(cp is not None and getattr(cp, 'openpilotLongitudinalControl', False) and
+      long_active=bool(display_control is not None and display_control.longActive) or icbm_cem_active,
+      car_valid=display_car_valid,
+      system_long=bool(cp is not None and (getattr(cp, 'openpilotLongitudinalControl', False) or icbm_cem_active) and
                        not getattr(cp, 'passive', False)),
     )
     if not display_car_valid:

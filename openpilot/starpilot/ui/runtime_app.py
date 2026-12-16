@@ -753,7 +753,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
 
   def _feature_authority(self, group: str) -> bool:
     preference_authority = self._settings_preference_authority() or (
-      group in ("preferences", "lane", "long", "curve", "toyota_cruise", "long_output", "slc", "aol") and self._favorite_authority())
+      group in ("preferences", "lane", "long", "long_plan", "curve", "toyota_cruise", "long_output", "slc", "aol") and self._favorite_authority())
     if group == "preferences":
       return preference_authority
     if group == "parked_preferences":
@@ -762,7 +762,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     if cp is None or not getattr(cp, "carFingerprint", ""):
       return False
     if group in ("lane_change", "conditional", "conditional_wheel", "switchback_wheel", "aol_wheel",
-                 "lane", "long", "curve", "toyota_cruise", "long_output", "slc", "torque", "aol", "vehicle"):
+                 "lane", "long", "long_plan", "curve", "toyota_cruise", "long_output", "slc", "torque", "aol", "vehicle"):
       if not preference_authority:
         return False
       if group == "toyota_cruise":
@@ -782,7 +782,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
         from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
         if slc_configurable(cp, ui_state.params) or stock_slc_configurable(cp, ui_state.params) or icbm_planner_active(cp, ui_state.params):
           return True
-      if group in ("conditional", "conditional_wheel", "curve"):
+      if group in ("conditional", "conditional_wheel", "curve", "long_plan"):
         from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
         return bool((cp.openpilotLongitudinalControl or icbm_planner_active(cp, ui_state.params)) and
                     not cp.notCar and not cp.passive and not cp.dashcamOnly)
@@ -797,7 +797,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
   def feature_snapshot(self, page: str | None = None, *, favorite: bool = False):
     self._poll_aol_save()
     state = self.feature_owner.snapshot(page or self.feature_page, parked=False if favorite else self.configuration_allowed(),
-                                       system_long=self._feature_authority("long"),
+                                       system_long=self._feature_authority("long_plan"),
                                        lateral_context=self._feature_authority("lane"), metric=bool(ui_state.is_metric),
                                        configure_while_driving=self._settings_preference_authority() or
                                        (favorite and self._favorite_authority()))

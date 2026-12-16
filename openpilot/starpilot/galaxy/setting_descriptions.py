@@ -588,6 +588,10 @@ def description(row):
   if row.key == 'GMLongitudinalTune':
     suffix = 'ACC Tune refreshes during the drive.'
   warning = row.reason.strip().removeprefix('Saved for this vehicle. ')
+  if 'With ICBM:' in warning:
+    warning = warning[warning.index('With ICBM:'):]
+    suffix = (suffix + ' ' + warning).strip()
+    return ' '.join(value for value in (base, suffix) if value)
   related = any(word in warning.lower() for word in
     ('temporarily ignored', 'temporarily ignores', 'stock power policy applies', 'fixed torque conversion', 'inactive while', 'custom display is off',
      'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused', 'starpilot planner'))

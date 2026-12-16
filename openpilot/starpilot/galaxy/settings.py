@@ -149,6 +149,12 @@ def _qualified(ctx: AuthorityContext, group: str, *, params=None) -> bool:
     if group == "long":
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal) and
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)
+    if group == "long_plan":
+      # ICBM: plannerd runs both planners as op-long (planner_cp), so the planner-side keys (planner choice, personality, stops,
+      # lead and takeoff, coast downhills, boost) shape the set-speed target. Profile documents, traffic and cruise-step keys stay "long".
+      from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or icbm_planner_active(cp, params)) and
+                  not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group in ("aol", "aol_wheel") and ctx.configuration_vehicle and ctx.parked:
       from openpilot.starpilot.aol.vehicle import configuration_settings_policy
       policy = configuration_settings_policy(cp)
@@ -465,7 +471,24 @@ def _alpha_long_wheel_labels() -> frozenset[str]:
   return frozenset(label for label, value in wheel.OPTIONS.items() if value in values)
 
 
-def _alpha_long_rows(page: str, cp, source: tuple[FeatureRow, ...], *, slc_available: bool):
+def icbm_open_long_keys() -> frozenset[str]:
+  """Planner-side long keys that reach the ICBM set-speed target (plannerd runs as op-long). Everything else on the long
+  pages stays Alpha-locked under ICBM: engage-at-set-speed and Low-Speed Cruise Start (cruise.py returns before them),
+  saved profile documents and traffic (op-long capability), cruise-button steps, developer calibration."""
+  from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as lead_approach
+  from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as lead_takeoff
+  from openpilot.starpilot.longitudinal.encouragement import BOOST_STRENGTH_KEYS, KEY as nudge
+  from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as set_speed_assist
+  from openpilot.starpilot.longitudinal.planner_selection import KEY as planner
+  from openpilot.starpilot.longitudinal.downhill_coast import KEY as downhill, SURPLUS_KEY
+  suffixes = ("Follow", "FollowHigh", "JerkAcceleration", "JerkDeceleration", "JerkSpeed", "JerkSpeedDecrease", "JerkDanger")
+  names = ("Aggressive", "Standard", "Relaxed")
+  return frozenset((planner, "ForceStops", "ForceStopDistanceOffset", lead_approach, lead_takeoff, nudge, set_speed_assist,
+                    downhill, SURPLUS_KEY, *(BOOST_STRENGTH_KEYS[name.lower()] for name in names),
+                    *(name + suffix for name in names for suffix in suffixes)))
+
+
+def _alpha_long_rows(page: str, cp, source: tuple[FeatureRow, ...], *, slc_available: bool, icbm: bool = False):
   """Mark only rows supplied by the vehicle's actual settings page."""
   from openpilot.starpilot.speed_limits.runtime_settings import SOURCE_PRIORITY_KEYS
   from openpilot.starpilot.ui.lane_change_feature import CLOSE, GAP
@@ -484,6 +507,8 @@ def _alpha_long_rows(page: str, cp, source: tuple[FeatureRow, ...], *, slc_avail
       return True
     if group == "slc":
       return not slc_available and key not in ("ShowSpeedLimits", "slc_reset") and key not in SOURCE_PRIORITY_KEYS
+    if group in ("profiles", "aggressive", "standard", "relaxed") and icbm and key in icbm_open_long_keys():
+      return False
     if group in ("curve", "profiles", "traffic", "aggressive", "standard", "relaxed"):
       return key not in ("DisengageOnAccelerator", "reset_profiles", "curve_reset") and bool(row.choices or row.step)
     return False
@@ -843,7 +868,8 @@ class SettingsGateway:
     slc = page == "slc" and (software_cruise_settings.slc_configurable(ctx.cp, self.params) or
                              stock_slc_settings.slc_configurable(ctx.cp, self.params) or
                              icbm_planner_active(ctx.cp, self.params))
-    rows, locked, choices = _alpha_long_rows(page, ctx.cp, state.rows, slc_available=slc)
+    rows, locked, choices = _alpha_long_rows(page, ctx.cp, state.rows, slc_available=slc,
+                                             icbm=icbm_planner_active(ctx.cp, self.params))
     return replace(state, rows=rows), locked, choices, True
 
   def _page_state(self, page: str, ctx: AuthorityContext):
@@ -878,7 +904,7 @@ class SettingsGateway:
     if page == "vasm":
       return self._vasm_owner(ctx).snapshot()
     state = self._owner(ctx).snapshot(page, parked=ctx.parked,
-                                      system_long=_qualified(ctx, "long", params=self.params),
+                                      system_long=_qualified(ctx, "long_plan", params=self.params),
                                       lateral_context=_qualified(ctx, "lane") or (page == "lane" and _qualified(ctx, "lane_live")),
                                       metric=ctx.metric, configure_while_driving=True)
     if page == "conditional/cem":

@@ -39,7 +39,7 @@ def test_icbm_unlocks_cem_and_curve_only():
     for group in ('conditional', 'conditional_wheel', 'curve'):
       assert _qualified(_ctx(cp), group, params=on), group
       assert not _qualified(_ctx(cp), group, params=off), group
-    # personality, ForceStops, profiles (group "long") and long_output stay closed
+    # saved profile documents / traffic / cruise steps (group "long") and long_output stay closed
     for group in ('long', 'long_output'):
       assert not _qualified(_ctx(cp), group, params=on), group
 
@@ -80,3 +80,48 @@ def test_conditional_and_curve_runtime_gates_pass_with_planner_cp_only():
     for feature in ('conditional', 'curve'):
       assert not enabled(params, real, feature, {}), feature
       assert enabled(params, planner, feature, {}), feature
+
+
+# key or group -> unlocked under ICBM (reason). Kept-locked reasons are file:line facts from the trace.
+ICBM_TABLE = {
+  'slc': True, 'conditional': True, 'conditional_wheel': True, 'curve': True,
+  'long_plan': True,   # planner choice, ForceStops, personality/jerk/follow, boosts, lead approach/takeoff, SSA, coast downhills
+  'long': False,       # profile documents, traffic, cruise-button steps: need an op-long vehicle capability
+  'long_output': False,  # actuator output ICBM never sends
+}
+
+
+def test_icbm_table_groups_and_off_is_all_locked():
+  with TemporaryDirectory() as t:
+    cp = stock_cp()
+    on, off = IcbmParams(Path(t), True), IcbmParams(Path(t), False)
+    for group, unlocked in ICBM_TABLE.items():
+      assert _qualified(_ctx(cp), group, params=on) is unlocked, group
+      assert not _qualified(_ctx(cp), group, params=off), group
+
+
+def test_icbm_table_keys_alpha_lock():
+  from openpilot.starpilot.galaxy.settings import _alpha_long_rows, icbm_open_long_keys
+  from openpilot.starpilot.ui.feature_settings_state import FeatureRow
+  from openpilot.starpilot.ui.icbm_notes import icbm_note
+  open_keys = icbm_open_long_keys()
+  unlocked = {'UseStarPilotLongitudinalPlanner', 'ForceStops', 'ForceStopDistanceOffset', 'LeadApproachBuffer', 'FasterLeadTakeoff',
+              'ConvergeToSetSpeed', 'SetSpeedAssist', 'CoastDownhills', 'DownhillSpeedSurplus', 'AggressiveFollow', 'StandardJerkDanger',
+              'RelaxedFollowHigh', 'AggressivePersonalityBoostStrength'}
+  kept_locked = {'ExperimentalEngageAtSetSpeed', 'ExperimentalEngageSpeedMph', 'LowSpeedCruiseOnSet', 'profile:global_acceleration',
+                 'CustomPersonalities', 'TrafficPersonalityBoostStrength', 'longdev:delay', 'CustomCruise'}
+  assert unlocked <= open_keys, unlocked - open_keys
+  assert not (kept_locked & open_keys)
+  rows = tuple(FeatureRow(k, k, 'On', b'1', ('Off', 'On'), available=True) for k in sorted(unlocked | kept_locked))
+  with TemporaryDirectory() as t:
+    cp = stock_cp()
+    for icbm in (True, False):
+      _, locked, _ = _alpha_long_rows('profiles', cp, rows, slc_available=False, icbm=icbm)
+      if icbm:
+        assert not (locked & unlocked), locked & unlocked
+        assert kept_locked <= locked, kept_locked - locked
+      else:
+        assert unlocked <= locked
+  for key in unlocked:
+    assert icbm_note(key).startswith('With ICBM:'), key
+  assert 'StarPilot planner only' not in icbm_note('ForceStops') and '25 mph' in icbm_note('ForceStops')
