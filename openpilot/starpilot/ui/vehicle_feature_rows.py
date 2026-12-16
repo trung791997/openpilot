@@ -146,7 +146,6 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
   rows.extend(self.gm_ev_preset.rows(parked))
   rows.extend(self.volt_radar.rows())
   rows.extend(self.honda_xcp_radar.rows())
-  rows.extend(self.honda_lead_handoff.rows())
   rows.extend(self.panda_wake.rows(parked))
   pedal_capability = self._pedal_setup_capability()
   if pedal_capability is not None:

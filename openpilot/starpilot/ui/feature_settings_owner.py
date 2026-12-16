@@ -97,9 +97,7 @@ from openpilot.starpilot.car.gm.tune_preferences import KEY as GM_TUNE_KEY
 from openpilot.starpilot.car.gm.radar_recovery import KEY as RADAR_RECOVERY_KEY
 from openpilot.starpilot.ui.volt_radar_feature import VoltRadarFeature
 from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature
-from openpilot.starpilot.ui.honda_lead_handoff_feature import HondaLeadHandoffFeature
 from openpilot.starpilot.car.honda.xcp_radar_assist import KEY as XCP_RADAR_ASSIST_KEY
-from openpilot.starpilot.car.honda.lead_handoff_blend import KEY as LEAD_HANDOFF_BLEND_KEY
 from openpilot.starpilot.ui.panda_wake_feature import PandaWakeFeature
 from openpilot.starpilot.panda_wake import KEYS as PANDA_WAKE_KEYS
 from openpilot.starpilot.saved_document import commit_exact
@@ -186,7 +184,6 @@ class FeatureSettingsOwner:
     self.gm_ev_preset = GmEvPresetFeature(self)
     self.volt_radar = VoltRadarFeature(self, galaxy=galaxy)
     self.honda_xcp_radar = HondaXcpRadarFeature(self, galaxy=galaxy)
-    self.honda_lead_handoff = HondaLeadHandoffFeature(self, galaxy=galaxy)
     self.panda_wake = PandaWakeFeature(self, galaxy=galaxy)
     self.traffic_profiles = TrafficFeature(self)
     self.lane_changes = LaneChangeFeature(
@@ -1396,7 +1393,6 @@ class FeatureSettingsOwner:
       if self._galaxy():
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
         rows.extend(self.honda_xcp_radar.rows())
-        rows.extend(self.honda_lead_handoff.rows())
       document, raw, valid = self._document()
       for category, field, label, choices in (
         ('acceleration', 'selectedAccelerationProfile', 'Selected Acceleration Profile',
@@ -1634,8 +1630,6 @@ class FeatureSettingsOwner:
       return self.volt_radar.apply(request)
     if key == XCP_RADAR_ASSIST_KEY:
       return self.honda_xcp_radar.apply(request)
-    if key == LEAD_HANDOFF_BLEND_KEY:
-      return self.honda_lead_handoff.apply(request)
     if key == "EVTuning":
       return self.gm_ev_preset.apply(request)
     if key == "TruckTuning":

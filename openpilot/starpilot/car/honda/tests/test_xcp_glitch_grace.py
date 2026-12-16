@@ -5,7 +5,17 @@ from collections import deque
 from types import SimpleNamespace
 
 from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ
+import pytest
+
+import openpilot.starpilot.car.honda.radar as radar_mod
 from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
+
+
+@pytest.fixture(autouse=True)
+def _isolate_glitch_grace_from_link_keep(monkeypatch):
+  # LEAD_STAB_XCP_LINK_KEEP (always on) also keeps a locked XCP match past the exit gates while the op_track_id link is recent, which would mask the
+  # glitch-grace hold these tests measure. Pin it off here to test the grace in isolation; the LINK_KEEP interaction is covered in test_xcp_range_authority.py.
+  monkeypatch.setattr(radar_mod, "LEAD_STAB_XCP_LINK_KEEP", False)
 
 
 class _DummyKalman:
