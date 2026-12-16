@@ -826,11 +826,6 @@ def test_c2_defaults_are_live():
   assert radar_mod.XCP_R3_HOLD is True
   assert radar_mod.XCP_R3_CAP_OFF is True
   assert radar_mod.XCP_R4_OFF_FALLBACK is True
-  assert radar_mod.XCP_R5_RATE_MPS == 8.0
-  assert radar_mod.XCP_R5_ASYMMETRY is False  # replay 2026-12-16: the upward cap cost approach vRel; off by default
-  assert radar_mod.XCP_R6_HEALTH is False
-  assert radar_mod.XCP_R3_ACC_GATE is False
-  assert radar_mod.XCP_R5_GAP_S == 0.0
 
 
 def _target(slot=5, rtid=10, op=22, x=30.0, y=0.1, vx=-5.0, ax=-2.0, kin_age=20.0, kin_upd=0, kin_chg=0,
@@ -1012,105 +1007,10 @@ def test_r4_unpaired_publishes_assist_off_value(monkeypatch):
   assert out[0]["vRel"] == shadow["vRel"]
 
 
-def test_r5_lower_applies_at_once_higher_is_delayed(monkeypatch):
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)
-  # the 0.3 s persistence delay only exists in the non-rate-limit mode; C2's default is the 2.0 m/s rate limit
-  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 0.0)
-  t0 = 270_000_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -2.0, measured=True)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  # a lower (more closing) radar speed applies at once
-  now = t0 + 50_000_000
-  pol.set_xcp_snapshot({"mono_ns": now, "tracks_by_op_id": {"22": _target(vx=-5.0, kin_upd=now, kin_chg=now)},
-                        "targets": [_target(vx=-5.0, kin_upd=now, kin_chg=now)]})
-  pol.update_tracks(_make_sm(now, frame=2), rr, rad)
-  assert rad.tracks[22].vRel == -5.0
-  # a higher radar speed is delayed: the lower value is kept until it has been higher for 0.3 s
-  ts = t0 + 100_000_000
-  pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": _target(vx=0.0, kin_upd=ts, kin_chg=ts)},
-                        "targets": [_target(vx=0.0, kin_upd=ts, kin_chg=ts)]})
-  pol.update_tracks(_make_sm(ts, frame=3), rr, rad)
-  assert rad.tracks[22].vRel == -5.0  # still the lower value
-  # after 0.3 s of being higher, the higher speed applies
-  for step in range(4, 12):
-    ts2 = t0 + step * 50_000_000
-    pol.set_xcp_snapshot({"mono_ns": ts2, "tracks_by_op_id": {"22": _target(vx=0.0, kin_upd=ts2, kin_chg=ts2)},
-                          "targets": [_target(vx=0.0, kin_upd=ts2, kin_chg=ts2)]})
-    pol.update_tracks(_make_sm(ts2, frame=step + 1), rr, rad)
-  assert rad.tracks[22].vRel == 0.0
-
-
-def test_r5_fresh_track_first_cycle_does_not_raise(monkeypatch):
-  # regression: track.vRel is only set by update(); an R5 comparison on the very cycle a track is
-  # first created used to raise AttributeError. Set the snapshot BEFORE the first update_tracks so
-  # the R5 path runs on the fresh (not-yet-updated) track.
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)
-  t0 = 270_000_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -2.0, measured=True)])
-  pol.set_xcp_snapshot({"mono_ns": t0, "tracks_by_op_id": {"22": _target(vx=-5.0, kin_upd=t0, kin_chg=t0)},
-                        "targets": [_target(vx=-5.0, kin_upd=t0, kin_chg=t0)]})
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)  # must not raise on the fresh track
-  assert 22 in rad.tracks
-  assert rad.tracks[22].vRel == -5.0  # a closing speed applies at once
-
-
-def test_r6_unhealthy_radar_dictates_no_speed(monkeypatch):
-  monkeypatch.setattr(radar_mod, "XCP_R6_HEALTH", True)
-  t0 = 280_000_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  rad.v_ego = 20.0
-  rad.v_ego_hist.appendleft(20.0)
-  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -17.0, measured=True)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  # feed a biased radar (g = Vx + vEgo ~= +1.0 m/s, a stationary object read as moving) for > 60 s
-  for step in range(2, 1300):
-    ts = t0 + step * 50_000_000
-    tgt = _target(vx=-19.0, kin_upd=ts, kin_chg=ts)  # g = -19 + 20 = +1.0
-    pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
-    pol.update_tracks(_make_sm(ts, frame=step + 1), rr, rad)
-  st = pol.xcp_health_state()
-  assert st["unhealthy"] is True
-  assert st["n_samples"] >= 50
-  # while unhealthy the radar dictates no speed: a fresh target is ignored
-  ts = t0 + 1300 * 50_000_000
-  tgt = _target(vx=-8.0, kin_upd=ts, kin_chg=ts)
-  pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
-  pol.update_tracks(_make_sm(ts, frame=1301), rr, rad)
-  assert not rad.tracks[22].xcp_speed_applied
-
-
-def test_r6_healthy_radar_dictates_speed(monkeypatch):
-  monkeypatch.setattr(radar_mod, "XCP_R6_HEALTH", True)
-  t0 = 290_000_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  rad.v_ego = 20.0
-  rad.v_ego_hist.appendleft(20.0)
-  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -18.0, measured=True)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  # an unbiased radar (g ~= 0) stays healthy and dictates speed
-  for step in range(2, 1300):
-    ts = t0 + step * 50_000_000
-    tgt = _target(vx=-20.0, kin_upd=ts, kin_chg=ts)  # g = -20 + 20 = 0.0
-    pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
-    pol.update_tracks(_make_sm(ts, frame=step + 1), rr, rad)
-  assert pol.xcp_health_state()["unhealthy"] is False
-  ts = t0 + 1300 * 50_000_000
-  tgt = _target(vx=-20.0, kin_upd=ts, kin_chg=ts)
-  pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
-  pol.update_tracks(_make_sm(ts, frame=1301), rr, rad)
-  assert rad.tracks[22].xcp_speed_applied
-
-
 def test_all_variant_flags_off_is_bit_identical_to_current_assist(monkeypatch):
   # with every variant flag off the on-run must match the unmodified assist (the V0 baseline)
   for flag in ("XCP_R1_FRESH_ONLY", "XCP_R2_CLUSTER_GATE", "XCP_R2_FAR_CLUSTER", "XCP_R3_HOLD",
-               "XCP_R4_OFF_FALLBACK", "XCP_R5_ASYMMETRY", "XCP_R6_HEALTH"):
+               "XCP_R4_OFF_FALLBACK"):
     monkeypatch.setattr(radar_mod, flag, False)
   t0 = 300_000_000_000
   pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
@@ -1122,246 +1022,10 @@ def test_all_variant_flags_off_is_bit_identical_to_current_assist(monkeypatch):
   pol.set_xcp_snapshot({"mono_ns": now, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
   pol.update_tracks(_make_sm(now, frame=2), rr, rad)
   tr = rad.tracks[22]
-  # the current assist's exact behavior: speed applied, no hold/fallback/asymmetry state engaged
+  # the current assist's exact behavior: speed applied, no hold/fallback state engaged
   assert tr.xcp_active and tr.vRel == -5.0
   assert tr.xcp_speed_applied and not tr.xcp_publishing_fallback
-  assert tr.xcp_hold_age == -1.0 and tr.xcp_higher_age == 0.0
-
-
-def test_r3_accel_gate_blocks_hold_on_hard_brake(monkeypatch):
-  # R3 + ACC_GATE: the lead's base accel at loss <= -1.0 m/s^2 -> no hold, camera fallback at once
-  monkeypatch.setattr(radar_mod, "XCP_R3_HOLD", True)
-  monkeypatch.setattr(radar_mod, "XCP_R3_ACC_GATE", True)
-  t0 = 310_000_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -4.0, measured=True)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  now = t0 + 50_000_000
-  tgt = _target(vx=-5.0, kin_upd=now, kin_chg=now)
-  pol.set_xcp_snapshot({"mono_ns": now, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
-  pol.update_tracks(_make_sm(now, frame=2), rr, rad)
-  assert rad.tracks[22].vRel == -5.0
-  # the lead is braking hard when the pairing drops (no camera measurement on the loss cycle, so
-  # the base KF is not re-estimated before the gate reads it)
-  rad.tracks[22].base_kf.set_x([[16.0], [-3.0]])
-  rad.tracks[22].base_cnt = 1
-  rr.points = [_make_point(22, 30.0, 0.1, -4.0, measured=False)]
-  pol.set_xcp_snapshot(None)
-  ts = t0 + 100_000_000
-  pol.update_tracks(_make_sm(ts, frame=3), rr, rad)
-  assert rad.tracks[22].xcp_hold_age < 0.0  # the gate blocked the hold
-  assert rad.tracks[22].vRel == -4.0  # camera value, not the held -5.0
-
-
-def test_r3_accel_gate_allows_hold_on_gentle_brake(monkeypatch):
-  # the same loss with base accel > -1.0 m/s^2 -> the hold starts as usual
-  monkeypatch.setattr(radar_mod, "XCP_R3_HOLD", True)
-  monkeypatch.setattr(radar_mod, "XCP_R3_ACC_GATE", True)
-  t0 = 320_000_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -4.0, measured=True)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  now = t0 + 50_000_000
-  tgt = _target(vx=-5.0, kin_upd=now, kin_chg=now)
-  pol.set_xcp_snapshot({"mono_ns": now, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
-  pol.update_tracks(_make_sm(now, frame=2), rr, rad)
-  rad.tracks[22].base_kf.set_x([[16.0], [-0.5]])
-  rad.tracks[22].base_cnt = 1
-  rr.points = [_make_point(22, 30.0, 0.1, -4.0, measured=False)]
-  pol.set_xcp_snapshot(None)
-  ts = t0 + 100_000_000
-  pol.update_tracks(_make_sm(ts, frame=3), rr, rad)
-  assert rad.tracks[22].xcp_hold_age >= 0.0  # the hold started
-  assert rad.tracks[22].vRel == -5.0  # the last radar ground speed is kept
-
-
-def test_r5_rate_limit_climbs_at_2_mps_per_s(monkeypatch):
-  # R5 with XCP_R5_RATE_MPS=2.0: no persistence; a higher radar speed is applied at 2.0 m/s per s
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)
-  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)
-  # the final "downward applies at once" step needs the pre-R2 locked-closing DV relaxation (dv = 4.0 > 3.0)
-  monkeypatch.setattr(radar_mod, "XCP_R2_CLUSTER_GATE", False)
-  t0 = 330_000_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -2.0, measured=True)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  now = t0 + 50_000_000
-  pol.set_xcp_snapshot({"mono_ns": now, "tracks_by_op_id": {"22": _target(vx=-5.0, kin_upd=now, kin_chg=now)},
-                        "targets": [_target(vx=-5.0, kin_upd=now, kin_chg=now)]})
-  pol.update_tracks(_make_sm(now, frame=2), rr, rad)
-  assert rad.tracks[22].vRel == -5.0
-  # the radar reads 5.0 m/s higher: the published speed climbs 0.1 m/s per 50 ms cycle
-  for step in range(3, 5):
-    ts = t0 + step * 50_000_000
-    pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": _target(vx=0.0, kin_upd=ts, kin_chg=ts)},
-                          "targets": [_target(vx=0.0, kin_upd=ts, kin_chg=ts)]})
-    pol.update_tracks(_make_sm(ts, frame=step + 1), rr, rad)
-  assert abs(rad.tracks[22].vRel - (-4.8)) < 1e-6  # climbed 0.1 m/s per cycle, not the full 5.0
-  # a lower radar speed applies at once (downward is unlimited)
-  ts = t0 + 250_000_000
-  pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": _target(vx=-6.0, kin_upd=ts, kin_chg=ts)},
-                        "targets": [_target(vx=-6.0, kin_upd=ts, kin_chg=ts)]})
-  pol.update_tracks(_make_sm(ts, frame=6), rr, rad)
-  assert rad.tracks[22].vRel == -6.0
-
-
-def _r5_snap(ts, vx):
-  tgt = _target(x=45.0, vx=vx, kin_upd=ts, kin_chg=ts)
-  return {"mono_ns": ts, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]}
-
-
-def _r5_release_setup(monkeypatch):
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)
-  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)
-  monkeypatch.setattr(radar_mod, "XCP_R5_RELEASE", True)
-  monkeypatch.setattr(radar_mod, "XCP_R2_CLUSTER_GATE", False)
-  monkeypatch.setattr(radar_mod, "XCP_ASSIST_MAX_DV_MPS", 50.0)  # the pairing gates are not what is tested here
-  monkeypatch.setattr(radar_mod, "XCP_ASSIST_LOCKED_CLOSING_MAX_DV_MPS", 50.0)
-  return BoschALeadPolicy(xcp_assist=True, xcp_path=None), _dummy_radar()
-
-
-def test_r5_release_drops_a_low_speed_the_radar_never_reported(monkeypatch):
-  # route 000000f6--f374eb69f9 t=2002.2: three unmeasured decoder sweeps near -19 m/s, then the direct speed is back
-  # (-7.4 and rising) and the radar target reads -5.6. The -19 must not be kept.
-  pol, rad = _r5_release_setup(monkeypatch)
-  t0 = 500_000_000_000
-  step = 50_000_000
-  for k, v in enumerate((-18.69, -19.29, -19.10)):
-    rr = SimpleNamespace(points=[_make_point(22, 46.0, 0.1, v, measured=False)])
-    pol.update_tracks(_make_sm(t0 + k * step, frame=k + 1), rr, rad)
-  assert rad.tracks[22].vRel == -19.10
-  # pairing starts while the decoder is still unmeasured: nothing measured says otherwise yet, the low value stays
-  ts = t0 + 3 * step
-  pol.set_xcp_snapshot(_r5_snap(ts, -5.6))
-  pol.update_tracks(_make_sm(ts, frame=4), SimpleNamespace(points=[_make_point(22, 46.0, 0.1, -19.10, measured=False)]), rad)
-  assert abs(rad.tracks[22].vRel - (-19.0)) < 1e-6
-  # the direct speed is measured again: both live readings are far above -19 and the radar never read -19
-  ts = t0 + 4 * step
-  pol.set_xcp_snapshot(_r5_snap(ts, -5.6))
-  pol.update_tracks(_make_sm(ts, frame=5), SimpleNamespace(points=[_make_point(22, 45.5, 0.1, -7.42, measured=True)]), rad)
-  assert abs(rad.tracks[22].vRel - (-7.42)) < 1e-6
-  assert abs(rad.tracks[22].vLead - (20.0 - 7.42)) < 1e-6
-  assert abs(rad.tracks[22].vLeadK - (20.0 - 7.42)) < 0.5   # the filter restarts at the released speed
-  assert abs(rad.tracks[22].aLeadK) < 2.0                   # and the step is not read as the lead accelerating
-  # from there the published speed is never above the lower live reading
-  ts = t0 + 5 * step
-  pol.set_xcp_snapshot(_r5_snap(ts, -4.0))
-  pol.update_tracks(_make_sm(ts, frame=6), SimpleNamespace(points=[_make_point(22, 45.2, 0.1, -6.62, measured=True)]), rad)
-  assert rad.tracks[22].vRel <= -6.62 + 1e-6
-
-
-def test_r5_release_keeps_a_low_speed_the_radar_reported(monkeypatch):
-  # the delay's own case: the radar read -8, then reads -1 while the direct speed still lags at -2
-  pol, rad = _r5_release_setup(monkeypatch)
-  t0 = 510_000_000_000
-  step = 50_000_000
-  rr = SimpleNamespace(points=[_make_point(22, 46.0, 0.1, -2.0, measured=True)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  pol.set_xcp_snapshot(_r5_snap(t0 + step, -8.0))
-  pol.update_tracks(_make_sm(t0 + step, frame=2), rr, rad)
-  assert rad.tracks[22].vRel == -8.0
-  for k in range(2, 12):  # 0.5 s of the higher reading: climbs at the rate limit only
-    ts = t0 + k * step
-    pol.set_xcp_snapshot(_r5_snap(ts, -1.0))
-    pol.update_tracks(_make_sm(ts, frame=k + 1), rr, rad)
-  assert abs(rad.tracks[22].vRel - (-7.0)) < 1e-6
-
-
-def test_r5_release_never_acts_on_an_unmeasured_decoder_speed(monkeypatch):
-  # stopped-car approach: the decoder speed is a rail floor fit (unmeasured, -19) and a radar target reads higher
-  pol, rad = _r5_release_setup(monkeypatch)
-  t0 = 520_000_000_000
-  step = 50_000_000
-  rr = SimpleNamespace(points=[_make_point(22, 46.0, 0.1, -19.0, measured=False)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  for k in range(1, 61):  # 3 s
-    ts = t0 + k * step
-    pol.set_xcp_snapshot(_r5_snap(ts, -5.0))
-    pol.update_tracks(_make_sm(ts, frame=k + 1), rr, rad)
-  assert rad.tracks[22].vRel <= -19.0 + 60 * 2.0 * 0.05 + 1e-6   # the rate limit at most
-  assert rad.tracks[22].vRel < -12.0
-
-
-def test_r5_release_leaves_an_ordinary_pull_away_to_the_delay(monkeypatch):
-  # lead stopped and measured, the radar target read 0 and then reads +3 for 3 s with the direct speed at +3 too:
-  # the low value was measured and reported, so only the rate limit applies (a 1 s "not reported lately" rule
-  # released here on 80 stretches of the logged drives)
-  pol, rad = _r5_release_setup(monkeypatch)
-  t0 = 525_000_000_000
-  step = 50_000_000
-  rr = SimpleNamespace(points=[_make_point(22, 45.0, 0.1, 0.0, measured=True)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  pol.set_xcp_snapshot(_r5_snap(t0 + step, 0.0))
-  pol.update_tracks(_make_sm(t0 + step, frame=2), rr, rad)
-  rr = SimpleNamespace(points=[_make_point(22, 45.0, 0.1, 3.0, measured=True)])
-  for k in range(2, 62):
-    ts = t0 + k * step
-    pol.set_xcp_snapshot(_r5_snap(ts, 3.0))
-    pol.update_tracks(_make_sm(ts, frame=k + 1), rr, rad)
-    assert rad.tracks[22].vRel <= 0.0 + (k - 1) * 2.0 * 0.05 + 1e-6
-
-
-def test_r5_release_needs_the_unmeasured_speed_to_be_recent(monkeypatch):
-  # an unmeasured sweep long before the pairing does not arm the release
-  pol, rad = _r5_release_setup(monkeypatch)
-  t0 = 527_000_000_000
-  step = 50_000_000
-  pol.update_tracks(_make_sm(t0, frame=1), SimpleNamespace(points=[_make_point(22, 46.0, 0.1, -8.0, measured=False)]), rad)
-  rr = SimpleNamespace(points=[_make_point(22, 46.0, 0.1, -8.0, measured=True)])
-  for k in range(1, 21):  # 1 s measured at -8
-    pol.update_tracks(_make_sm(t0 + k * step, frame=k + 1), rr, rad)
-  v0 = rad.tracks[22].vRel
-  rr = SimpleNamespace(points=[_make_point(22, 46.0, 0.1, -2.0, measured=True)])
-  ts = t0 + 21 * step
-  pol.set_xcp_snapshot(_r5_snap(ts, -2.0))
-  pol.update_tracks(_make_sm(ts, frame=22), rr, rad)
-  assert rad.tracks[22].vRel <= v0 + 2.0 * 0.05 + 1e-6
-
-
-def test_r5_release_off_is_the_old_rate_limit(monkeypatch):
-  pol, rad = _r5_release_setup(monkeypatch)
-  monkeypatch.setattr(radar_mod, "XCP_R5_RELEASE", False)
-  t0 = 530_000_000_000
-  step = 50_000_000
-  pol.update_tracks(_make_sm(t0, frame=1), SimpleNamespace(points=[_make_point(22, 46.0, 0.1, -19.1, measured=False)]), rad)
-  rr = SimpleNamespace(points=[_make_point(22, 45.5, 0.1, -7.42, measured=True)])
-  for k in range(1, 4):
-    ts = t0 + k * step
-    pol.set_xcp_snapshot(_r5_snap(ts, -5.6))
-    pol.update_tracks(_make_sm(ts, frame=k + 1), rr, rad)
-  assert abs(rad.tracks[22].vRel - (-19.1 + 3 * 0.1)) < 1e-6
-
-
-def test_r5_higher_run_survives_short_dip(monkeypatch):
-  # R5 with XCP_R5_GAP_S=0.5: a 0.2 s dip below the published value does not restart the 0.3 s run
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)
-  monkeypatch.setattr(radar_mod, "XCP_R5_GAP_S", 0.5)
-  # gap-tolerant persistence only exists in the non-rate-limit mode; C2's default is the 2.0 m/s rate limit
-  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 0.0)
-  t0 = 340_000_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -2.0, measured=True)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  now = t0 + 50_000_000
-  pol.set_xcp_snapshot({"mono_ns": now, "tracks_by_op_id": {"22": _target(vx=-5.0, kin_upd=now, kin_chg=now)},
-                        "targets": [_target(vx=-5.0, kin_upd=now, kin_chg=now)]})
-  pol.update_tracks(_make_sm(now, frame=2), rr, rad)
-  assert rad.tracks[22].vRel == -5.0
-  # 4 cycles higher (age 0.2 s), then a 4-cycle dip (0.2 s, frozen), then higher again
-  for step in range(3, 13):
-    ts = t0 + step * 50_000_000
-    vx = 0.0 if (step < 7 or step >= 11) else -5.0
-    pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": _target(vx=vx, kin_upd=ts, kin_chg=ts)},
-                          "targets": [_target(vx=vx, kin_upd=ts, kin_chg=ts)]})
-    pol.update_tracks(_make_sm(ts, frame=step + 1), rr, rad)
-    if step < 12:
-      assert rad.tracks[22].vRel == -5.0  # not yet 0.3 s of (gap-tolerant) being higher
-  # at step 12 the run reaches 0.3 s (0.2 + 0.1) and the higher speed applies
-  assert rad.tracks[22].vRel == 0.0
+  assert tr.xcp_hold_age == -1.0
 
 
 def _cap_sm_factory(mono_ns, model_v):
@@ -1383,8 +1047,6 @@ def test_r3_cap_off_applies_more_closing_off_value(monkeypatch):
   monkeypatch.setattr(radar_mod, "XCP_R3_HOLD", True)
   monkeypatch.setattr(radar_mod, "XCP_R4_OFF_FALLBACK", True)
   monkeypatch.setattr(radar_mod, "XCP_R3_CAP_OFF", True)
-  # the upward pairing step (-7.0 -> -5.0) must apply at once; C2's live R5 rate limit would climb it
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", False)
   # isolate the cap from upstream's near-newborn bound: this 1.5 s old track disagrees with vision (-7 vs -5), which
   # NEAR_NEWBORN_BOUND (C-016) bounds toward vision on young tracks after every other stage
   monkeypatch.setattr(radar_mod, "NEAR_NEWBORN_BOUND", False)
@@ -1463,33 +1125,6 @@ def test_r3_cap_off_keeps_hold_when_off_is_higher(monkeypatch):
   out = pol.leads(_cap_sm_factory(ts2, 18.0), rad, 20.0)
   assert abs(out[0]["vRel"] - (-5.0)) < 1e-6  # the hold is kept (off value -2.0 is less closing)
 
-
-def test_r5_higher_run_restarts_after_long_dip(monkeypatch):
-  # the same sequence with a 0.6 s dip (> 0.5 s): the run restarts from 0 and 0.25 s is not enough
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)
-  monkeypatch.setattr(radar_mod, "XCP_R5_GAP_S", 0.5)
-  # gap-tolerant persistence only exists in the non-rate-limit mode; C2's default is the 2.0 m/s rate limit
-  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 0.0)
-  t0 = 350_000_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -2.0, measured=True)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  now = t0 + 50_000_000
-  pol.set_xcp_snapshot({"mono_ns": now, "tracks_by_op_id": {"22": _target(vx=-5.0, kin_upd=now, kin_chg=now)},
-                        "targets": [_target(vx=-5.0, kin_upd=now, kin_chg=now)]})
-  pol.update_tracks(_make_sm(now, frame=2), rr, rad)
-  # 4 cycles higher (age 0.2 s), then a 12-cycle dip (0.6 s), then 5 cycles higher (age only 0.25 s)
-  for step in range(3, 24):
-    ts = t0 + step * 50_000_000
-    vx = 0.0 if (step < 7 or step >= 19) else -5.0
-    pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": _target(vx=vx, kin_upd=ts, kin_chg=ts)},
-                          "targets": [_target(vx=vx, kin_upd=ts, kin_chg=ts)]})
-    pol.update_tracks(_make_sm(ts, frame=step + 1), rr, rad)
-  assert rad.tracks[22].vRel == -5.0  # still the lower value: the run restarted after the long dip
-
-
-# ================= Bosch hold: keep a dropped list leadOne while the same track is still there, in lane =================
 
 def _hold_sm(mono_ns, *, lead_x=41.5, lead_y=0.0, lead_v=15.0, lead_prob=0.95, lead_ystd=1.0,
              lead2_x=200.0, lead2_prob=0.0, position_y=None, standstill=False, frame=1):
@@ -1967,63 +1602,7 @@ def _tw_cycle(pol, rad, ts, frame, d, v_list, x, vx, measured=True):
 def test_lead_tweaks_defaults_are_the_replayed_values():
   # replay variant C6_D70 (radar-tracks/work/bm1211/replay, 2026-12-12)
   assert radar_mod.XCP_LOW_SIDE_MAX_DV_MPS == 6.0 and radar_mod.XCP_LOW_SIDE_MAX_D_M == 70.0
-  assert radar_mod.XCP_R5_LIST_RELEASE_MIN_DV == 1.0 and radar_mod.XCP_R5_LIST_RELEASE_CYCLES == 2
-  assert radar_mod.XCP_R5_LIST_FOLLOW is True and radar_mod.XCP_R5_GROUND_CAP is True and radar_mod.XCP_LEAD_SPEED_FLOOR is True
-
-
-def test_t2_list_release_fires_after_two_measured_cycles_and_never_exceeds_the_list(monkeypatch):
-  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)  # these tests exercise the upward cap, off by default since 2026-12-16
-  monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
-  t0 = 700_000_000_000
-  step = 50_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  # lead stopped relative to us, list and radar agree at 0
-  assert _tw_cycle(pol, rad, t0, 1, 45.0, 0.0, 45.0, 0.0).vRel == 0.0
-  # the lead pulls away: list (measured) and radar both read +3. First cycle above the margin: still the rate limit
-  tr = _tw_cycle(pol, rad, t0 + step, 2, 45.0, 3.0, 45.0, 3.0)
-  assert abs(tr.vRel - 0.1) < 1e-6
-  # second consecutive cycle: released to the lower of the two live readings
-  tr = _tw_cycle(pol, rad, t0 + 2 * step, 3, 45.1, 3.0, 45.1, 3.0)
-  assert abs(tr.vRel - 3.0) < 1e-6
-  # follow mode: the radar reads higher than the list, the published value stays at the list value
-  tr = _tw_cycle(pol, rad, t0 + 3 * step, 4, 45.2, 3.0, 45.2, 5.0)
-  assert tr.vRel <= 3.0 + 1e-6
-  # the list falls back while the radar stays high: the published value follows the list down at once
-  tr = _tw_cycle(pol, rad, t0 + 4 * step, 5, 45.3, 1.0, 45.3, 3.5)
-  assert abs(tr.vRel - 1.0) < 1e-6
-  for k in range(5, 25):
-    tr = _tw_cycle(pol, rad, t0 + k * step, k + 1, 45.3, 1.5, 45.3, 4.0)
-    assert tr.vRel <= 1.5 + 1e-6
-
-
-def test_t2_list_release_needs_a_measured_list_point(monkeypatch):
-  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)  # these tests exercise the upward cap, off by default since 2026-12-16
-  monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
-  t0 = 710_000_000_000
-  step = 50_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  _tw_cycle(pol, rad, t0, 1, 45.0, 0.0, 45.0, 0.0)
-  for k in range(1, 21):  # 1 s with the list reading +3 but flagged unmeasured: only the rate limit
-    tr = _tw_cycle(pol, rad, t0 + k * step, k + 1, 45.0, 3.0, 45.0, 3.0, measured=False)
-    assert tr.vRel <= k * 2.0 * 0.05 + 1e-6
-
-
-def test_t2_one_cycle_above_the_margin_does_not_release(monkeypatch):
-  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)  # these tests exercise the upward cap, off by default since 2026-12-16
-  monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
-  t0 = 720_000_000_000
-  step = 50_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  _tw_cycle(pol, rad, t0, 1, 45.0, 0.0, 45.0, 0.0)
-  for k in range(1, 11):  # the list alternates +3 / +0.5: never two consecutive cycles above the margin
-    tr = _tw_cycle(pol, rad, t0 + k * step, k + 1, 45.0, 3.0 if k % 2 else 0.5, 45.0, 3.0)
-    assert tr.vRel <= k * 2.0 * 0.05 + 1e-6
+  assert radar_mod.XCP_LEAD_SPEED_FLOOR is True
 
 
 def test_t2_floor_keeps_the_lead_ground_speed_at_or_above_min_zero_measured_list(monkeypatch):
@@ -2070,28 +1649,6 @@ def test_t2_floor_is_gated_on_ego_speed_and_the_gate_default(monkeypatch):
   assert abs(first_cycle(1.5).vLead - (-1.2)) < 1e-6
 
 
-def test_t2_ground_cap_stops_the_downward_staircase_while_the_ego_brakes(monkeypatch):
-  monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)  # these tests exercise the upward cap, off by default since 2026-12-16
-  # the stock cap adds 0.1 m/s to LAST cycle's vRel and then the current, lower ego speed: with the ego braking at 4 m/s^2 the
-  # published ground speed stepped down 0.1 m/s per radar sample although every sample read the lead standing (fd t=1741-1744)
-  def run(tweaks):
-    monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", tweaks)
-    monkeypatch.setattr(radar_mod, "XCP_LEAD_SPEED_FLOOR", False)  # the cap alone
-    pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-    rad = _dummy_radar()
-    t0 = 740_000_000_000
-    v = 10.0
-    for k in range(12):
-      rad.v_ego = v
-      rad.v_ego_hist.appendleft(v)
-      tr = _tw_cycle(pol, rad, t0 + k * 50_000_000, k + 1, 30.0 - 0.5 * k, -v, 31.0 - 0.5 * k, -v)  # list and radar: lead standing
-      v -= 0.2
-    return tr.vLead
-  assert run(False) < -0.5
-  assert abs(run(True)) < 1e-6
-
-
 def test_t1_low_side_gate_accepts_5_lower_inside_70_m_only(monkeypatch):
   t0 = 750_000_000_000
 
@@ -2108,45 +1665,6 @@ def test_t1_low_side_gate_accepts_5_lower_inside_70_m_only(monkeypatch):
   assert paired(60.0, 1.0, -8.0) == (False, -1.0)    # 7 m/s lower at 60 m: rejected
   assert paired(60.0, 1.0, 4.0) == (False, -1.0)     # 5 m/s HIGHER: the high side is unchanged
   assert paired(60.0, 1.0, -6.0, tweaks=False) == (False, -1.0)  # switched off: the stock 3 m/s gate
-
-
-def test_lead_tweaks_keep_the_false_fcw_release(monkeypatch):
-  # same sequence as test_r5_release_drops_a_low_speed_the_radar_never_reported (route 000000f6--f374eb69f9 t=2002.2), tweaks on
-  pol, rad = _r5_release_setup(monkeypatch)
-  monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
-  t0 = 760_000_000_000
-  step = 50_000_000
-  for k, v in enumerate((-18.69, -19.29, -19.10)):
-    rr = SimpleNamespace(points=[_make_point(22, 46.0, 0.1, v, measured=False)])
-    pol.update_tracks(_make_sm(t0 + k * step, frame=k + 1), rr, rad)
-  ts = t0 + 3 * step
-  pol.set_xcp_snapshot(_r5_snap(ts, -5.6))
-  pol.update_tracks(_make_sm(ts, frame=4), SimpleNamespace(points=[_make_point(22, 46.0, 0.1, -19.10, measured=False)]), rad)
-  assert abs(rad.tracks[22].vRel - (-19.0)) < 1e-6
-  ts = t0 + 4 * step
-  pol.set_xcp_snapshot(_r5_snap(ts, -5.6))
-  pol.update_tracks(_make_sm(ts, frame=5), SimpleNamespace(points=[_make_point(22, 45.5, 0.1, -7.42, measured=True)]), rad)
-  assert abs(rad.tracks[22].vRel - (-7.42)) < 1e-6
-  ts = t0 + 5 * step
-  pol.set_xcp_snapshot(_r5_snap(ts, -4.0))
-  pol.update_tracks(_make_sm(ts, frame=6), SimpleNamespace(points=[_make_point(22, 45.2, 0.1, -6.62, measured=True)]), rad)
-  assert -9.0 <= rad.tracks[22].vRel <= -6.62 + 1e-6
-
-
-def test_lead_tweaks_never_release_an_unmeasured_decoder_speed(monkeypatch):
-  # the stopped-car approach of test_r5_release_never_acts_on_an_unmeasured_decoder_speed, tweaks on
-  pol, rad = _r5_release_setup(monkeypatch)
-  monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
-  t0 = 770_000_000_000
-  step = 50_000_000
-  rr = SimpleNamespace(points=[_make_point(22, 46.0, 0.1, -19.0, measured=False)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-  for k in range(1, 61):
-    ts = t0 + k * step
-    pol.set_xcp_snapshot(_r5_snap(ts, -5.0))
-    pol.update_tracks(_make_sm(ts, frame=k + 1), rr, rad)
-  assert rad.tracks[22].vRel <= -19.0 + 60 * 2.0 * 0.05 + 1e-6
-  assert rad.tracks[22].vRel < -12.0
 
 
 # ---- port improvements over PR #283 (2026-12-16): R2 falls back to the policy-off gate; wider near bound; prev_v reference ----
@@ -2190,25 +1708,3 @@ def test_r2_far_cluster_speed_reference_is_the_tracks_last_xcp_speed():
   assert cost_prev < cost_cam  # paired by the R2 far cluster (zero range score), not by the fallback
 
 
-def test_r5_default_cap_is_8_mps_per_s(monkeypatch):
-  # R5 at the shipped default XCP_R5_RATE_MPS = 8.0: a higher radar speed climbs 0.4 m/s per 50 ms cycle
-  assert radar_mod.XCP_R5_RATE_MPS == 8.0
-  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)
-  monkeypatch.setattr(radar_mod, "XCP_R2_CLUSTER_GATE", False)
-  t0 = 340_000_000_000
-  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
-  rad = _dummy_radar()
-  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -2.0, measured=True)])
-  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
-
-  def step(n, vx):
-    ts = t0 + n * 50_000_000
-    tgt = _target(vx=vx, kin_upd=ts, kin_chg=ts)
-    pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
-    pol.update_tracks(_make_sm(ts, frame=n + 1), rr, rad)
-
-  step(1, -5.0)
-  assert rad.tracks[22].vRel == -5.0
-  step(2, -3.0)
-  step(3, -3.0)
-  assert abs(rad.tracks[22].vRel - (-4.2)) < 1e-6  # -5.0 + 2 cycles * 0.4 m/s (8.0 m/s per s * 0.05 s)

@@ -5,7 +5,6 @@ import math
 import sys
 import time
 from collections import deque
-from statistics import median as _median
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -348,9 +347,6 @@ XCP_R2_CLUSTER_GATE = True  # R2: replace the trailer-offset range term with the
 XCP_R2_FAR_CLUSTER = True   # R2: allow the far cluster as well (it also needs the |Vx - v_ref| speed check)
 XCP_R3_HOLD = True           # R3: after pairing loss keep the last radar ground speed, then ramp to the fallback
 XCP_R4_OFF_FALLBACK = True  # R4: an unpaired track publishes exactly the assist-off value (witness/slow-bound kept warm)
-XCP_R5_ASYMMETRY = False     # R5: a lower radar speed applies at once; a higher one is delayed (persistence, or the
-                             #     XCP_R5_RATE_MPS upward rate limit when that is > 0)
-XCP_R6_HEALTH = False        # R6: a 60 s stationary-ground health window vetoes the whole radar when unhealthy
 XCP_R1_FRESH_MAX_S = 0.3     # R1: max age of the velocity read a target may dictate speed with (s). 0.3, not 0.2: kin_changed_ns ticks
                              #     ~10 Hz and one missed tick reads 0.21 s, which unpaired the lead (camera range, ~1 s to re-pair). Replay:
                              #     0.25 / 0.3 / 0.4 identical; comma approach dRel p95 3.46 -> 2.43 (common frames 1.64 -> 1.09, OFF 1.17)
@@ -362,52 +358,14 @@ XCP_R2_FAR_HI_M = 9.0        # R2: far cluster upper bound on X - d_cam (m)
 XCP_R2_FAR_MAX_DV = 2.0      # R2: far cluster needs |Vx - v_ref| <= this (m/s), v_ref = the camera point vRel
 XCP_R3_HOLD_S = 0.5          # R3: seconds the last radar ground speed is kept after pairing loss
 XCP_R3_RAMP_S = 0.5          # R3: seconds to move linearly from the held speed to the fallback
-XCP_R5_HOLD_S = 0.3          # R5: a higher radar speed must be higher continuously this long before it applies (s)
-XCP_R6_WINDOW_S = 60.0       # R6: rolling health window length (s)
-XCP_R6_MIN_SAMPLES = 50      # R6: min samples in the window before a health verdict is taken
-XCP_R6_G_MAX = 2.0           # R6: a sample counts only while |g = Vx + vEgo| < this (m/s)
-XCP_R6_V_EGO_MIN = 8.0       # R6: a sample counts only while vEgo > this (m/s)
-XCP_R6_MED_ABS_MAX = 0.6     # R6: unhealthy when median |g| over the window > this (m/s)
-XCP_R6_MED_SIGN_MAX = 0.5    # R6: unhealthy when |median g| over the window > this (m/s)
-XCP_R3_ACC_GATE = False      # R3: only start the hold while the lead's base accel at loss is above XCP_R3_ACC_MIN
-XCP_R3_ACC_MIN = -1.0        # R3: accel threshold for XCP_R3_ACC_GATE (m/s^2)
 XCP_R3_CAP_OFF = True        # R3: during hold/ramp publish min(hold/ramp value, the assist-off value); a
                              #     more-closing off value applies at once (the hold only guards a jump toward less closing)
-XCP_R5_GAP_S = 0.0           # R5: >0 = the "higher" run survives dips/pairing gaps shorter than this (s); 0 = resets on every dip
-XCP_R5_RATE_MPS = 8.0        # R5: >0 = no persistence; a higher radar speed applies at an upward rate limit of this (m/s per s)
-                             #     8.0, not 2.0: 2.0 lagged a lead pulling away (replay of 16 Accord drives: mean |vRel - XCP vRel|
-                             #     0.071 at 2.0 vs 0.061 at 8.0 below 3 m/s, 0.392 vs 0.340 above). The f6 t=2002.2 glitch it was
-                             #     added for is cut by XCP_R5_RELEASE below, identically at both rates.
-# R5 release: the delay is for a radar speed that was low and then reads higher. It must not keep a low value that
-# nothing measured. The published speed goes straight to the lower of the two live readings when
-#   - the pairing started within XCP_R5_RELEASE_UNMEASURED_S of the decoder publishing an unmeasured speed for the
-#     track (rail floor fit, coast), and the radar target has not since read within XCP_R5_RELEASE_MIN_DV of the
-#     published value (or below it), and
-#   - the track's own direct speed (U11, measured) also reads more than XCP_R5_RELEASE_MIN_DV above it.
-# Without this a three-sweep glitch is kept for seconds: route 000000f6--f374eb69f9 t=2002.2, track 23 crossed a
-# stationary object while its range walked 50 m -> 46 m, the decoder published an unmeasured -19.3 m/s for 0.15 s,
-# the pairing that followed started from that value and climbed only on new radar samples: vRel -19..-17 for 2.6 s
-# against a direct speed of -7.4 -> -0.6 and a target speed of -5.6 -> -3.8. Result: aTarget -3.5 and a forward
-# collision warning with no cause. Unchanged: a radar speed that drops and then reads higher (the delay's own case,
-# the radar supported the low value), and an unmeasured decoder speed (rail floor fit, coast: the stopped-car
-# approach), which never releases. A first version released whenever the radar target had not read the low value
-# for 1 s; replayed over 30 drives it also released the delay on ordinary pull-aways (83 stretches, two of them with
-# the range still closing), so the unmeasured origin is required.
-XCP_R5_RELEASE = True
-XCP_R5_RELEASE_MIN_DV = 1.0         # m/s
-XCP_R5_RELEASE_UNMEASURED_S = 0.5   # s
 # --- Lead tweaks 2026-12-12. Evidence: radar-tracks/work/bm1211/replay (events_1211_reg3.txt, regress_reg3.txt, fcw_reg2.txt):
 # --- variant C6_D70 on 14 drives, 4.70 engaged h. XCP_LEAD_TWEAKS False = the behavior of b750b3e761.
 XCP_LEAD_TWEAKS = True              # master switch for the lead tweaks inside the armed policy
 XCP_LOW_SIDE_MAX_DV_MPS = 6.0       # T1: a radar target reading LOWER than the list point passes both speed gates up to this far below
                                     #     (lead braking shown 1.05 s / 1.25 s earlier, 2026-12-11 fd t=864 / fe t=842; 10 m/s broke fd t=1743)
 XCP_LOW_SIDE_MAX_D_M = 70.0         # T1: ... only for list points at or inside this range (slowdowns the list never confirmed: 10 -> 3 episodes)
-XCP_R5_LIST_RELEASE_MIN_DV = 1.0    # T2: the R5 rise cap is released once the MEASURED list point reads this far above the published vRel ...
-XCP_R5_LIST_RELEASE_CYCLES = 2      # T2: ... for this many consecutive radard cycles (lead driving off shown 3.95 s earlier, fd t=1744)
-XCP_R5_LIST_FOLLOW = True           # T2: after that release the pairing publishes min(radar, measured list) until it ends, never above the
-                                    #     list (the one-shot release read 1.8 m/s above the list at fe t=988.0)
-XCP_R5_GROUND_CAP = True            # T2: the R5 rise cap is the looser of the stock cap and the same cap on the lead's ground speed (the stock
-                                    #     cap alone steps the ground speed down while the ego brakes harder than XCP_R5_RATE_MPS: fd t=1741-1744)
 XCP_LEAD_SPEED_FLOOR = True         # T2: a paired lead's ground speed is not published below min(0, measured list ground speed)
                                     #     (negative lead speed at the end of stops: 6 of 6 events on 2026-12-11 down to <= 0.6 s below -0.5 m/s)
 # --- Bosch hold: keep leadOne for a short time when the vision gate drops a list lead but the same
@@ -749,16 +707,10 @@ class Track:
     self.xcp_v_lead: float = float(v_lead)
     self.xcp_hold_vlead: float = float(v_lead)   # R3: the radar ground speed held after pairing loss
     self.xcp_hold_age: float = -1.0              # R3: s since pairing loss; -1 = not in a hold
-    self.xcp_higher_age: float = 0.0             # R5: s the radar speed has been higher than the published value
-    self.xcp_higher_last_ns: int = 0             # R5: last cycle the radar speed was higher (for XCP_R5_GAP_S)
-    self.unmeasured_pub_ns: int = 0              # R5 release: last cycle an unmeasured decoder speed was published for the track
-    self.xcp_unconfirmed = False                 # R5 release: pairing started from such a speed and the radar has not read it since
     self.xcp_speed_applied: bool = False         # this cycle the radar dictated the published speed
     self.xcp_publishing_fallback: bool = False   # this cycle the published speed is the camera fallback
     self.cam_vrel: float = 0.0                   # R4: the raw camera point vRel this cycle (the off path's vRel)
-    self.vRel: float = 0.0                       # set by update(); 0.0 so R5's first-cycle read is well-formed
-    self.list_rise_cycles: int = 0               # T2: consecutive cycles the measured list point has read above the published vRel
-    self.list_follow: bool = False               # T2: the pairing publishes min(radar, measured list) (XCP_R5_LIST_FOLLOW)
+    self.vRel: float = 0.0                       # set by update(); 0.0 until the first update
     self.first_seen_ns: int = 0                  # lead vote: mono_ns the track first appeared (set in update_tracks); 0 = unknown
     self.vote_reseeded = False                   # lead vote: the bounded-measurement re-seed has fired for this track
 
@@ -1527,10 +1479,6 @@ class BoschALeadPolicy(LeadPolicyMixin):
     self.camera_witness_shadow = CameraWitness()
     self.camera_slow_bound_shadow = CameraSlowBound()
     self._shadow_published: list[dict[str, Any] | None] = [None, None]
-    # R6: the rolling stationary-ground health window and its state.
-    self._xcp_health_window: deque[tuple[int, float]] = deque()
-    self._xcp_unhealthy: bool = False
-    self._xcp_health_run_start_ns: int = 0
     # Bosch hold (leadOne only): the previously published leadOne is the only state the hold may remember
     self.lead_hold_active = False          # this cycle leadOne is a held list track (exposed for logging/tests)
     self.lead_hold_age_s = 0.0             # s since the first cycle without a base lead (exposed for logging/tests)
@@ -1683,16 +1631,6 @@ class BoschALeadPolicy(LeadPolicyMixin):
       return None
     return snap
 
-  def xcp_health_state(self) -> dict[str, Any]:
-    """R6: the health state, exposed for logging."""
-    gs = [g for (_, g) in self._xcp_health_window]
-    return {
-      "unhealthy": bool(self._xcp_unhealthy),
-      "n_samples": len(gs),
-      "median_abs_g": float(_median([abs(g) for g in gs])) if gs else float("nan"),
-      "median_g": float(_median(gs)) if gs else float("nan"),
-    }
-
   @staticmethod
   def _xcp_snapshot_xd(xcp_snapshot: dict[str, Any], key: tuple[Any, Any]) -> float | None:
     """dRel_m of the snapshot target with slot key `key` (same candidate set as the matcher), or None."""
@@ -1827,8 +1765,6 @@ class BoschALeadPolicy(LeadPolicyMixin):
       now_ns = time.monotonic_ns()
     xcp_snapshot = self._read_xcp_snapshot(now_ns, sm=sm, used_boot_clock=used_boot_clock) if self.xcp_assist else None
     self._xcp_snapshot_now = xcp_snapshot
-    if self.xcp_assist and XCP_LEAD_POLICY and XCP_R6_HEALTH and xcp_snapshot is not None:
-      self._update_xcp_health(now_ns, self.v_ego, xcp_snapshot.get("targets") or ())
     locked_slot_keys = (
       {
         ident: tr.xcp_slot_key

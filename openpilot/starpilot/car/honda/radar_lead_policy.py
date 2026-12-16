@@ -35,41 +35,6 @@ def _xcp_velocity_fresh(xcp_match: dict[str, Any], now_ns: int) -> bool:
 
 
 class LeadPolicyMixin:
-  def _update_xcp_health(self, now_ns: int, v_ego: float, targets) -> None:
-    """R6: rolling XCP_R6_WINDOW_S window of g = Vx + vEgo over fresh measured targets with |g| < XCP_R6_G_MAX
-    while vEgo > XCP_R6_V_EGO_MIN. Unhealthy (median |g| > XCP_R6_MED_ABS_MAX or |median g| > XCP_R6_MED_SIGN_MAX,
-    with >= XCP_R6_MIN_SAMPLES) until the window has been healthy for XCP_R6_WINDOW_S continuously."""
-    for t in targets:
-      if not isinstance(t, dict) or t.get("stage") != "measured" or t.get("ghost", False):
-        continue
-      try:
-        if float(t.get("kin_age_ms", 9999.0)) > R.XCP_ASSIST_MAX_KIN_AGE_MS:
-          continue
-        vx = float(t["vRel_mps"])
-      except (KeyError, TypeError, ValueError):
-        continue
-      g = vx + v_ego
-      if v_ego > R.XCP_R6_V_EGO_MIN and abs(g) < R.XCP_R6_G_MAX:
-        self._xcp_health_window.append((now_ns, g))
-    cutoff = now_ns - int(R.XCP_R6_WINDOW_S * 1e9)
-    while self._xcp_health_window and self._xcp_health_window[0][0] < cutoff:
-      self._xcp_health_window.popleft()
-    gs = [g for (_, g) in self._xcp_health_window]
-    if len(gs) >= R.XCP_R6_MIN_SAMPLES:
-      med_abs = float(R._median([abs(g) for g in gs]))
-      med = float(R._median(gs))
-      unhealthy_now = (med_abs > R.XCP_R6_MED_ABS_MAX) or (abs(med) > R.XCP_R6_MED_SIGN_MAX)
-    else:
-      unhealthy_now = False
-    if unhealthy_now:
-      self._xcp_unhealthy = True
-      self._xcp_health_run_start_ns = 0
-    else:
-      if self._xcp_health_run_start_ns == 0:
-        self._xcp_health_run_start_ns = now_ns
-      if self._xcp_unhealthy and (now_ns - self._xcp_health_run_start_ns) >= int(R.XCP_R6_WINDOW_S * 1e9):
-        self._xcp_unhealthy = False
-
   def _raw_cam_lead(self, track: Track, lead_prob: float) -> dict[str, Any]:
     """R4: the assist-off lead dict for this track: the raw camera vRel and the camera-KF
     vLeadK/aLeadK (base_kf tracks the camera speed, as the off path's KF does)."""
@@ -283,9 +248,6 @@ class LeadPolicyMixin:
     # R1: a target dictates speed only while its velocity read is fresh; otherwise unpaired for speed.
     if xcp_match is not None and R.XCP_R1_FRESH_ONLY and not _xcp_velocity_fresh(xcp_match, now_ns):
       xcp_match = None
-    # R6: an unhealthy radar dictates no speed at all.
-    if xcp_match is not None and R.XCP_R6_HEALTH and self._xcp_unhealthy:
-      xcp_match = None
     if measured_base:
       # lead vote: the camera KF of an UNPAIRED track (the source of its published vLead/vLeadK/aLeadK
       # via the R4 shadow) tracks the bounded measurement; a paired track keeps the raw one.
@@ -315,142 +277,77 @@ class LeadPolicyMixin:
           track.xcp_dv_onset_ns = 0
         elif dv_bank_closer > R.XCP_ASSIST_MAX_DV_MPS and track.xcp_dv_onset_ns == 0:
           track.xcp_dv_onset_ns = now_ns
-      # R5: a lower (more closing) radar speed applies at once; a higher one only after it has
-      # been higher continuously for XCP_R5_HOLD_S, until then the lower value is published.
-      # With XCP_R5_RATE_MPS > 0 there is no persistence: the published speed simply climbs
-      # toward the radar value at that rate (downward stays unlimited).
-      apply_speed = True
-      released = False
-      if v_rel_raw <= track.vRel + R.XCP_R5_RELEASE_MIN_DV:
-        track.xcp_unconfirmed = False
-      elif not track.xcp_active:
-        track.xcp_unconfirmed = now_ns - track.unmeasured_pub_ns <= int(R.XCP_R5_RELEASE_UNMEASURED_S * 1e9)
-      if R.XCP_R5_ASYMMETRY and R.XCP_R5_RATE_MPS > 0.0 and v_rel_raw > track.vRel:
-        limited = track.vRel + R.XCP_R5_RATE_MPS * R.DT_MDL
-        if R.XCP_LEAD_TWEAKS and R.XCP_R5_GROUND_CAP and getattr(track, "vLead", None) is not None:
-          limited = max(limited, float(track.vLead) + R.XCP_R5_RATE_MPS * R.DT_MDL - float(radar.v_ego_hist[0]))
-        if R.XCP_R5_RELEASE and track.xcp_unconfirmed and bool(point.deprecated.measured):
-          live = min(v_rel_raw, float(point.vRel))
-          if live > track.vRel + R.XCP_R5_RELEASE_MIN_DV:
-            limited = live
-            released = True
-            track.xcp_unconfirmed = False
-        if R.XCP_LEAD_TWEAKS and R.XCP_R5_LIST_RELEASE_MIN_DV > 0.0:
-          if bool(point.deprecated.measured) and float(point.vRel) > track.vRel + R.XCP_R5_LIST_RELEASE_MIN_DV:
-            track.list_rise_cycles += 1
-          else:
-            track.list_rise_cycles = 0
-          if not released and track.list_rise_cycles >= R.XCP_R5_LIST_RELEASE_CYCLES:
-            live = min(v_rel_raw, float(point.vRel))
-            if live > limited:
-              limited = live
-              released = True
-              track.list_follow = bool(R.XCP_R5_LIST_FOLLOW)
-        v_rel_raw = min(v_rel_raw, limited)
-      elif R.XCP_R5_ASYMMETRY and v_rel_raw > track.vRel + 1e-6:
-        track.list_rise_cycles = 0
-        if (R.XCP_R5_GAP_S > 0.0 and track.xcp_higher_last_ns > 0 and
-            (now_ns - track.xcp_higher_last_ns) > int(R.XCP_R5_GAP_S * 1e9)):
-          track.xcp_higher_age = 0.0
-        track.xcp_higher_age += R.DT_MDL
-        track.xcp_higher_last_ns = now_ns
-        apply_speed = track.xcp_higher_age >= R.XCP_R5_HOLD_S
-      else:
-        track.list_rise_cycles = 0
-        if R.XCP_R5_GAP_S <= 0.0:
-          track.xcp_higher_age = 0.0
-        # else: the "higher" run is frozen through the dip; the next higher cycle resumes it
-        # only if the gap since the last higher sample is shorter than XCP_R5_GAP_S
-      if R.XCP_LEAD_TWEAKS and R.XCP_R5_LIST_FOLLOW and track.list_follow and bool(point.deprecated.measured):
-        v_rel_raw = min(float(xcp_match["vRel_mps"]), float(point.vRel))
-      if not apply_speed:
-        # R5 delay: keep publishing the current (lower) value; keep the pairing state so the end
-        # of the delay is a clean continuation, not a handoff.
-        slot_key = (xcp_match.get("slot"), xcp_match.get("rtid", xcp_match.get("radar_track_id")))
-        v_lead_hold = float(track.vRel + radar.v_ego_hist[0])
-        track.xcp_active = True
+      kin_poll_ts_int = R._parse_ns_int(xcp_match.get("kin_updated_ns"))
+      kin_chg_ts_int = R._parse_ns_int(xcp_match.get("kin_changed_ns"))
+      kin_ts_int = kin_chg_ts_int if kin_chg_ts_int > 0 else kin_poll_ts_int
+      kin_sig = (
+        (slot_key, kin_chg_ts_int)
+        if kin_chg_ts_int > 0
+        else (slot_key, xcp_match.get("dRel_m"), xcp_match.get("vRel_mps"), xcp_match.get("ax_mps2"))
+      )
+      v_lead_raw = v_rel_raw + float(radar.v_ego_hist[0])
+      if R.XCP_LEAD_TWEAKS and R.XCP_LEAD_SPEED_FLOOR and v_lead_raw < 0.0 and float(radar.v_ego_hist[0]) >= XCP_LEAD_SPEED_FLOOR_MIN_V_EGO_MPS:
+        floor = min(0.0, float(point.vRel) + float(radar.v_ego_hist[0])) if bool(point.deprecated.measured) else 0.0
+        if v_lead_raw < floor:
+          v_lead_raw = floor
+          v_rel_raw = v_lead_raw - float(radar.v_ego_hist[0])
+      handoff = (not track.xcp_active) or (track.xcp_slot_key != slot_key)
+      flat_heartbeat = (
+        not handoff
+        and kin_sig == track.xcp_kin_sig
+        and kin_poll_ts_int > 0
+        and track.xcp_last_kin_ts_ns > 0
+        and (kin_poll_ts_int - track.xcp_last_kin_ts_ns) >= int(R.XCP_ASSIST_KF_MAX_DT_S * 1e9)
+      )
+      if handoff:
+        init_a = float(track.base_kf.x[R.ACCEL][0]) if track.cnt > 0 else 0.0
+        track.xcp_var_kf.reset(v_lead_raw, init_a)
+        track.kf.set_x([[float(v_lead_raw)], [init_a]])
         track.xcp_slot_key = slot_key
+        track.xcp_kin_sig = kin_sig
+        # seeded now: an old kin_changed_ns here would fire a dt=0.2 flat heartbeat next cycle and decay init_a
+        track.xcp_last_kin_ts_ns = max(kin_poll_ts_int, kin_ts_int)
+        track.xcp_v_lead = float(v_lead_raw)
+        track.xcp_active = True
         track.last_xcp_match = xcp_match
-        track.xcp_hold_age = -1.0
-        track.update(d_pub, point.yRel, track.vRel, v_lead_hold, measured_base, False, count=measured_base, hist_d_rel=point.dRel)
-      else:
-        slot_key = (xcp_match.get("slot"), xcp_match.get("rtid", xcp_match.get("radar_track_id")))
-        kin_poll_ts_int = R._parse_ns_int(xcp_match.get("kin_updated_ns"))
-        kin_chg_ts_int = R._parse_ns_int(xcp_match.get("kin_changed_ns"))
-        kin_ts_int = kin_chg_ts_int if kin_chg_ts_int > 0 else kin_poll_ts_int
-        kin_sig = (
-          (slot_key, kin_chg_ts_int)
-          if kin_chg_ts_int > 0
-          else (slot_key, xcp_match.get("dRel_m"), xcp_match.get("vRel_mps"), xcp_match.get("ax_mps2"))
-        )
-        v_lead_raw = v_rel_raw + float(radar.v_ego_hist[0])
-        if R.XCP_LEAD_TWEAKS and R.XCP_LEAD_SPEED_FLOOR and v_lead_raw < 0.0 and float(radar.v_ego_hist[0]) >= XCP_LEAD_SPEED_FLOOR_MIN_V_EGO_MPS:
-          floor = min(0.0, float(point.vRel) + float(radar.v_ego_hist[0])) if bool(point.deprecated.measured) else 0.0
-          if v_lead_raw < floor:
-            v_lead_raw = floor
-            v_rel_raw = v_lead_raw - float(radar.v_ego_hist[0])
-        # a release is a step in the published speed: restart the filter there, as at a handoff, so the
-        # step is not read as the lead accelerating
-        handoff = (not track.xcp_active) or (track.xcp_slot_key != slot_key) or released
-        flat_heartbeat = (
-          not handoff
-          and kin_sig == track.xcp_kin_sig
-          and kin_poll_ts_int > 0
-          and track.xcp_last_kin_ts_ns > 0
-          and (kin_poll_ts_int - track.xcp_last_kin_ts_ns) >= int(R.XCP_ASSIST_KF_MAX_DT_S * 1e9)
-        )
-        if handoff:
-          init_a = float(track.base_kf.x[R.ACCEL][0]) if track.cnt > 0 else 0.0
-          track.xcp_var_kf.reset(v_lead_raw, init_a)
-          track.kf.set_x([[float(v_lead_raw)], [init_a]])
-          track.xcp_slot_key = slot_key
-          track.xcp_kin_sig = kin_sig
-          # seeded now: an old kin_changed_ns here would fire a dt=0.2 flat heartbeat next cycle and decay init_a
-          track.xcp_last_kin_ts_ns = max(kin_poll_ts_int, kin_ts_int)
-          track.xcp_v_lead = float(v_lead_raw)
-          track.xcp_active = True
-          track.last_xcp_match = xcp_match
-          track.update(d_pub, point.yRel, v_rel_raw, v_lead_raw, measured_base, False, count=measured_base, hist_d_rel=point.dRel)
-          if track.cnt == 0 and measured_base:
-            track.cnt = 1
-        elif kin_sig != track.xcp_kin_sig or flat_heartbeat:
-          step_ts_int = kin_poll_ts_int if flat_heartbeat else kin_ts_int
-          if step_ts_int > 0 and track.xcp_last_kin_ts_ns > 0 and step_ts_int > track.xcp_last_kin_ts_ns:
-            dt_real = max(
-              R.XCP_ASSIST_KF_MIN_DT_S,
-              min(R.XCP_ASSIST_KF_MAX_DT_S, (step_ts_int - track.xcp_last_kin_ts_ns) * 1e-9),
-            )
-          else:
-            dt_real = R.DT_MDL
-          max_neg_step = max(
-            R.XCP_ASSIST_MAX_STEP_DV_MPS,
-            min(R.XCP_ASSIST_MAX_STEP_DV_CAP_MPS, R.XCP_ASSIST_MAX_STEP_DECEL_MPS2 * dt_real),
+        track.update(d_pub, point.yRel, v_rel_raw, v_lead_raw, measured_base, False, count=measured_base, hist_d_rel=point.dRel)
+        if track.cnt == 0 and measured_base:
+          track.cnt = 1
+      elif kin_sig != track.xcp_kin_sig or flat_heartbeat:
+        step_ts_int = kin_poll_ts_int if flat_heartbeat else kin_ts_int
+        if step_ts_int > 0 and track.xcp_last_kin_ts_ns > 0 and step_ts_int > track.xcp_last_kin_ts_ns:
+          dt_real = max(
+            R.XCP_ASSIST_KF_MIN_DT_S,
+            min(R.XCP_ASSIST_KF_MAX_DT_S, (step_ts_int - track.xcp_last_kin_ts_ns) * 1e-9),
           )
-          vk, ak = track.xcp_var_kf.update(v_lead_raw, dt_real, max_neg_step=max_neg_step)
-          track.xcp_kin_sig = kin_sig
-          track.xcp_last_kin_ts_ns = step_ts_int
-          track.xcp_v_lead = float(v_lead_raw)
-          track.xcp_active = True
-          track.last_xcp_match = xcp_match
-          track.update(d_pub, point.yRel, v_rel_raw, v_lead_raw, measured_base, True,
-                       xcp_kf_state=(vk, ak), count=measured_base, hist_d_rel=point.dRel)
         else:
-          v_lead_hold = float(track.xcp_v_lead)
-          v_rel_hold = v_lead_hold - float(radar.v_ego_hist[0])
-          track.xcp_active = True
-          track.last_xcp_match = xcp_match
-          track.update(d_pub, point.yRel, v_rel_hold, v_lead_hold, measured_base, False, count=measured_base, hist_d_rel=point.dRel)
-        track.xcp_speed_applied = True
-        track.xcp_hold_age = -1.0
-        a_base = float(track.base_kf.x[R.ACCEL][0]) if track.base_cnt > 0 else 0.0
-        if a_base > -2.0 and track.aLeadK <= -2.0:
-          track.aLeadK = R.XCP_ASSIST_LATCH_GUARD_ACCEL
+          dt_real = R.DT_MDL
+        max_neg_step = max(
+          R.XCP_ASSIST_MAX_STEP_DV_MPS,
+          min(R.XCP_ASSIST_MAX_STEP_DV_CAP_MPS, R.XCP_ASSIST_MAX_STEP_DECEL_MPS2 * dt_real),
+        )
+        vk, ak = track.xcp_var_kf.update(v_lead_raw, dt_real, max_neg_step=max_neg_step)
+        track.xcp_kin_sig = kin_sig
+        track.xcp_last_kin_ts_ns = step_ts_int
+        track.xcp_v_lead = float(v_lead_raw)
+        track.xcp_active = True
+        track.last_xcp_match = xcp_match
+        track.update(d_pub, point.yRel, v_rel_raw, v_lead_raw, measured_base, True,
+                     xcp_kf_state=(vk, ak), count=measured_base, hist_d_rel=point.dRel)
+      else:
+        v_lead_hold = float(track.xcp_v_lead)
+        v_rel_hold = v_lead_hold - float(radar.v_ego_hist[0])
+        track.xcp_active = True
+        track.last_xcp_match = xcp_match
+        track.update(d_pub, point.yRel, v_rel_hold, v_lead_hold, measured_base, False, count=measured_base, hist_d_rel=point.dRel)
+      track.xcp_speed_applied = True
+      track.xcp_hold_age = -1.0
+      a_base = float(track.base_kf.x[R.ACCEL][0]) if track.base_cnt > 0 else 0.0
+      if a_base > -2.0 and track.aLeadK <= -2.0:
+        track.aLeadK = R.XCP_ASSIST_LATCH_GUARD_ACCEL
     else:
       just_lost = track.xcp_active
-      track.list_follow = False
-      track.list_rise_cycles = 0
-      a_base_loss = float(track.base_kf.x[R.ACCEL][0]) if track.base_cnt > 0 else 0.0
-      if R.XCP_R3_HOLD and just_lost and (not R.XCP_R3_ACC_GATE or a_base_loss > R.XCP_R3_ACC_MIN):
+      if R.XCP_R3_HOLD and just_lost:
         # R3: pairing just dropped; start the hold from the last radar ground speed
         track.xcp_hold_vlead = float(track.xcp_v_lead)
         track.xcp_hold_age = 0.0
@@ -478,8 +375,6 @@ class LeadPolicyMixin:
         track.xcp_hold_age = -1.0
         track.xcp_active = False
         track.xcp_publishing_fallback = True
-        if not point.deprecated.measured:
-          track.unmeasured_pub_ns = now_ns   # the decoder's own unmeasured speed is what is published
         if just_lost and not R.XCP_R3_HOLD:
           # the current assist's drop: reset the KF to the camera state, no measurement update
           track.kf.set_x([[float(track.base_kf.x[R.SPEED][0])], [float(track.base_kf.x[R.ACCEL][0])]])
@@ -537,7 +432,8 @@ class LeadPolicyMixin:
       ]
     if self.xcp_assist and R.XCP_LEAD_POLICY and R.XCP_R3_CAP_OFF:
       # R3 cap: in the hold/ramp the published value never ends up LESS closing than the assist-off
-      # value; a more-closing off value applies at once (needs R4's shadow to be warm).
+      # value; a more-closing off value applies at once. Needs R4's shadow (warmed only while XCP_R4_OFF_FALLBACK
+      # is on; with it off _shadow_published stays None and this is a no-op).
       output = [
         self._shadow_published[index]
         if (lead_tracks[index] is not None and lead_tracks[index].xcp_hold_age >= 0.0
