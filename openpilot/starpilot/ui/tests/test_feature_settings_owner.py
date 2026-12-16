@@ -697,7 +697,7 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
     master = self._row("curve", "CurveSpeedController")
     self.assertEqual(master.value, "Off")
     self.assertTrue(self.owner.apply(required_change(master)))
-    self.assertIn("long", self.groups)
+    self.assertIn("curve", self.groups)
     no_lead = self._row("curve", "CurveSpeedControllerNoLead")
     self.assertTrue(self.owner.apply(required_change(no_lead)))
     self.assertTrue(self.params.get_bool("CurveSpeedControllerNoLead"))
