@@ -30,5 +30,5 @@ If your session runs on Opus, Opus plans, splits the work and verifies it; the a
 `runner` (Haiku, commands, tests, inventories), `verifier` (Sonnet, read-only re-checks of a
 worker's claims). One bounded question per brief; never accept a report without checking it.
 Opus keeps architecture, safety judgment, final review, git, pushes, GitHub posts and any device
-action. Every worker starts at ~102k tokens (measured 2026-12-16), so delegate only large jobs (roughly 15-20+ tool calls) and do everything smaller directly. Do not start
+action. A worker costs a roughly fixed ~500k input tokens (measured 2026-12-16), while direct work re-reads the main context on every call: with the main context under ~80k do tasks up to ~10 calls directly; over ~80k (or for big files/logs) delegate anything over ~3 calls; never delegate a 1-2 call job. Do not start
 Opus or Fable workers unless a Sonnet worker has already failed. Other models: ignore this section.
