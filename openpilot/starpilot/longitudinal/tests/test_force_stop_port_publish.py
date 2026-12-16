@@ -220,7 +220,7 @@ class Recorder:
 
 
 def fake_sm():
-  sm = SM({'radarState': NS(leadOne=NS(present=False))})
+  sm = SM({'radarState': NS(leadOne=NS(present=False), leadTwo=NS(present=False))})
   sm.logMonoTime = {'modelV2': MODEL_NS}
   sm.all_checks = lambda services=None: True
   return sm
@@ -260,7 +260,7 @@ def _run_main(monkeypatch, *, force_stop):
   class SM(dict):
     def __init__(self):
       super().__init__(deviceState=NS(started=True, startedMonoTime=drive_now),
-                       selfdriveState=NS(personality=1), radarState=NS(leadOne=NS(present=False)),
+                       selfdriveState=NS(personality=1), radarState=NS(leadOne=NS(present=False), leadTwo=NS(present=False)),
                        modelV2=NS(), carState=NS(), carControl=NS())
       self.logMonoTime = {'deviceState': drive_now, 'modelV2': model_now}
       self.valid = {'deviceState': True}

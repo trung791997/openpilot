@@ -285,7 +285,7 @@ class PortTests(SavedSettingTests):
 
 
 class PlannerdDriveIdTests(unittest.TestCase):
-  def subscriptions(self, *, op_long, conditional=False, slc=False):
+  def subscriptions(self, *, op_long, conditional=False):
     """Run plannerd.main() up to its SubMaster and return the services and the alive-ignore list."""
     from openpilot.starpilot.longitudinal.upstream import plannerd
     captured = {}
@@ -304,8 +304,7 @@ class PlannerdDriveIdTests(unittest.TestCase):
           patch('openpilot.starpilot.longitudinal.developer_tuning.read_tuning', return_value=None),
           patch(mod + 'TakeoffPreferences'), patch(mod + 'OpLeadTakeoff'), patch(mod + 'LongitudinalPlanner'),
           patch(mod + 'LaneDepartureWarning'), patch(mod + 'feature_enabled', return_value=conditional),
-          patch(mod + 'ConditionalPlannerHost'), patch(mod + 'slc_transport_capable', return_value=slc),
-          patch(mod + 'SavedSlcLifecycle'), patch(mod + 'messaging.PubMaster'),
+          patch(mod + 'ConditionalPlannerHost'), patch(mod + 'messaging.PubMaster'),  # bob's plannerd has no SLC lifecycle (not ported)
           patch(mod + 'messaging.SubMaster', side_effect=submaster)):
       with self.assertRaises(Stop):
         plannerd.main()

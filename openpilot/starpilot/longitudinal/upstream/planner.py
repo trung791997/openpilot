@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import math
+import time
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
@@ -19,6 +21,10 @@ from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpee
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
 from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downhill_speed_error
+from openpilot.starpilot.longitudinal.upstream import force_stop_port
+from openpilot.starpilot.longitudinal.lead_takeoff_op import (_TOTAL_MAX_BP as _A_TOTAL_MAX_BP, _TOTAL_MAX_V as _A_TOTAL_MAX_V,
+                                                              TAKEOFF_ACCEL_MAX, TAKEOFF_TOTAL_BP, TAKEOFF_TOTAL_MAX,
+                                                              takeoff_cap)
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -28,8 +34,15 @@ CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN,
-                     *, jerk_limit=True, downhill_error=None):  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
-  target_accel = np.clip(v_cruise - v_ego, a_min, ACCEL_MAX)
+                     *, jerk_limit=True, downhill_error=None, takeoff=None):  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
+  max_accel = ACCEL_MAX
+  if takeoff is not None:  # Faster Lead Takeoff port (off: takeoff is None and this is the stock cap). takeoff = (e2e, v_actual, steer_deg, CP)
+    e2e, v_actual, angle_steers, cp = takeoff
+    max_accel = TAKEOFF_ACCEL_MAX if e2e else takeoff_cap(v_actual, ACCEL_MAX)
+    if not e2e:  # the StarPilot planner's total-acceleration (longitudinal + lateral) limit, takeoff table
+      a_y = v_actual ** 2 * angle_steers * CV.DEG_TO_RAD / (cp.steerRatio * cp.wheelbase)
+      max_accel = min(max_accel, math.sqrt(max(float(np.interp(v_actual, TAKEOFF_TOTAL_BP, TAKEOFF_TOTAL_MAX)) ** 2 - a_y ** 2, 0.)))
+  target_accel = np.clip(v_cruise - v_ego, a_min, max_accel)
   if downhill_error is not None:  # Coast Downhills: gravity may carry the car above set speed; never asks for gas
     target_accel = np.clip(downhill_error, a_min, 0.)
   if not jerk_limit:
@@ -41,12 +54,14 @@ def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_
 
 
 class LongitudinalPlanner:
-  def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, developer_tuning=None, bosch_a=None):
+  def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, developer_tuning=None, bosch_a=None, lead_takeoff=None):
     self.CP = CP
     tuning = developer_tuning or {}
     self.action_delay_override = tuning.get("delay")
     self.stop_speed = tuning.get("stop_speed", .3)
+    self.tuning_accel_ceiling = tuning.get("max_accel")
     self.accel_ceiling = min(ACCEL_MAX, tuning.get("max_accel", ACCEL_MAX))
+    self.lead_takeoff_port = lead_takeoff  # Faster Lead Takeoff port (lead_takeoff_op.py); None keeps the stock path
     self.mpc = LongitudinalMpc(dt=dt)
     # ---- BOSCH-A HOOK 1/3 (owner toggles; not in upstream 521db4c8) ----
     # Same two features, same car gates and same order relative to the MPC and the final clip as StarPilot's
@@ -92,13 +107,18 @@ class LongitudinalPlanner:
     self.a_cruise = init_a
     self.output_a_target = init_a
     self.output_should_stop = False
+    self.force_stop_plan = None  # FORCE STOP PORT: the StopPlan acted on this frame, None when there is none
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
 
-  def update(self, sm, *, cruise_ceiling=None):
+  def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None, now_ns: int | None = None, drive_id: int = 0):
     v_ego = sm['carState'].vEgo
+    now_ns = time.monotonic_ns() if now_ns is None else now_ns
+    faster_takeoffs = self.lead_takeoff_port.sample(self.CP, sm, now_ns) if self.lead_takeoff_port is not None else False
+    steer_angle_without_offset = sm['carState'].steeringAngleDeg - sm['vehicleParameters'].angleOffsetDeg
+    takeoff = (bool(sm['selfdriveState'].experimentalMode), v_ego, steer_angle_without_offset, self.CP) if faster_takeoffs else None
     personality = sm['selfdriveState'].personality
     v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
@@ -120,6 +140,13 @@ class LongitudinalPlanner:
     # PCM cruise speed may be updated a few cycles later, check if initialized
     v_cruise_initialized = sm['carState'].vCruise != V_CRUISE_UNSET
     reset_state = reset_state or not v_cruise_initialized
+    # ---- FORCE STOP PORT 1/4 (alpha, force_stop_port.py): stop_plan is None unless Force Stop was on when plannerd started, and
+    # then every line of the port below is skipped. Same rejects as the StarPilot planner. ----
+    stop = None if stop_plan is None else force_stop_port.accepted(
+      stop_plan, model_ns=sm.logMonoTime['modelV2'], reset_state=bool(reset_state), gas=bool(sm['carState'].gasPressed),
+      brake=bool(sm['carState'].brakePressed), force_decel=bool(sm['controlsState'].forceDecel))
+    self.force_stop_plan = stop
+    stop_forcing = bool(stop is not None and stop.forcing)
 
     if reset_state:
       self.v_desired_filter.x = v_ego
@@ -175,6 +202,11 @@ class LongitudinalPlanner:
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
+    if stop is not None:  # FORCE STOP PORT 2/4: after the driver's resume the stopped car may move off
+      output_a_target_e2e = force_stop_port.resume_floor(
+        stop, output_a_target_e2e, speed=v_ego, v_cruise=v_cruise, reset_state=bool(reset_state), fcw=bool(self.fcw),
+        allow_throttle=bool(self.allow_throttle), solver_ok=self.mpc.solution_status == 0,
+        lead_present=bool(sm['radarState'].leadOne.present or sm['radarState'].leadTwo.present))
 
     # Coast Downhills (same rule as the StarPilot planner, starpilot/longitudinal/downhill_coast.py): on a descent with nothing ahead,
     # the speed error is held at zero up to the saved allowance above set speed, so gravity carries the car instead of the brakes.
@@ -195,7 +227,7 @@ class LongitudinalPlanner:
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
     # a_cruise_min is A_FORCE_DECEL_MIN only on forceDecel; v_cruise here is already after select_cruise_ceiling and the forceDecel zeroing
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min,
-                                   downhill_error=downhill_error)
+                                   downhill_error=downhill_error, takeoff=takeoff)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     # Accel Boost (commaai per-personality boost): adds a bias and a gain on the model's accel to the e2e target while the plan
@@ -219,16 +251,37 @@ class LongitudinalPlanner:
     if self.bosch_a_long is not None:
       lead_a = self.bosch_a_long.lead(
         lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo, target=float(output_a_target_mpc),
-        v_ego=v_ego, stopping=bool(output_should_stop_mpc), standstill=bool(sm['carState'].standstill),
+        v_ego=v_ego, stopping=bool(output_should_stop_mpc or stop_forcing), standstill=bool(sm['carState'].standstill),
         reset_state=bool(reset_state), fcw=bool(self.fcw), floor=False)
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
     # Deliberate deviation from commaai #39097 (e2e always in the min): chill gating kept, owner decision 2026-12-09.
     if sm['selfdriveState'].experimentalMode:
       candidates.append((output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e))
+    # FORCE STOP PORT 3/4: the committed stop is one more candidate; should_stop at Force Stop's handoff point
+    stop_a = force_stop_port.candidate(stop, stop_room, speed=v_ego, prev_accel=float(a_prev), dt=self.dt)
+    if stop_a is not None:
+      candidates.append((stop_a, LongitudinalPlanSource.cruise, False))
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
-    self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
+    self.output_should_stop = bool(stop is not None and stop.should_stop) or any(should_stop for _, _, should_stop in candidates)
+    if self.lead_takeoff_port is not None and self.lead_takeoff_port.enabled:
+      # Faster Lead Takeoff (the StarPilot planner's takeoff site, longitudinal_planner.py:755-773): floor the final
+      # target while a lead departs; the raised cap is the StarPilot planner's (TAKEOFF_ACCEL_MAX min the tuning).
+      takeoff_ceiling = TAKEOFF_ACCEL_MAX if faster_takeoffs else self.accel_ceiling
+      if self.tuning_accel_ceiling is not None:
+        takeoff_ceiling = min(takeoff_ceiling, self.tuning_accel_ceiling)
+      output_a_target, self.output_should_stop = self.lead_takeoff_port.step(
+        sm, self.CP, now_ns=now_ns, drive_id=drive_id, target=output_a_target, should_stop=self.output_should_stop,
+        faster_takeoffs=faster_takeoffs, v_ego=v_ego, v_cruise=v_cruise, steer_angle=steer_angle_without_offset,
+        experimental=bool(sm['selfdriveState'].experimentalMode), ceiling=takeoff_ceiling,
+        base_cap=ACCEL_MAX, mpc_accel=output_a_target_mpc, follow_seconds=float(self.mpc.params[0, 4]),
+        reset_state=bool(reset_state), fcw=bool(self.fcw), allow_throttle=bool(self.allow_throttle),
+        curve_offset=curve_offset, solution_status=self.mpc.solution_status)
+    if stop_a is not None:
+      # Force Stop is a safety stop: it overrides any takeoff floor, so re-apply its target and should_stop afterwards.
+      output_a_target = min(output_a_target, stop_a)
+      self.output_should_stop = bool(stop is not None and stop.should_stop) or self.output_should_stop
     # ---- BOSCH-A HOOK 3/3: last shapers before the final clip, in StarPilot's order (HumanAcceleration cap, then
     # the Stock Brake Feel step). Inert on any car that is not a verified Bosch-A Honda. ----
     if 'acceleration_max' in bosch_a_mpc:  # unset when HumanAcceleration skips this personality
@@ -241,11 +294,12 @@ class LongitudinalPlanner:
       # A_CRUISE_MIN, or A_FORCE_DECEL_MIN on forceDecel); output_a_target and the MPC state are unchanged;
       # after engage get_cruise_accel jerk-limits from here and step() still limits brake onset.
       self.a_cruise = min(self.a_cruise, get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise,
-                                                          self.output_a_target, self.dt, a_cruise_min, jerk_limit=False))
+                                                          self.output_a_target, self.dt, a_cruise_min, jerk_limit=False,
+                                                          takeoff=takeoff))
     if self.bosch_a_long is not None:
       output_a_target = self.bosch_a_long.step(
         lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo, prev=float(a_prev),
-        target=float(output_a_target), v_ego=v_ego, stopping=bool(self.output_should_stop),
+        target=float(output_a_target), v_ego=v_ego, stopping=bool(self.output_should_stop or stop_forcing),  # FORCE STOP PORT 4/4
         standstill=bool(sm['carState'].standstill), reset_state=bool(reset_state), fcw=bool(self.fcw))
     output_a_target = self.bosch_a_release.smooth(float(a_prev), float(output_a_target),
                                                  reset=bool(reset_state or sm['carState'].standstill))
@@ -254,11 +308,16 @@ class LongitudinalPlanner:
       should_stop=bool(self.output_should_stop), v_ego=v_ego, standstill=bool(sm['carState'].standstill),
       reset_state=bool(reset_state))
     # ---- end BOSCH-A HOOK ----
-    self.output_a_target = np.clip(output_a_target, ACCEL_MIN, 0. if downhill_error is not None else self.accel_ceiling)
+    clip_ceiling = self.accel_ceiling
+    if faster_takeoffs:  # the StarPilot planner's raised clip ceiling (longitudinal_planner.py:253-255)
+      clip_ceiling = TAKEOFF_ACCEL_MAX
+      if self.tuning_accel_ceiling is not None:
+        clip_ceiling = min(clip_ceiling, self.tuning_accel_ceiling)
+    self.output_a_target = np.clip(output_a_target, ACCEL_MIN, 0. if downhill_error is not None else clip_ceiling)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 
-  def publish(self, sm, pm):
+  def publish(self, sm, pm, *, starpilot_plan=None):
     plan_send = messaging.new_message('longitudinalPlan')
 
     plan_send.valid = sm.all_checks()
@@ -283,3 +342,7 @@ class LongitudinalPlanner:
     longitudinalPlan.accelBoost = 0.0 if self.set_speed_assist_active else float(self.accel_boost_added)
 
     pm.send('longitudinalPlan', plan_send)
+    if starpilot_plan is not None:  # FORCE STOP PORT: the minimal companion, only while the port is active
+      drive_id, distance_braking = starpilot_plan
+      pm.send('starpilotLongitudinalPlan',
+              force_stop_port.companion(plan_send, self.force_stop_plan, drive_id=drive_id, distance_braking=distance_braking))

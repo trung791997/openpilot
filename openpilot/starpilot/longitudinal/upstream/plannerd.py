@@ -12,6 +12,10 @@ from openpilot.selfdrive.controls.plannerd import current_manual_event, current_
 from openpilot.starpilot.conditional_mode.planner_host import ConditionalPlannerHost
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
+from openpilot.starpilot.longitudinal.lead_takeoff_op import OpLeadTakeoff
+from openpilot.starpilot.longitudinal.lead_takeoff_preferences import TakeoffPreferences
+from openpilot.starpilot.longitudinal.upstream import force_stop_port
+from openpilot.starpilot.longitudinal.upstream.mpc import get_T_FOLLOW
 from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner
 import openpilot.cereal.messaging as messaging
 
@@ -32,7 +36,10 @@ def main():
 
   ldw = LaneDepartureWarning()
   from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
-  longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP))
+  # Faster Lead Takeoff for the upstream planner (FasterLeadTakeoff, default off): the planner stays stock while the saved toggle is off.
+  takeoff_preferences = TakeoffPreferences(params) if CP.openpilotLongitudinalControl else None
+  longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP),
+                                             lead_takeoff=OpLeadTakeoff(takeoff_preferences) if takeoff_preferences is not None else None)
   # Coast Downhills: the saved toggle and allowance are re-read about once a second (a change applies while driving).
   from openpilot.starpilot.longitudinal.downhill_coast import read_surplus
   downhill_available = bool(CP.openpilotLongitudinalControl and not (getattr(CP, 'passive', False) or getattr(CP, 'dashcamOnly', False) or
@@ -41,9 +48,22 @@ def main():
   conditional = ConditionalPlannerHost(params) if feature_enabled(params, CP, 'conditional', os.environ) else None
   native_inputs = ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState']
   optional = ['deviceState', 'longitudinalPlan', 'starpilotRadarState', 'starpilotNavigation'] if conditional is not None else []
-  pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if conditional is not None else []))
-  sm = messaging.SubMaster(native_inputs + optional, poll='modelV2',
-                           ignore_alive=optional, ignore_valid=optional, ignore_avg_freq=optional)
+  # FORCE STOP PORT (alpha): None, and the planner stock, unless the Force Stop setting is on at start.
+  force_stop = force_stop_port.create(params, CP, icbm_planner=icbm_planner)
+  cloudlog.info("plannerd force stop port: %s", "on" if force_stop is not None else "off")
+  # The companion's braking bit carries the same car gate as the StarPilot planner's forceStopBraking.
+  force_stop_distance_braking = False
+  if force_stop is not None:
+    from openpilot.starpilot.longitudinal.enhanced_stop_braking import eligible as distance_braking_eligible
+    force_stop_distance_braking = distance_braking_eligible(CP)
+  pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if conditional is not None else [])
+                           + (['starpilotLongitudinalPlan'] if force_stop is not None else []))
+  stop_inputs = [name for name in force_stop_port.SERVICES if name not in optional] if force_stop is not None else []
+  # the takeoff port keys its state on the drive id, so it needs deviceState even with Conditional mode and Force Stop off
+  device_only = ['deviceState'] if takeoff_preferences is not None and 'deviceState' not in optional + stop_inputs else []
+  unchecked = optional + stop_inputs + device_only
+  sm = messaging.SubMaster(native_inputs + unchecked, poll='modelV2',
+                           ignore_alive=unchecked, ignore_valid=unchecked, ignore_avg_freq=unchecked)
   if icbm_planner:
     sm = IcbmSubMaster(sm)
   cruise_sock = messaging.sub_sock('slcCruiseEvent', conflate=False) if conditional is not None else None
@@ -58,7 +78,16 @@ def main():
         if downhill_available and time.monotonic_ns() >= downhill_next_ns:
           downhill_next_ns = time.monotonic_ns() + 1_000_000_000
           longitudinal_planner.downhill_surplus_mps = read_surplus(params)
-        longitudinal_planner.update(sm)
+        replay = 'REPLAY' in os.environ
+        clocks = None if replay else paired_clocks_ns() if (conditional is not None or force_stop is not None) else None
+        now_ns = int(sm.logMonoTime['modelV2']) if replay else clocks[0] if clocks is not None else time.monotonic_ns()
+        port_drive_id = (int(sm['deviceState'].startedMonoTime) if unchecked and sm.valid['deviceState'] and sm.alive['deviceState'] and
+                         0 < sm.logMonoTime['deviceState'] <= now_ns else 0)
+        stop_plan = stop_room = None
+        if force_stop is not None:
+          stop_plan, stop_room = force_stop.sample(sm, clocks, port_drive_id, get_T_FOLLOW(sm['selfdriveState'].personality),
+                                                   receive_clock=time.monotonic_ns, log=cloudlog.event)
+        longitudinal_planner.update(sm, stop_plan=stop_plan, stop_room=stop_room, now_ns=now_ns, drive_id=port_drive_id)
         if conditional is not None and 'REPLAY' not in os.environ:
           clocks = paired_clocks_ns()
           if clocks is not None:
@@ -87,7 +116,7 @@ def main():
             pm.send('slcState', status)
             if drive_id > 0:
               drive_start_ns = drive_id
-        longitudinal_planner.publish(sm, pm)
+        longitudinal_planner.publish(sm, pm, starpilot_plan=(port_drive_id, force_stop_distance_braking) if force_stop is not None else None)
 
         ldw.update(sm.frame, sm['modelV2'], sm['carState'], sm['carControl'])
         msg = messaging.new_message('driverAssistance')
