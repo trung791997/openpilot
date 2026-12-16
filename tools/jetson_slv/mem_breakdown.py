@@ -117,7 +117,7 @@ def vasm():
   import numpy as np  # noqa: F401
   import cv2  # noqa: F401
   report('+ numpy, cv2')
-  from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH, VASMInference
+  from openpilot.starpilot.spot_monitor.run12.inference import DEFAULT_MODEL_PATH, VASMInference
   report('+ V-ASM inference module')
   model = VASMInference(DEFAULT_MODEL_PATH)
   ok = model.load()
