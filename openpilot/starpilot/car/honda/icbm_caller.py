@@ -13,6 +13,7 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.icbm import (Icbm, IncreaseBlock, close_lead_cap_ms, closing_target_in_path, gas_release_floor_expired,
                                           get_model_only_far_lead_target_ms, is_far_lead_corroborated, is_speed_button_press,
+                                          lead_slowing_for_traffic, LEAD_FREE_PLAN_BELOW_LEAD_MS,
                                           select_icbm_target_speed, update_gas_release_floor, update_launch_state, want_gas_snap)
 
 DECREASE_LOOKAHEAD_POINTS = 10
@@ -20,6 +21,7 @@ SERVICES = ("longitudinalPlan", "radarState", "modelV2", "selfdriveState", "star
 MAX_AGE_NS = 150_000_000
 REQUIRED = ("longitudinalPlan", "selfdriveState")  # radarState and modelV2 are optional, as in the old pr10 card
 V_CRUISE_UNSET_KPH = 255
+LEAD_FREE_HOLD_S = 1.5  # after a frame that was lead-aware, stay lead-aware this long (replay: lead-free flipped ~20x per lead-minute without it)
 
 
 def eligible(CP) -> bool:
@@ -57,7 +59,7 @@ def planner_cruise_cap(sm, now_ns: int | None = None):
     return None
 
 
-def planner_target(sm, CS, ceiling_kph: float, now_ns: int | None = None):
+def planner_target(sm, CS, ceiling_kph: float, now_ns: int | None = None, allow_lead_free: bool = True):
   """The only place that reads target sources: (target_ms | None, lead_present, debug).
 
   target_ms is the lead-aware target, never above the driver ceiling (the plan may only lower it).
@@ -84,26 +86,36 @@ def planner_target(sm, CS, ceiling_kph: float, now_ns: int | None = None):
       lead_speed_ms = float(lead_one.vLead)
       lead_corroborated = is_far_lead_corroborated(getattr(lead_one, "radar", False), getattr(lead_one, "modelProb", 0.0))
 
+  cap = planner_cruise_cap(sm, now_ns)
+  # Lead-free: a steady or speeding-up lead no longer lowers the set speed (stock ACC keeps the gap). Needs the planner's
+  # lead-free cap to carry curve/SLC/force-stop, a readable leadOne, no stop, and a plan that is not dropping well under the lead's
+  # speed (that is a light or stop sign the lead is not part of).
+  lead_free = bool(allow_lead_free and lead_present and cap is not None and lead_one is not None and lead_one.present and not plan.shouldStop and
+                   not lead_slowing_for_traffic(lead_one) and
+                   (not plan_speeds or min(plan_speeds) >= float(lead_one.vLead) - LEAD_FREE_PLAN_BELOW_LEAD_MS))
+  if lead_free:
+    allow_plan_decrease = False
+
   cluster = float(CS.cruiseState.speedCluster)
   launch = select_icbm_target_speed(ceiling_kph, cluster, 0.0, plan_speeds, lookahead, allow_plan_decrease=False)
   normal = select_icbm_target_speed(ceiling_kph, cluster, 0.0, plan_speeds, lookahead, allow_plan_decrease=allow_plan_decrease,
                                     lead_present=lead_present, lead_distance_m=lead_distance_m, lead_rel_speed_ms=lead_rel_speed_ms,
                                     lead_speed_ms=lead_speed_ms, lead_corroborated=lead_corroborated)
   normal = min(normal, get_model_only_far_lead_target_ms(lead_one))
-  cap = planner_cruise_cap(sm, now_ns)
   if cap is not None:  # never aim above what the planner itself cruises at (SLC, curve, force stop, navigation, coast)
     launch, normal = min(launch, cap), min(normal, cap)
   a_target = float(plan.aTarget)
   if not math.isfinite(a_target):
     return None, lead_present, {}
   # The planner's own acceleration, as in starpilot/car/subaru/software_cruise_caller.py:36 (curve, stops and SLC arrive this way).
-  planner_term = max(0.0, float(CS.vEgo) * 1.01 + 3.0 * a_target)
+  # Lead-free: aTarget is the lead's gap-following decel, not a curve or stop, so it must not cap the set speed.
+  planner_term = float("inf") if lead_free else max(0.0, float(CS.vEgo) * 1.01 + 3.0 * a_target)
   normal = min(normal, planner_term)
   model = sm["modelV2"] if _fresh(sm, now_ns, ("modelV2",)) else None
   model_v_ego = float(model.velocity.x[0]) if model is not None and len(model.velocity.x) else None
   closing = closing_target_in_path((lead_one, lead_two), model.leadsV3 if model is not None else None, float(CS.vEgo), model_v_ego)
   debug = {"launch_target_ms": launch, "lead_one": lead_one, "closing": closing, "lead_distance_m": lead_distance_m,
-               "lead_rel_speed_ms": lead_rel_speed_ms, "planner_term_ms": planner_term, "a_target": a_target, "planner_cruise_ms": cap}
+               "lead_rel_speed_ms": lead_rel_speed_ms, "planner_term_ms": planner_term, "a_target": a_target, "planner_cruise_ms": cap, "lead_free": lead_free}
   return normal, lead_present, debug
 
 
@@ -114,6 +126,7 @@ class _State:
     self.launch_active = self.was_stopped = self.gas_snap = self.gas_snapped = self.gas_pressed_prev = False
     self.gas_floor = self.gas_floor_age = 0.0
     self.error_count, self.error_log_t = 0, -1e9
+    self.lead_aware_ns = -10**18
 
 
 def _fresh(sm, now_ns, names=REQUIRED) -> bool:
@@ -180,7 +193,10 @@ def update(card, CS, CC, now_ns):
     if not _fresh(card.sm, now_ns) or not math.isfinite(ceiling_kph) or not 0 < ceiling_kph < V_CRUISE_UNSET_KPH:
       state.icbm._reset()
       return
-    normal, lead_present, dbg = planner_target(card.sm, CS, ceiling_kph, now_ns)
+    holding = now_ns - state.lead_aware_ns < LEAD_FREE_HOLD_S * 1e9
+    normal, lead_present, dbg = planner_target(card.sm, CS, ceiling_kph, now_ns, allow_lead_free=not holding)
+    if lead_present and not holding and not dbg.get("lead_free", False):  # a hold never re-arms itself
+      state.lead_aware_ns = now_ns
     if normal is None:
       state.icbm._reset()
       return

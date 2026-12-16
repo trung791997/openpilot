@@ -276,3 +276,74 @@ def test_planner_cruise_cap_zero_does_not_raise():
   res = _run(card, lambda i: _cs(cluster_kph=60.0), 400)
   assert card.icbm_state.error_count == 0 and DECREASE in {b for b, _ in res}
   print("cap 0.0 final v_target", res[-1][1], "buttons", sorted({b for b, _ in res}))
+
+
+# ---- lead-free set speed (sunnypilot-style): a steady or speeding-up lead does not lower the set speed ----
+def _sm_lf(plan, lead, cruise_cap_ms=25.0):
+  sm = FakeSM(plan, lead)
+  sm.d["starpilotLongitudinalPlan"] = SimpleNamespace(plannerCruiseSpeed=cruise_cap_ms, plannerCruiseSpeedValid=True)
+  return sm
+
+
+def _lead(d=40.0, v_rel=0.0, v_lead=22.0, a=0.0):
+  return SimpleNamespace(present=True, dRel=d, vRel=v_rel, vLead=v_lead, aLeadK=a, radar=True, modelProb=0.9, radarTrackId=3)
+
+
+def _lf_plan(a_target=-0.8, speed_ms=21.0, should_stop=False, source="lead0"):
+  p = _plan(speed_ms, has_lead=True, source=source, a_target=a_target)
+  p.shouldStop = should_stop
+  return p
+
+
+def _target(sm, cluster_kph=80.0, ceiling_kph=100.0):
+  return planner_target(sm, _cs(cluster_kph=cluster_kph, ceiling_kph=ceiling_kph), ceiling_kph, NOW)
+
+
+def test_lead_free_steady_lead_does_not_lower_set_speed():
+  # the plan (speeds 15, aTarget -0.8) is the lead-following plan and would have cut the set speed
+  t, _, dbg = _target(_sm_lf(_lf_plan(), _lead(v_rel=0.0)))
+  assert dbg["lead_free"] and t == min(100.0 * KPH, 25.0)
+
+
+def test_lead_free_accelerating_lead_does_not_lower_set_speed():
+  t, _, dbg = _target(_sm_lf(_lf_plan(speed_ms=24.0), _lead(v_rel=3.0, v_lead=25.0, a=0.8)))
+  assert dbg["lead_free"] and t == min(100.0 * KPH, 25.0)
+
+
+def test_decelerating_lead_still_lowers_set_speed():
+  t, _, dbg = _target(_sm_lf(_lf_plan(), _lead(v_rel=-1.0, v_lead=21.0, a=-1.2)))
+  assert not dbg["lead_free"] and t < 80.0 * KPH
+
+
+def test_fast_closing_lead_still_lowers_set_speed():
+  t, _, dbg = _target(_sm_lf(_lf_plan(), _lead(d=30.0, v_rel=-6.0, v_lead=16.0)))
+  assert not dbg["lead_free"] and t < 80.0 * KPH
+
+
+def test_should_stop_with_lead_still_lowers_set_speed():
+  t, _, dbg = _target(_sm_lf(_lf_plan(should_stop=True, speed_ms=5.0), _lead(v_rel=0.0)))
+  assert not dbg["lead_free"] and t < 80.0 * KPH
+
+
+def test_lead_free_curve_cap_still_lowers_set_speed():
+  t, _, dbg = _target(_sm_lf(_lf_plan(), _lead(v_rel=0.0), cruise_cap_ms=16.0))
+  assert dbg["lead_free"] and t == 16.0 and t < 80.0 * KPH
+
+
+def test_lead_free_never_crosses_ceiling_or_floor():
+  sm = _sm_lf(_lf_plan(speed_ms=24.0), _lead(v_rel=3.0, v_lead=25.0, a=0.5), cruise_cap_ms=40.0)
+  t, _, _ = _target(sm, ceiling_kph=90.0)
+  assert t <= 90.0 * KPH + 1e-9
+  card = _card(sm)
+  res = _run(card, lambda i: _cs(cluster_kph=80.0, ceiling_kph=90.0), 300)
+  assert all(v <= 90.0 for _, v in res)  # icbm_v_target is in km/h on a metric card; the Honda floor is applied in Icbm.run
+  assert all(b != DECREASE for b, _ in res)
+
+
+def test_lead_free_requires_planner_cap_and_readable_lead():
+  sm = FakeSM(_lf_plan(), _lead())  # no starpilotLongitudinalPlan: old lead-aware path
+  assert not _target(sm)[2]["lead_free"]
+  sm = _sm_lf(_lf_plan(source="e2e", speed_ms=10.0), _lead(v_lead=22.0))  # plan far under the lead: a light or sign, keep the plan
+  assert not _target(sm)[2]["lead_free"]
+  sm = _sm_lf(_lf_plan(source="e2e", speed_ms=21.0), _lead(v_lead=22.0))  # e2e plan tracking the lead: lead-free
+  assert _target(sm)[2]["lead_free"]
