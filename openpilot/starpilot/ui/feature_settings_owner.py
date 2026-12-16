@@ -103,8 +103,6 @@ from openpilot.starpilot.car.gm.radar_recovery import KEY as RADAR_RECOVERY_KEY
 from openpilot.starpilot.car.honda.xcp_radar_assist import KEY as XCP_RADAR_ASSIST_KEY, LEAD_POLICY_KEY as XCP_LEAD_POLICY_KEY
 from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature
 from openpilot.starpilot.ui.volt_radar_feature import VoltRadarFeature
-from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature
-from openpilot.starpilot.car.honda.xcp_radar_assist import KEY as XCP_RADAR_ASSIST_KEY, LEAD_POLICY_KEY as XCP_LEAD_POLICY_KEY
 from openpilot.starpilot.ui.panda_wake_feature import PandaWakeFeature
 from openpilot.starpilot.panda_wake import KEYS as PANDA_WAKE_KEYS
 from openpilot.starpilot.saved_document import commit_exact

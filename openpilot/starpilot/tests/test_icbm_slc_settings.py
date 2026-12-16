@@ -113,7 +113,7 @@ def test_icbm_table_keys_alpha_lock():
   assert unlocked <= open_keys, unlocked - open_keys
   assert not (kept_locked & open_keys)
   rows = tuple(FeatureRow(k, k, 'On', b'1', ('Off', 'On'), available=True) for k in sorted(unlocked | kept_locked))
-  with TemporaryDirectory() as t:
+  with TemporaryDirectory():
     cp = stock_cp()
     for icbm in (True, False):
       _, locked, _ = _alpha_long_rows('profiles', cp, rows, slc_available=False, icbm=icbm)

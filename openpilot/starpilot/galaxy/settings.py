@@ -151,7 +151,8 @@ def _qualified(ctx: AuthorityContext, group: str, *, params=None) -> bool:
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group == "long_plan":
       # ICBM: plannerd runs both planners as op-long (planner_cp), so the planner-side keys (planner choice, personality, stops,
-      # lead and takeoff, coast downhills, boost) shape the set-speed target, and the cruise-step rows step the max speed. Profile documents and traffic stay "long".
+      # lead and takeoff, coast downhills, boost) shape the set-speed target, and the cruise-step rows step the max speed.
+      # Profile documents and traffic stay "long".
       from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or icbm_planner_active(cp, params)) and
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)
@@ -579,7 +580,8 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
   if key == "UseStarPilotLongitudinalPlanner":
     return f"Select {request.value} for {row.label.lower()}? The selected planner starts with the next driving process."
   if key == "AlphaHondaXcpRadarAssist":
-    return f"Turn {request.value} XCP Radar Assist (Beta)? On reads the radar\'s extra XCP data and blends it into radar tracks; Off = no XCP reads. Applies on the next drive."
+    return (f"Turn {request.value} XCP Radar Assist (Beta)? On reads the radar\'s extra XCP data and blends it into radar tracks; "
+            + "Off = no XCP reads. Applies on the next drive.")
   if key == "HondaXcpLeadPolicy":
     return (f"Turn {request.value} XCP Lead Policy (Alpha)? Adds the Accord-tuned lead rules on top of XCP Radar Assist "
             + "(needs it on). Applies on the next drive.")
@@ -653,7 +655,8 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
   if key in VEHICLE_BOOL_KEYS:
     return vehicle_question(request)
   if key == "ICBM":
-    return f"Turn {request.value} ICBM? On stock ACC, openpilot presses the cruise +/- buttons so the set speed follows the planner. Applies the next time you start the car."
+    return (f"Turn {request.value} ICBM? On stock ACC, openpilot presses the cruise +/- buttons so the set speed follows the planner. "
+            + "Applies the next time you start the car.")
   if key == "ToyotaAutoHold":
     return f"Set automatic brake hold to {request.value}? The next startup configures the required brake-hold safety permissions."
   value = f"{request.value} {row.unit}".rstrip()
