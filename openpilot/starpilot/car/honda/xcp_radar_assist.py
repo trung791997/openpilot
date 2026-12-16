@@ -64,7 +64,7 @@ LEAD_POLICY_KEY = "HondaXcpLeadPolicy"
 LEAD_POLICY_LABEL = "XCP Lead Policy (Alpha)"
 LEAD_POLICY_REASON = (
   "Needs XCP Radar Assist on. Adds the lead rules tuned on a 10th-gen Accord: the radar's speed for a paired lead only while fresh " +
-  "and rising at most 2 m/s per second, a short hold when the pairing drops, keeping a dropped in-lane lead up to 2 s, an early " +
+  "and from a range that matches the camera's, a short hold when the pairing drops, keeping a dropped in-lane lead up to 2 s, an early " +
   "lead when the model sees it too, and a vote against a camera speed both the model and the radar contradict. Applies on the next drive."
 )
 
