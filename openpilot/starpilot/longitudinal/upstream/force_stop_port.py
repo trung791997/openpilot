@@ -140,10 +140,14 @@ class ForceStopPort:
 
 
 def create(params, cp, *, icbm_planner: bool = False):
-  """A ForceStopPort when Force Stop is on for an openpilot-longitudinal car, else None (stock OP planner)."""
+  """A ForceStopPort when Force Stop is on for an openpilot-longitudinal car, else None (stock OP planner).
+
+  icbm_planner (stock-ACC Honda planned as op-long, ICBM walks the set speed) no longer refuses: the stop's braking
+  reaches ICBM through plan.aTarget / shouldStop, and ICBM's own floor (25 mph / 40 km/h) bounds the set speed. The
+  exclusion (1b9b82d11d) had no recorded reason; the argument stays so callers need not change."""
   try:
     from openpilot.starpilot import feature_runtime
-    if icbm_planner or not cp.openpilotLongitudinalControl or params is None or not feature_runtime.requested(params, 'vision_stop'):
+    if not cp.openpilotLongitudinalControl or params is None or not feature_runtime.requested(params, 'vision_stop'):
       return None
     return ForceStopPort(params, cp)
   except Exception:
