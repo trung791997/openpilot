@@ -651,7 +651,9 @@ def test_xcp_locked_closing_requires_nonzero_yrel_and_inlane_py():
   t_y0_dd = dict(t_lock, kin_updated_ns=t0 + 150_000_000, yRel_m=0.0, dRel_m=36.2, vRel_mps=-2.0)
   pol.set_xcp_snapshot({"mono_ns": t0 + 150_000_000, "tracks_by_op_id": {"34": t_y0_dd}, "targets": [t_y0_dd]})
   pol.update_tracks(_make_sm(t0 + 150_000_000, frame=4), rr_a, rad)
-  assert not rad.tracks[34].xcp_active
+  # R2's narrow bound (-2.0 for yRel 0.0) rejects this row; the policy-off gate (locked-target hysteresis exit
+  # thresholds) keeps the existing pairing, and a rejected R2 falls back to exactly that gate: parity with policy off
+  assert rad.tracks[34].xcp_active
 
   # Normal dv <= 3.0 and dd <= 2.5 with yRel_m == 0.0 + lat_valid=True still qualifies cleanly.
   t_y0_ok = dict(t_lock, kin_updated_ns=t0 + 200_000_000, yRel_m=0.0, dRel_m=39.5, vRel_mps=-2.0)
@@ -878,10 +880,11 @@ def test_r2_near_cluster_accepted_and_far_rejected_without_flag(monkeypatch):
   pol.set_xcp_snapshot({"mono_ns": t0, "tracks_by_op_id": {"22": tgt_near}, "targets": [tgt_near]})
   pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
   assert rad.tracks[22].xcp_active and rad.tracks[22].vRel == -2.5
-  # far cluster (X - d_cam = +6 m) is rejected while the far flag is off
+  # far cluster (X - d_cam = +8 m) is rejected while the far flag is off (and the policy-off gate rejects it too:
+  # a rejected R2 falls back to exactly the policy-off gate)
   pol2 = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
   rad2 = _dummy_radar()
-  tgt_far = _target(x=34.0, y=0.1, vx=-2.5, kin_upd=t0, kin_chg=t0)
+  tgt_far = _target(x=36.0, y=0.1, vx=-2.5, kin_upd=t0, kin_chg=t0)
   pol2.set_xcp_snapshot({"mono_ns": t0, "tracks_by_op_id": {"22": tgt_far}, "targets": [tgt_far]})
   pol2.update_tracks(_make_sm(t0, frame=1), rr, rad2)
   assert not rad2.tracks[22].xcp_active and rad2.tracks[22].vRel == -2.0
@@ -2101,3 +2104,68 @@ def test_lead_tweaks_never_release_an_unmeasured_decoder_speed(monkeypatch):
     pol.update_tracks(_make_sm(ts, frame=k + 1), rr, rad)
   assert rad.tracks[22].vRel <= -19.0 + 60 * 2.0 * 0.05 + 1e-6
   assert rad.tracks[22].vRel < -12.0
+
+
+# ---- port improvements over PR #283 (2026-12-16): R2 falls back to the policy-off gate; wider near bound; prev_v reference ----
+
+def _qual(t, pt, **kw):
+  return radar_mod._xcp_target_qualifies(t, pt, 20.0, **kw)
+
+
+def test_r2_reject_falls_back_to_the_policy_off_gate(monkeypatch):
+  # camera 28 m / -2.0; XCP row 33 m (X - d_cam = +5, far cluster) at +0.5 m/s: |Vx - v_ref| = 2.5 > 2.0 so R2's far cluster rejects,
+  # but the policy-off gate (trailer-offset range term, dv 2.5 <= 3.0) pairs it. ON must pair it exactly as OFF does.
+  t0 = 240_000_000_000
+  pt = _make_point(22, 28.0, 0.1, -2.0, measured=True)
+  tgt = _target(x=33.0, y=0.1, vx=0.5, kin_upd=t0, kin_chg=t0)
+  on = _qual(tgt, pt)
+  monkeypatch.setattr(radar_mod, "XCP_LEAD_POLICY", False)
+  off = _qual(tgt, pt)
+  assert off[0] and on == off  # same decision and same cost as policy off
+
+
+def test_r2_near_bound_accepts_camera_range_4m_past_xcp():
+  # camera 28 m, XCP row 24 m (X - d_cam = -4.0): the old -2.0 bound rejected it (and so did the policy-off gate)
+  pt = _make_point(22, 28.0, 0.1, -2.0, measured=True)
+  ok, _ = _qual(_target(x=24.0, y=0.1, vx=-2.5), pt)
+  assert ok
+  # a row with no real lateral (yRel 0.0) keeps the narrow -2.0 bound
+  ok0, _ = _qual(_target(x=24.0, y=0.0, vx=-2.5), pt)
+  assert not ok0
+  # still bounded below at -6.0
+  ok2, _ = _qual(_target(x=21.5, y=0.1, vx=-2.5), pt)
+  assert not ok2
+
+
+def test_r2_far_cluster_speed_reference_is_the_tracks_last_xcp_speed():
+  # camera under-reads a pulling-away lead (-2.0) while XCP says +0.9 and the track was last paired at +0.8: reference prev_v
+  pt = _make_point(22, 28.0, 0.1, -2.0, measured=True)
+  tgt = _target(x=33.0, y=0.1, vx=0.9)
+  ok_cam, cost_cam = _qual(tgt, pt)  # vs camera v_ref: |0.9 - -2.0| = 2.9 > 2.0 -> R2 rejects; the OFF-gate fallback pairs it
+  ok_prev, cost_prev = _qual(tgt, pt, prev_v=0.8)
+  assert ok_cam and ok_prev
+  assert cost_prev < cost_cam  # paired by the R2 far cluster (zero range score), not by the fallback
+
+
+def test_r5_default_cap_is_8_mps_per_s(monkeypatch):
+  # R5 at the shipped default XCP_R5_RATE_MPS = 8.0: a higher radar speed climbs 0.4 m/s per 50 ms cycle
+  assert radar_mod.XCP_R5_RATE_MPS == 8.0
+  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)
+  monkeypatch.setattr(radar_mod, "XCP_R2_CLUSTER_GATE", False)
+  t0 = 340_000_000_000
+  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+  rad = _dummy_radar()
+  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, -2.0, measured=True)])
+  pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
+
+  def step(n, vx):
+    ts = t0 + n * 50_000_000
+    tgt = _target(vx=vx, kin_upd=ts, kin_chg=ts)
+    pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
+    pol.update_tracks(_make_sm(ts, frame=n + 1), rr, rad)
+
+  step(1, -5.0)
+  assert rad.tracks[22].vRel == -5.0
+  step(2, -3.0)
+  step(3, -3.0)
+  assert abs(rad.tracks[22].vRel - (-4.2)) < 1e-6  # -5.0 + 2 cycles * 0.4 m/s (8.0 m/s per s * 0.05 s)

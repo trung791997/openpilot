@@ -1,4 +1,6 @@
-"""Alpha lead policy for the Bosch-A XCP assist (radar.py XCP_LEAD_POLICY): the R1-R6 speed rules, lead tweaks, Bosch hold, early
+"""Based on Edward (EdwardApollo)'s XCP Lead Policy, Biscuit-Labs/openpilot PR #283.
+
+Alpha lead policy for the Bosch-A XCP assist (radar.py XCP_LEAD_POLICY): the R1-R6 speed rules, lead tweaks, Bosch hold, early
 confirm and lead vote. Armed by radard only when the XCP Lead Policy (Alpha) setting is on (xcp_radar_assist.lead_policy_enabled); with it off,
 none of this runs and radar.py is the upstream assist exactly. Kept out of radar.py for the 120 KiB file limit. Every radar.py
 constant is read through R (radar.py binds it at the end of its import), so tests and radard set them on radar as before."""
@@ -215,7 +217,20 @@ class LeadPolicyMixin:
     output[0] = candidate.get_RadarState(radar.lead_prob_filters[0].x)
     self.lead_early_active = True
 
-  def _xcp_lead_vote_vrel(self, d_rel: float, v_rel: float, vlead, now_ns: int) -> float:
+  def _lead_policy_prev_vs(self) -> dict[int, float]:
+    """Last paired XCP vRel per track (the R2 far-cluster speed reference)."""
+    out: dict[int, float] = {}
+    if R.XCP_LEAD_POLICY:
+      for ident, tr in self.tracks.items():
+        m = tr.last_xcp_match
+        if m is not None and tr.xcp_active:
+          try:
+            out[ident] = float(m["vRel_mps"])
+          except (KeyError, TypeError, ValueError):
+            pass
+    return out
+
+  def _xcp_lead_vote_vrel(self, d_rel: float, v_rel: float, vlead, now_ns: int, track_id=None) -> float:
     """Lead vote: the 2-of-3 vote on the list vRel MEASUREMENT of an UNPAIRED track (the caller applies it
     where the list speed enters the track: the new-track KF seed, the track.update vRel/vLead, the base_kf
     update, the published camera fallback): when the gated vision-lead ref and the NEAREST measured in-path
@@ -240,7 +255,11 @@ class LeadPolicyMixin:
         except (KeyError, TypeError, ValueError):
           continue
         dd = abs(td - d_rel)
-        if dd <= R.XCP_VOTE_XCP_RANGE_M and abs(ty) <= R.XCP_VOTE_INPATH_Y_M and dd < best_dd:
+        op = t.get("op_track_id")
+        if op is not None and track_id is not None and int(op) != int(track_id):
+          continue  # linked to another camera object
+        same = op is not None or dd <= R.XCP_VOTE_XCP_RANGE_M + R.XCP_VOTE_XCP_RANGE_FRAC * d_rel
+        if same and abs(ty) <= R.XCP_VOTE_INPATH_Y_M and dd < best_dd:
           best_dd = dd
           ref_b = tv
     if ref_a is None or ref_b is None:

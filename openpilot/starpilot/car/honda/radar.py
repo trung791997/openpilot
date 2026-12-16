@@ -352,7 +352,7 @@ XCP_R5_ASYMMETRY = True      # R5: a lower radar speed applies at once; a higher
                              #     XCP_R5_RATE_MPS upward rate limit when that is > 0)
 XCP_R6_HEALTH = False        # R6: a 60 s stationary-ground health window vetoes the whole radar when unhealthy
 XCP_R1_FRESH_MAX_S = 0.2     # R1: max age of the velocity read a target may dictate speed with (s)
-XCP_R2_NEAR_LO_M = -2.0      # R2: near cluster lower bound on X - d_cam (m)
+XCP_R2_NEAR_LO_M = -6.0      # R2: near cluster lower bound on X - d_cam (m)
 XCP_R2_NEAR_HI_M = 3.0       # R2: near cluster upper bound on X - d_cam (m), before the range slope term
 XCP_R2_NEAR_SLOPE = 0.03     # R2: near cluster upper bound grows by this * d_cam (m per m)
 XCP_R2_FAR_LO_M = 3.0        # R2: far cluster lower bound on X - d_cam (m)
@@ -442,11 +442,9 @@ LEAD_EARLY_MIN_RANGE_M = 2.0 # tracks closer than this are not candidates (m)
 # --- BOSCH_A_LEAD_ACCEL_MIN (the main filter's published clamp; base_kf itself is not clamped), and when
 # --- the vote bounds a cycle's measurement of a track younger than XCP_VOTE_RESEED_S, base_kf and the
 # --- main kf are re-seeded once per track at the bounded speed with zero acceleration, so the
-# --- creation-seed step is not read as a lead deceleration. Evidence: route 0000010b--3262412ce5
-# --- t=645.7-649.8 (a new unpaired list track; the first measured list speeds stepped the fresh camera
-# --- filter: published vLead 22.5 -> 15.6 m/s and aLeadK -6 .. -9.6 m/s2 while the vision lead and the
-# --- radar row agreed on about -2 m/s; plan target -3.5, the car lost 9 m/s at 65 mph); replayed on 16
-# --- routes / 6.62 engaged h in radar-tracks/work/bm1212/u1 (REPORT_cl_u4.txt).
+# --- creation-seed step is not read as a lead deceleration. Evidence: a new unpaired list track whose first
+# --- measured speeds stepped the fresh camera filter (vLead 22.5 -> 15.6 m/s, aLeadK -6 .. -9.6) while vision
+# --- and the radar row agreed on about -2 m/s; replayed on 16 routes / 6.62 engaged h (REPORT_cl_u4.txt).
 # --- XCP_LEAD_VOTE False = bit-identical to 592de84b41.
 XCP_LEAD_VOTE = True                # master switch for the lead vote inside the armed policy
 XCP_VOTE_MARGIN_MPS = 3.0           # the bound is min(refA, refB) - this (m/s)
@@ -454,7 +452,8 @@ XCP_VOTE_AGREE_MPS = 3.0            # refA and refB must agree within this (m/s)
 XCP_VOTE_VISION_PROB = 0.9          # min RAW vision-lead prob for reference (a)
 XCP_VOTE_VISION_RANGE_M = 10.0      # vision-tag range gate floor (m)
 XCP_VOTE_VISION_RANGE_FRAC = 0.2    # ... grows with the track range (fraction of dRel)
-XCP_VOTE_XCP_RANGE_M = 20.0         # max |row dRel - track dRel| for reference (b) (m)
+XCP_VOTE_XCP_RANGE_M = 3.0          # ref (b) same object: |row - track dRel| <= this + FRAC*dRel (m)
+XCP_VOTE_XCP_RANGE_FRAC = 0.10
 XCP_VOTE_INPATH_Y_M = 1.2           # in-path gate on the XCP row yRel (m)
 XCP_VOTE_RESEED_S = 1.0             # the re-seed window after first_seen_ns (s)
 # Our lead policy (R1-R6 speed rules, lead tweaks, Bosch hold, early confirm, lead vote): armed only when radard reads the
@@ -467,7 +466,15 @@ def arm_lead_policy(on: bool) -> None:
   XCP_LEAD_POLICY = bool(on)
 
 
-def _xcp_target_qualifies(
+def _xcp_target_qualifies(t: dict[str, Any], point, v_ego: float, **kw) -> tuple[bool, float]:
+  """Policy on: R2/T1 gate first; if it rejects, exactly the policy-off gate (R2 only ever adds pairings, never removes one)."""
+  ok = _xcp_qualifies(t, point, v_ego, **kw)
+  if ok[0] or not (XCP_LEAD_POLICY and XCP_R2_CLUSTER_GATE):
+    return ok
+  return _xcp_qualifies(t, point, v_ego, pure_off=True, **kw)
+
+
+def _xcp_qualifies(
   t: dict[str, Any],
   point,
   v_ego: float,
@@ -476,6 +483,8 @@ def _xcp_target_qualifies(
   dv_grace: bool = False,
   hyst_release: bool | None = None,
   refuse_key: tuple[Any, Any] | None = None,
+  pure_off: bool = False,
+  prev_v: float | None = None,
 ) -> tuple[bool, float]:
   """Check XCP Array B assist gates, lateral validity, track ID, and range/velocity consistency."""
   if t.get("stage") != "measured":
@@ -512,7 +521,7 @@ def _xcp_target_qualifies(
   pd = float(point.dRel)
   py = float(point.yRel)
   pv = float(point.vRel)
-  low_side_dv = XCP_LOW_SIDE_MAX_DV_MPS if (XCP_LEAD_POLICY and XCP_LEAD_TWEAKS and pd <= XCP_LOW_SIDE_MAX_D_M) else 0.0
+  low_side_dv = XCP_LOW_SIDE_MAX_DV_MPS if (XCP_LEAD_POLICY and XCP_LEAD_TWEAKS and not pure_off and pd <= XCP_LOW_SIDE_MAX_D_M) else 0.0
   dy = abs(xy - py)
   # already locked on this target: exit thresholds (hysteresis, entry thresholds unchanged). hyst_release=None: instant camera-point release (>5 m nearer);
   # the caller (RadarD.update_tracks) passes the persistent camera/vision release decision instead
@@ -536,24 +545,23 @@ def _xcp_target_qualifies(
   # (which references them) is well-formed on the R2 path too
   locked_lat_valid = False
   non_stationary_closing = False
-  if XCP_LEAD_POLICY and XCP_R2_CLUSTER_GATE:
-    # R2: the two-cluster range gate replaces the trailer-offset range term. A target is in the
-    # near cluster when X - d_cam is in [-2.0, 3.0 + 0.03*d_cam], or in the far cluster (when
-    # allowed) when it is in [3.0, 9.0] and its speed is within XCP_R2_FAR_MAX_DV of v_ref
-    # (the camera point vRel, i.e. the speed the off path would publish for this track).
+  if XCP_LEAD_POLICY and XCP_R2_CLUSTER_GATE and not pure_off:
+    # R2: two-cluster range gate (near: X-d_cam in [NEAR_LO, NEAR_HI+slope*d]; far: [FAR_LO, FAR_HI] and
+    # |Vx - ref| <= FAR_MAX_DV, ref = prev_v (track's last paired XCP vRel) else camera vRel).
     dd_cam = xd - pd
     near_hi = XCP_R2_NEAR_HI_M + XCP_R2_NEAR_SLOPE * pd
-    near_ok = XCP_R2_NEAR_LO_M <= dd_cam <= near_hi
+    near_lo = XCP_R2_NEAR_LO_M if xy else max(XCP_R2_NEAR_LO_M, -2.0)  # yRel 0.0 = no real lateral: keep the narrow bound
+    near_ok = near_lo <= dd_cam <= near_hi
     far_ok = (
       XCP_R2_FAR_CLUSTER
       and XCP_R2_FAR_LO_M <= dd_cam <= XCP_R2_FAR_HI_M
-      and (abs(xv - pv) <= XCP_R2_FAR_MAX_DV or (low_side_dv > 0.0 and 0.0 < (pv - xv) <= low_side_dv))
+      and (abs(xv - (pv if prev_v is None else prev_v)) <= XCP_R2_FAR_MAX_DV or (low_side_dv > 0.0 and 0.0 < (pv - xv) <= low_side_dv))
     )
     if not (near_ok or far_ok):
       return False, math.inf
     # score distance to the allowed region (0 inside); a near-cluster match always scores first
     if near_ok:
-      dd = max(0.0, XCP_R2_NEAR_LO_M - dd_cam, dd_cam - near_hi)
+      dd = max(0.0, near_lo - dd_cam, dd_cam - near_hi)
     else:
       dd = max(0.0, XCP_R2_FAR_LO_M - dd_cam, dd_cam - XCP_R2_FAR_HI_M)
   else:
@@ -1710,6 +1718,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
     refuse_keys: dict[int, tuple[Any, Any]] | None = None,
     link_keep_ids: set[int] | None = None,
     vision_ds: list[float] | None = None,
+    prev_vs: dict[int, float] | None = None,
   ) -> dict[int, dict[str, Any]]:
     if xcp_snapshot is None or not points:
       return {}
@@ -1745,7 +1754,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
         ok, cost = _xcp_target_qualifies(
           t, point, v_ego, locked_slot_key=locked_sk, dv_grace=bool(dv_grace_ids) and identifier in dv_grace_ids,
           hyst_release=None if release_ids is None else identifier in release_ids,
-          refuse_key=refuse_keys.get(identifier) if refuse_keys else None,
+          refuse_key=refuse_keys.get(identifier) if refuse_keys else None, prev_v=prev_vs.get(identifier) if prev_vs else None,
         )
         if (
           not ok
@@ -1900,6 +1909,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
       self._match_xcp_targets_one_to_one(
         points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys, dv_grace_ids=dv_grace_ids, release_ids=release_ids,
         refuse_keys=refuse_keys, link_keep_ids=link_keep_ids, vision_ds=vision_ds,
+        prev_vs=self._lead_policy_prev_vs(),
       )
       if xcp_snapshot is not None
       else {}
@@ -1909,7 +1919,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
       measured_base = bool(point.deprecated.measured and fresh)
       leads_v3 = sm['modelV2'].leadsV3
       # lead vote: the vision reference is the slot-0 model lead; None when the lead list is empty (tests)
-      vote_vrel = self._xcp_lead_vote_vrel(float(point.dRel), float(point.vRel), leads_v3[0] if len(leads_v3) > 0 else None, now_ns)
+      vote_vrel = self._xcp_lead_vote_vrel(float(point.dRel), float(point.vRel), leads_v3[0] if len(leads_v3) > 0 else None, now_ns, point.trackId)
       vote_vlead_base = vote_vrel + float(radar.v_ego_hist[0])
       existing_track = self.tracks.get(identifier)
       if (XCP_LEAD_VOTE and existing_track is not None and not existing_track.vote_reseeded

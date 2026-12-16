@@ -220,7 +220,7 @@ def test_vote_unchanged_without_measured_inpath_xcp_row():
   rad = _dummy_radar()
   _cycle(pol, rad, T0, point_vrel=-12.0, row=None)
   assert rad.tracks[22].cam_vrel == -12.0
-  # (ii) the row is 25 m from the track (gate XCP_VOTE_XCP_RANGE_M = 20 m)
+  # (ii) the row is 25 m from the track (gate XCP_VOTE_XCP_RANGE_M = 3 m + 10%)
   pol2 = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
   rad2 = _dummy_radar()
   _cycle(pol2, rad2, T0, point_vrel=-12.0, row=_xcp_row(T0, -2.5, d_rel=55.0))
@@ -321,8 +321,27 @@ def test_flag_off_is_the_unmodified_policy_over_a_multi_cycle_sequence(monkeypat
   off = _run()
   monkeypatch.setattr(radar_mod, "XCP_LEAD_VOTE", True)
   monkeypatch.setattr(radar_mod.BoschALeadPolicy, "_xcp_lead_vote_vrel",
-                      lambda self, d_rel, v_rel, vlead, now_ns: v_rel)  # the vote made a no-op: the unmodified logic
+                      lambda self, d_rel, v_rel, vlead, now_ns, track_id=None: v_rel)  # the vote made a no-op: the unmodified logic
   on = _run()
   assert len(off) == len(on) == 12
   for i, (a, b) in enumerate(zip(off, on, strict=True)):
     assert a == b, f"cycle {i} differs with the flag off: {a} vs {b}"
+
+
+def test_vote_reference_row_must_be_the_same_object():
+  # refA -2.0 (vision) would agree with an off-object row at -2.5, but that row is 8 m from the 30 m track
+  # (gate 3 m + 10% * 30 = 6 m): no vote
+  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+  rad = _dummy_radar()
+  _cycle(pol, rad, T0, point_vrel=-12.0, row=_xcp_row(T0, -2.5, d_rel=38.0))
+  assert rad.tracks[22].cam_vrel == -12.0
+  # the same row 5 m away is the same object: the vote bounds it
+  pol2 = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+  rad2 = _dummy_radar()
+  _cycle(pol2, rad2, T0, point_vrel=-12.0, row=_xcp_row(T0, -2.5, d_rel=35.0))
+  assert rad2.tracks[22].cam_vrel == pytest.approx(-5.5)
+  # a row linked to ANOTHER camera track (op_track_id 99) is never this object's reference, even when close
+  pol3 = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+  rad3 = _dummy_radar()
+  _cycle(pol3, rad3, T0, point_vrel=-12.0, row=dict(_xcp_row(T0, -2.5, d_rel=31.0), op_track_id=99))
+  assert rad3.tracks[22].cam_vrel == -12.0
