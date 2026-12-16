@@ -677,7 +677,8 @@ class RuntimeSnapshotAdapter:
     # icbm_planner._long_active here or the CEM status would never show on a stock-ACC Honda.
     icbm_cem_active = bool(cp is not None and display_selfdrive is not None and display_car_valid and
                            getattr(display_selfdrive, 'enabled', False) and getattr(getattr(display_car, 'cruiseState', None), 'enabled', False) and
-                           not display_car.gasPressed and not display_car.brakePressed and icbm_planner_active(cp, ui.params))
+                           not getattr(display_car, 'gasPressed', False) and not getattr(display_car, 'brakePressed', False) and
+                           icbm_planner_active(cp, ui.params))
     conditional = self._conditional.project(
       conditional_envelope, now_ns=now_ns,
       event_ns=int(sm.logMonoTime['starpilotSelfdriveState']) if conditional_envelope is not None else 0,

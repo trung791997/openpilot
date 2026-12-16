@@ -21,6 +21,7 @@ def functions(path, names, **context):
   for node in body:
     assert isinstance(node, ast.FunctionDef)
     node.body = [line for line in node.body if not isinstance(line, ast.ImportFrom)]
+  context.setdefault("icbm_planner_active", lambda cp, params: False)  # stripped local import (ICBM off unless a test says so)
   exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec", flags=__future__.annotations.compiler_flag), context)
   return SimpleNamespace(**context)
 
@@ -55,7 +56,7 @@ def test_one_real_page_until_car_restarts(projection, loaded, saved, model, offr
     calls.append(page)
     return Page(steering + (switch, sync))
 
-  gateway = SimpleNamespace(_plain=threading.local(), _page_state=page_state,
+  gateway = SimpleNamespace(_plain=threading.local(), _page_state=page_state, params=None,
                             _owner=lambda _: SimpleNamespace(_alpha_long_rows=lambda parked: (switch,)))
   gateway.alpha_long_off = lambda context: projection.alpha_long_off(gateway, context)
   page, locks, _, off = projection._alpha_marks(gateway, "vehicle", ctx)
