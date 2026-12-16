@@ -14,7 +14,8 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.starpilot.speed_limits.vision.model import cv2
-from openpilot.starpilot.speed_limits.vision.dsp_signs import AcceleratedSignCore as VisionModelCore
+from openpilot.starpilot.speed_limits.vision.dsp_signs import AcceleratedSignCore
+from openpilot.starpilot.speed_limits.vision.traffic_signs import TrafficSignModelCore
 from openpilot.starpilot.speed_limits.vision.stop_observation import StopEvidence, StopBox, STOP_MAX_AGE_NS
 from openpilot.starpilot.speed_limits.vision.observation import MODEL_ID, MAX_FRAME_AGE_NS, MAX_RESULT_AGE_NS, MAX_PAIR_SKEW_NS, clock_pair_ns
 from openpilot.starpilot.spot_monitor.preferences import enabled as vasm_enabled
@@ -30,6 +31,16 @@ COEXISTENCE_FOLLOWUP_INTERVAL_NS = 400_000_000
 BUSY_INFERENCE_INTERVAL_NS = MAX_RESULT_AGE_NS * 3 // 2
 DSP_RETRY_MIN_PROCESSING_NS = 550_000_000
 DSP_RETRY_TARGET_NS = 1_350_000_000
+
+
+def _dsp_requested(params) -> bool:
+  """VisionSignsDsp (default 0): run the sign reader on the comma 4 DSP (AcceleratedSignCore, which still falls back to CPU
+  where the DSP is unsupported). Off keeps the CPU TrafficSignModelCore. No on-device DSP rate evidence is on record, so the
+  default is the CPU core. A key the params build does not know yet reads as off."""
+  try:
+    return params.get_bool('VisionSignsDsp')
+  except Exception:
+    return False
 
 
 def _requested_tasks(params) -> tuple[bool, bool]:
@@ -231,6 +242,7 @@ def _run(cleanup: ExitStack) -> None:
     if cv2 is not None:
       cv2.setNumThreads(1)
     is_metric = params.get_bool('IsMetric')
+    VisionModelCore = AcceleratedSignCore if _dsp_requested(params) else TrafficSignModelCore
     core = VisionModelCore(is_metric=is_metric, speed_enabled=tasks[0])
     if (close := getattr(core, 'close', None)) is not None:
       cleanup.callback(close)
