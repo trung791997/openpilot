@@ -823,7 +823,7 @@ def test_c2_defaults_are_live():
   assert radar_mod.XCP_R3_CAP_OFF is True
   assert radar_mod.XCP_R4_OFF_FALLBACK is True
   assert radar_mod.XCP_R5_RATE_MPS == 8.0
-  assert radar_mod.XCP_R5_ASYMMETRY is True
+  assert radar_mod.XCP_R5_ASYMMETRY is False  # replay 2026-12-16: the upward cap cost approach vRel; off by default
   assert radar_mod.XCP_R6_HEALTH is False
   assert radar_mod.XCP_R3_ACC_GATE is False
   assert radar_mod.XCP_R5_GAP_S == 0.0
@@ -1953,6 +1953,7 @@ def test_lead_tweaks_defaults_are_the_replayed_values():
 
 def test_t2_list_release_fires_after_two_measured_cycles_and_never_exceeds_the_list(monkeypatch):
   monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
+  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)  # these tests exercise the upward cap, off by default since 2026-12-16
   monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
   t0 = 700_000_000_000
   step = 50_000_000
@@ -1979,6 +1980,7 @@ def test_t2_list_release_fires_after_two_measured_cycles_and_never_exceeds_the_l
 
 def test_t2_list_release_needs_a_measured_list_point(monkeypatch):
   monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
+  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)  # these tests exercise the upward cap, off by default since 2026-12-16
   monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
   t0 = 710_000_000_000
   step = 50_000_000
@@ -1992,6 +1994,7 @@ def test_t2_list_release_needs_a_measured_list_point(monkeypatch):
 
 def test_t2_one_cycle_above_the_margin_does_not_release(monkeypatch):
   monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
+  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)  # these tests exercise the upward cap, off by default since 2026-12-16
   monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
   t0 = 720_000_000_000
   step = 50_000_000
@@ -2028,8 +2031,28 @@ def test_t2_floor_keeps_the_lead_ground_speed_at_or_above_min_zero_measured_list
   assert abs(tr.vLead - (-1.2)) < 1e-6
 
 
+def test_t2_floor_is_gated_on_ego_speed_and_the_gate_default(monkeypatch):
+  from openpilot.starpilot.car.honda import radar_lead_policy as rlp
+  assert rlp.XCP_LEAD_SPEED_FLOOR_MIN_V_EGO_MPS == 2.0
+  t0 = 735_000_000_000
+
+  def first_cycle(v_ego):
+    monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
+    pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+    rad = _dummy_radar()
+    rad.v_ego = v_ego
+    rad.v_ego_hist.appendleft(v_ego)
+    return _tw_cycle(pol, rad, t0, 1, 10.0, -v_ego, 10.5, -v_ego - 1.2)
+
+  # ego 5 m/s: the list says the lead stands, the radar reads 1.2 below -> floored to ground speed 0
+  assert abs(first_cycle(5.0).vLead - 0.0) < 1e-6
+  # ego 1.5 m/s (below the gate): the floor is not applied, the radar value is published
+  assert abs(first_cycle(1.5).vLead - (-1.2)) < 1e-6
+
+
 def test_t2_ground_cap_stops_the_downward_staircase_while_the_ego_brakes(monkeypatch):
   monkeypatch.setattr(radar_mod, "XCP_R5_RATE_MPS", 2.0)  # the arithmetic below uses the 2.0 m/s per s cap
+  monkeypatch.setattr(radar_mod, "XCP_R5_ASYMMETRY", True)  # these tests exercise the upward cap, off by default since 2026-12-16
   # the stock cap adds 0.1 m/s to LAST cycle's vRel and then the current, lower ego speed: with the ego braking at 4 m/s^2 the
   # published ground speed stepped down 0.1 m/s per radar sample although every sample read the lead standing (fd t=1741-1744)
   def run(tweaks):

@@ -13,6 +13,11 @@ if TYPE_CHECKING:
 
 R: Any = None  # the radar module
 
+# T2 gate: the lead-speed floor only acts while the ego drives at least this fast. Below it (creep / stop-and-go) the floor moved the
+# published speed off the XCP read for no gain (replay: lead ground speed < -0.3 m/s counted 18 vs 19 frames at v_ego < 0.5 m/s with and
+# without it, but mean |vRel err| 0.023 vs 0.010); at 2-5 m/s it halves those frames (44 -> 21, 50 -> 27).
+XCP_LEAD_SPEED_FLOOR_MIN_V_EGO_MPS = 2.0
+
 
 def _xcp_velocity_fresh(xcp_match: dict[str, Any], now_ns: int) -> bool:
   """R1: age of the velocity read a target carries, from the fields the code already has.
@@ -379,7 +384,7 @@ class LeadPolicyMixin:
           else (slot_key, xcp_match.get("dRel_m"), xcp_match.get("vRel_mps"), xcp_match.get("ax_mps2"))
         )
         v_lead_raw = v_rel_raw + float(radar.v_ego_hist[0])
-        if R.XCP_LEAD_TWEAKS and R.XCP_LEAD_SPEED_FLOOR and v_lead_raw < 0.0:
+        if R.XCP_LEAD_TWEAKS and R.XCP_LEAD_SPEED_FLOOR and v_lead_raw < 0.0 and float(radar.v_ego_hist[0]) >= XCP_LEAD_SPEED_FLOOR_MIN_V_EGO_MPS:
           floor = min(0.0, float(point.vRel) + float(radar.v_ego_hist[0])) if bool(point.deprecated.measured) else 0.0
           if v_lead_raw < floor:
             v_lead_raw = floor

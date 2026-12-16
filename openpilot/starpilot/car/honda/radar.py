@@ -348,7 +348,7 @@ XCP_R2_CLUSTER_GATE = True  # R2: replace the trailer-offset range term with the
 XCP_R2_FAR_CLUSTER = True   # R2: allow the far cluster as well (it also needs the |Vx - v_ref| speed check)
 XCP_R3_HOLD = True           # R3: after pairing loss keep the last radar ground speed, then ramp to the fallback
 XCP_R4_OFF_FALLBACK = True  # R4: an unpaired track publishes exactly the assist-off value (witness/slow-bound kept warm)
-XCP_R5_ASYMMETRY = True      # R5: a lower radar speed applies at once; a higher one is delayed (persistence, or the
+XCP_R5_ASYMMETRY = False     # R5: a lower radar speed applies at once; a higher one is delayed (persistence, or the
                              #     XCP_R5_RATE_MPS upward rate limit when that is > 0)
 XCP_R6_HEALTH = False        # R6: a 60 s stationary-ground health window vetoes the whole radar when unhealthy
 XCP_R1_FRESH_MAX_S = 0.2     # R1: max age of the velocity read a target may dictate speed with (s)
