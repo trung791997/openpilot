@@ -534,6 +534,8 @@ def test_xcp_updates_kf_on_non_fresh_radar_ticks_and_holds_without_damping():
 
 
 def test_xcp_locked_closing_continuation_prevents_mid_brake_drop(monkeypatch):
+  # LEAD_STAB_XCP_LINK_KEEP (always on) would keep a locked match past the exit gates this test exercises; isolate the gates
+  monkeypatch.setattr(radar_mod, "LEAD_STAB_XCP_LINK_KEEP", False)
   # the locked-closing DV relaxation (pv - xv up to 8.0 m/s) only exists on the pre-R2 range path;
   # C2's cluster gate drops a 5.0 m/s mid-brake dv, so this test pins the old R2 default off;
   # step 5 expects the pre-R3 immediate drop on the upward jump, so R3 is pinned off as well
@@ -616,7 +618,9 @@ def test_xcp_active_track_skips_held_vrel_slope_bound():
   assert rad_off.tracks[22].held_vrel_cycles > 0
 
 
-def test_xcp_locked_closing_requires_nonzero_yrel_and_inlane_py():
+def test_xcp_locked_closing_requires_nonzero_yrel_and_inlane_py(monkeypatch):
+  # LEAD_STAB_XCP_LINK_KEEP (always on) would keep a locked match past the exit gates this test exercises; isolate the gates
+  monkeypatch.setattr(radar_mod, "LEAD_STAB_XCP_LINK_KEEP", False)
   t0 = 90_000_000_000
   pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
   rad = _dummy_radar()
