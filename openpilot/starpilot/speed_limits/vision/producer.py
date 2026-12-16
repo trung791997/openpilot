@@ -34,13 +34,16 @@ DSP_RETRY_TARGET_NS = 1_350_000_000
 
 
 def _dsp_requested(params) -> bool:
-  """VisionSignsDsp (default 0): run the sign reader on the comma 4 DSP (AcceleratedSignCore, which still falls back to CPU
-  where the DSP is unsupported). Off keeps the CPU TrafficSignModelCore. No on-device DSP rate evidence is on record, so the
-  default is the CPU core. A key the params build does not know yet reads as off."""
+  """VisionSignsDsp (default 1): run the sign reader on the comma 4 DSP (AcceleratedSignCore, which still falls back to the
+  CPU nets where the DSP is unsupported: not a comma 4, wrong AGNOS, STARPILOT_SIGNS_DSP=0). Off selects the CPU
+  TrafficSignModelCore. Evidence for the default: limited device timing, parked, comma 4 (AGNOS 20.8.3), modeld not running,
+  150 calls each: pan96 29.7 ms, joint 28.9 ms, face 2.4 ms, reader 5.9 ms; per frame (pan + joint) median 58.9 ms, p99 74 ms;
+  with V-ASM running alongside at 10 Hz the sign frame median is 61.7 ms (p99 76.5). Onroad contention is not measured.
+  A key the params build does not know yet reads as the default (on)."""
   try:
     return params.get_bool('VisionSignsDsp')
   except Exception:
-    return False
+    return True
 
 
 def _requested_tasks(params) -> tuple[bool, bool]:

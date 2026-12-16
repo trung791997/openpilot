@@ -56,7 +56,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},
     {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},
     {"HondaCivicCluster", {PERSISTENT, BOOL, "0"}},
-    {"VisionSignsDsp", {PERSISTENT, BOOL, "0"}},
+    {"VisionSignsDsp", {PERSISTENT, BOOL, "1"}},
     {"LeadHandoffBlend", {PERSISTENT, BOOL, "0"}},
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"HondaGasFactorEconParams", {PERSISTENT, FLOAT, "0.0"}},  // ECON-on gas factor slot; 0.0 = unset (valid range is 0.3..1.6)
