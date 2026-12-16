@@ -611,7 +611,8 @@ def main() -> None:
   except Exception:
     adjacent_leads = False
   # starpilotRadarState runs for Conditional mode, or for the V-ASM radar pass hold whenever the car has radar.
-  adjacent_enabled = ((feature_enabled(params, CP, 'conditional', os.environ) or (adjacent_leads and not CP.radarUnavailable))
+  from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active, planner_cp
+  adjacent_enabled = ((feature_enabled(params, planner_cp(CP) if icbm_planner_active(CP, params) else CP, 'conditional', os.environ) or (adjacent_leads and not CP.radarUnavailable))
                       and 'REPLAY' not in os.environ)
   xcp_alead_log = honda_bosch_a_xcp and 'REPLAY' not in os.environ
   pm = messaging.PubMaster(['radarState', 'starpilotRadarState'] if (adjacent_enabled or xcp_alead_log) else ['radarState'])

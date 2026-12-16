@@ -64,6 +64,7 @@ from openpilot.starpilot.speed_limits.runtime_settings import (
 from opendbc.car.honda.cluster_profile import CLUSTER_KEY, cluster_supported
 from openpilot.starpilot.aol.vehicle import policy_for as aol_policy_for
 from openpilot.starpilot.car.hyundai import software_cruise_settings as hyundai_software_cruise, stock_slc_settings
+from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
 from openpilot.starpilot.car.subaru import software_cruise_settings as subaru_software_cruise
 from openpilot.starpilot.car.volkswagen.preferences import MUTE_CLUSTER_TAKEOVER, cluster_takeover_mute_supported
 from openpilot.starpilot.feature_capabilities import longitudinal_supported as feature_longitudinal_supported
@@ -1191,9 +1192,10 @@ class FeatureSettingsOwner:
       rows.extend(self.conditional.rows(page, parked))
     elif page == FeaturePage.CURVE:
       title = "Curve Speed Controller"
-      allowed = configurable and system_long and self.authority("long")
       vehicle_cp = self.vehicle_params()
-      curve_supported = feature_longitudinal_supported(vehicle_cp)
+      icbm_curve = vehicle_cp is not None and icbm_planner_active(vehicle_cp, self.params)
+      allowed = configurable and (system_long or icbm_curve) and self.authority("curve")
+      curve_supported = feature_longitudinal_supported(vehicle_cp) or icbm_curve
       learning = learning_snapshot(self.params)
       document_raw = self._raw(CURVE_DOCUMENT_KEY)
       dependencies = ((CURVE_DOCUMENT_KEY, document_raw),)
@@ -1341,7 +1343,8 @@ class FeatureSettingsOwner:
       cp = self.vehicle_params()
       button_cruise = hyundai_software_cruise.slc_configurable(cp, self.params)
       slc_available = system_long if cp is None else (self.longitudinal_available() or button_cruise or
-                                                       stock_slc_settings.slc_configurable(cp, self.params))
+                                                       stock_slc_settings.slc_configurable(cp, self.params) or
+                                                       icbm_planner_active(cp, self.params))
       system_long = slc_available and self.authority("slc")
       allowed = configurable and system_long
       offsets_ready, offset_rows = self.slc_offsets.rows(allowed, repair_allowed=parked and allowed)
@@ -1361,7 +1364,7 @@ class FeatureSettingsOwner:
       control_row = self._bool_row("SpeedLimitController", "Speed Limit Controller",
                                    allowed and (offsets_ready or control == "1"), reason=control_reason)
       rows.append(replace(control_row, reason=control_reason) if control_row.choices else control_row)
-      if cp is not None and (not cp.pcmCruise or button_cruise):
+      if cp is not None and (not cp.pcmCruise or button_cruise or icbm_planner_active(cp, self.params)):
         rows.append(self._bool_row("SLCOnEngage", "Match Speed Limit on Engage", allowed and control == "1",
                                    reason="Start SET at the speed limit plus offset on a new Redneck Cruise SET"
                                    if button_cruise else "Start SET at the SLC limit plus offset. RES restores your previous SET"))
@@ -1785,7 +1788,7 @@ class FeatureSettingsOwner:
         return False
       def authorized() -> bool:
         return (self.vehicle_fingerprint() == request.vehicle_fingerprint and
-                self.authority("long") and self.authority("parked_preferences"))
+                self.authority("curve") and self.authority("parked_preferences"))
       if not authorized():
         return False
       learning = learning_snapshot(self.params)
@@ -1819,7 +1822,7 @@ class FeatureSettingsOwner:
     elif key == "ForceAutoTuneOff":
       source_key, group = key, "torque"
     elif key in CURVE_PAGE_KEYS:
-      source_key, group = key, "long"
+      source_key, group = key, "curve"
     elif key in AOL_BUTTONS:
       source_key, group = key, "aol_wheel"
     elif key in ("AlwaysOnLateral", "NostalgiaMode", AOL_THRESHOLD):
@@ -1989,7 +1992,8 @@ class FeatureSettingsOwner:
           return False
         if key in ("SLCOnEngage", WHEEL_OVERRIDE_KEY):
           cp = self.vehicle_params()
-          button_match = key == "SLCOnEngage" and hyundai_software_cruise.slc_configurable(cp, self.params)
+          button_match = key == "SLCOnEngage" and (hyundai_software_cruise.slc_configurable(cp, self.params) or
+                                                   icbm_planner_active(cp, self.params))
           if (not (button_match or cp is not None and not cp.pcmCruise and self.longitudinal_available()) or
               request.value == "On" and self._raw("SpeedLimitController") != b"1"):
             return False

@@ -156,7 +156,12 @@ class SelfdriveD:
                                  if self.aol_replay else None)
     self.lane_status_session = ""
     self.lane_status_sequence = -1
-    self.conditional_replay = feature_enabled(self.params, self.CP, 'conditional', os.environ)
+    # ICBM (stock-ACC Honda): the planner plans as op-long, so Conditional Experimental Mode sees the same op-long CP copy
+    # plannerd uses (never written back). Only feature gates read long_cp; every other check keeps the real CP.
+    from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active, planner_cp
+    self.icbm_long = icbm_planner_active(self.CP, self.params)
+    self.long_cp = planner_cp(self.CP) if self.icbm_long else self.CP
+    self.conditional_replay = feature_enabled(self.params, self.long_cp, 'conditional', os.environ)
     self.conditional_settings = ConditionalSettingsOwner(self.params) if self.conditional_replay else None
     self.conditional_consumer = ModeConsumer() if self.conditional_replay else None
     self.conditional_status = 'disabled'
@@ -257,7 +262,7 @@ class SelfdriveD:
     car_recognized = self.CP.brand != 'mock'
 
     # Capability changes affect runtime authority, never the saved Alpha Long choice.
-    if not self.CP.openpilotLongitudinalControl:
+    if not self.long_cp.openpilotLongitudinalControl:
       self.params.remove("ExperimentalMode")
 
     self.CS_prev = car.CarState.new_message()
@@ -2272,7 +2277,7 @@ class SelfdriveD:
     configured = (verdict.status == 'ready' and verdict.selection is not None and
                   snapshot is not None and verdict.revision == snapshot.revision)
     baseline = bool(configured and experimental_requested(snapshot.experimental_raw, snapshot.experimental_readable,
-                                                         snapshot.safe_mode_raw, True, self.CP))
+                                                         snapshot.safe_mode_raw, True, self.long_cp))
     self.requested_experimental_mode = baseline
     self.experimental_mode = baseline
     required = ('deviceState', 'modelV2', 'carControl')
@@ -2284,9 +2289,11 @@ class SelfdriveD:
     axis_active = self.aol_axis_decision.longitudinal_active if self.aol_replay else self.enabled
     authority = bool(configured and fresh and self.initialized and axis_active and
                      not getattr(self, 'aol_axis_publication_deferred', False) and
-                     self.CP.openpilotLongitudinalControl and not self.CP.passive and
+                     self.long_cp.openpilotLongitudinalControl and not self.CP.passive and
                      self.conditional_car_state_valid and CS.canValid and not CS.canTimeout and self.sm['deviceState'].started and
-                     self.sm['carControl'].longActive and self.sm.seen['slcState'] and self.sm.alive['slcState'])
+                     # controlsd's real CP has olc False under ICBM, so its longActive is False; use plannerd's definition.
+                     (self.sm['carControl'].longActive or
+                      (self.icbm_long and CS.cruiseState.enabled and not CS.gasPressed and not CS.brakePressed)) and self.sm.seen['slcState'] and self.sm.alive['slcState'])
     message_ns = int(self.sm.logMonoTime['slcState'])
     receipt_ns = int(self.sm.recv_time['slcState'] * 1e9)
     model_ns = int(self.sm.logMonoTime['modelV2'])
@@ -3021,7 +3028,7 @@ class SelfdriveD:
       self.conditional_settings.refresh(now_ns, force=True, wait=True)
     else:
       _, (baseline, readable), (safe, safe_readable) = read_mode_sources(self.params, wait=True)
-      self.requested_experimental_mode = experimental_requested(baseline, readable, safe, safe_readable, self.CP)
+      self.requested_experimental_mode = experimental_requested(baseline, readable, safe, safe_readable, self.long_cp)
 
   def _refresh_chestnut_status(self) -> None:
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")

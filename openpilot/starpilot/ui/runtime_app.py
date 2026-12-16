@@ -753,7 +753,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
 
   def _feature_authority(self, group: str) -> bool:
     preference_authority = self._settings_preference_authority() or (
-      group in ("preferences", "lane", "long", "toyota_cruise", "long_output", "slc", "aol") and self._favorite_authority())
+      group in ("preferences", "lane", "long", "curve", "toyota_cruise", "long_output", "slc", "aol") and self._favorite_authority())
     if group == "preferences":
       return preference_authority
     if group == "parked_preferences":
@@ -762,7 +762,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     if cp is None or not getattr(cp, "carFingerprint", ""):
       return False
     if group in ("lane_change", "conditional", "conditional_wheel", "switchback_wheel", "aol_wheel",
-                 "lane", "long", "toyota_cruise", "long_output", "slc", "torque", "aol", "vehicle"):
+                 "lane", "long", "curve", "toyota_cruise", "long_output", "slc", "torque", "aol", "vehicle"):
       if not preference_authority:
         return False
       if group == "toyota_cruise":
@@ -779,9 +779,14 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       if group == "slc":
         from openpilot.starpilot.car.hyundai.software_cruise_settings import slc_configurable
         from openpilot.starpilot.car.hyundai.stock_slc_settings import slc_configurable as stock_slc_configurable
-        if slc_configurable(cp, ui_state.params) or stock_slc_configurable(cp, ui_state.params):
+        from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+        if slc_configurable(cp, ui_state.params) or stock_slc_configurable(cp, ui_state.params) or icbm_planner_active(cp, ui_state.params):
           return True
-      if group in ("conditional", "conditional_wheel", "long_output", "slc"):
+      if group in ("conditional", "conditional_wheel", "curve"):
+        from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+        return bool((cp.openpilotLongitudinalControl or icbm_planner_active(cp, ui_state.params)) and
+                    not cp.notCar and not cp.passive and not cp.dashcamOnly)
+      if group in ("long_output", "slc"):
         return bool(cp.openpilotLongitudinalControl and not cp.notCar and not cp.passive and not cp.dashcamOnly)
       if group in ("aol_wheel", "lane", "torque", "aol"):
         return not cp.notCar and not cp.passive and not cp.dashcamOnly

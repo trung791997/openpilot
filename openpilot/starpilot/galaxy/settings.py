@@ -131,11 +131,20 @@ def _qualified(ctx: AuthorityContext, group: str, *, params=None) -> bool:
     if group == "switchback_wheel":
       from openpilot.starpilot.feature_capabilities import lateral_supported
       return lateral_supported(cp)
-    if group in ("conditional", "conditional_wheel", "long_output"):
+    if group in ("conditional", "conditional_wheel", "curve"):
+      # ICBM: plannerd, selfdrived and radard plan and decide as op-long, so Conditional Experimental Mode and curve speed
+      # control reach the set speed. "curve" is only the curve page keys; "long" (personality, stops, profiles) stays closed.
+      from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or icbm_planner_active(cp, params)) and
+                  not cp.notCar and not cp.dashcamOnly and not cp.passive)
+    if group == "long_output":
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal) and not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group == "slc":
       from openpilot.starpilot.car.hyundai.software_cruise_settings import slc_configurable
-      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or slc_configurable(cp, params)) and
+      from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+      # ICBM: plannerd plans as op-long and card admits SLC, so a stock-ACC Honda configures SLC like an op-long car.
+      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or slc_configurable(cp, params) or
+                   icbm_planner_active(cp, params)) and
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group == "long":
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal) and
@@ -824,12 +833,16 @@ class SettingsGateway:
 
   def _alpha_marks(self, page: str, ctx: AuthorityContext):
     from openpilot.starpilot.car.hyundai import software_cruise_settings, stock_slc_settings
+    from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
     state = self._page_state(page, ctx)
     if not self.alpha_long_off(ctx):
       return state, frozenset(), {}, False
+    if page in ("slc", "curve", "conditional", "conditional/cem") and icbm_planner_active(ctx.cp, self.params):
+      return state, frozenset(), {}, False  # ICBM supplies speed control for these pages; the other long pages stay locked
     # Only an independent cruise path can provide speed-limit control while Alpha is inactive.
     slc = page == "slc" and (software_cruise_settings.slc_configurable(ctx.cp, self.params) or
-                             stock_slc_settings.slc_configurable(ctx.cp, self.params))
+                             stock_slc_settings.slc_configurable(ctx.cp, self.params) or
+                             icbm_planner_active(ctx.cp, self.params))
     rows, locked, choices = _alpha_long_rows(page, ctx.cp, state.rows, slc_available=slc)
     return replace(state, rows=rows), locked, choices, True
 
