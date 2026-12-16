@@ -58,7 +58,7 @@ from openpilot.starpilot.longitudinal.bosch_a_release import BoschARelease
 from openpilot.starpilot.longitudinal.bosch_a_turnoff import raw_track_y
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import _model_lead0
 from openpilot.starpilot.longitudinal.bosch_a_stop_gap import BoschAStopGap
-from openpilot.starpilot.longitudinal.bosch_a_toggles import vehicle_supported
+from openpilot.starpilot.longitudinal.bosch_a_toggles import long_tuning_active, vehicle_supported
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
@@ -76,6 +76,18 @@ SLC_BRAKE_ONSET_ACCEL = -0.3  # m/s^2: past this the brakes are engaged and norm
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 MIN_ALLOW_THROTTLE_SPEED = 2.5
 NATIVE_ALLOW_THROTTLE_PROBABILITY = 0.4
+# Lead launch release (Honda Bosch-A, Experimental mode, stop-and-go). Log evidence (2019 Civic, one stop-and-go drive,
+# replay of modelV2/radarState): once the lead pulls away the MPC/lead path already wants to go, but the e2e model's
+# action.shouldStop stays 1 for 0.5-0.9 s more, and output_should_stop = any(candidates) holds the car. Release the
+# e2e stop only when the lead is demonstrably moving away: it is moving (vLead), it is past the stop gap (dRel), and its
+# range has grown above the minimum seen since standstill began (a moving vLead alone is noise at a standstill).
+LEAD_LAUNCH_V_EGO_MAX = 0.3  # m/s: standstill
+LEAD_LAUNCH_V_LEAD_MIN = 0.5  # m/s: lead is moving
+LEAD_LAUNCH_D_REL_MIN = 6.0  # m: past the stopped gap
+LEAD_LAUNCH_D_GROWTH_MIN = 0.3  # m: dRel above its minimum since standstill began (same track id)
+LEAD_LAUNCH_A_MPC_MIN = 0.1  # m/s^2: the MPC itself wants to go
+LEAD_LAUNCH_A_TARGET_E2E = 0.2  # m/s^2: e2e floor once released (same as the no-lead resume override)
+
 NATIVE_PLAN_INPUTS = ('carControl', 'carState', 'controlsState', 'vehicleParameters',
                       'radarState', 'modelV2', 'selfdriveState')
 
@@ -179,6 +191,9 @@ class LongitudinalPlanner:
     self.accel_boost = AccelBoost()  # upstream per-personality boost (commaai 7e5662a4db, 8ca7fef60d); Experimental Mode e2e target only
     # lead gate on Bosch-A Hondas, radar on or vision-only (owner 2026-11-13); gates only the Set Speed Assist lift
     self.boost_lead_gate = vehicle_supported(CP)
+    self.lead_launch_gate = long_tuning_active(CP)  # Bosch-A Honda, openpilot long, camera object list on
+    self.lead_launch_track_id: int | None = None  # leadOne track whose standstill range minimum is held below
+    self.lead_launch_min_d_rel = 0.
     self.accel_boost_added = 0.0  # what the boost added to the e2e target this frame; published as accelBoost
     self.set_speed_assist = SetSpeedAssistController(dt=dt)
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
@@ -226,6 +241,23 @@ class LongitudinalPlanner:
     self.vision_stop_buffer = vision_stop_owner(CP)
     self.ford_stop_approach = ford_stop_owner(CP, STOP_DISTANCE - .5) or vw_stop_owner(CP, STOP_DISTANCE - .5)
     self.preap_adaptive = preap_adaptive_owner(CP)
+
+  def lead_launch_release(self, sm, v_ego, a_target_mpc, should_stop_mpc, reset_state) -> bool:
+    """True when the moving-away lead should release the e2e stop (see LEAD_LAUNCH_*). Always tracks the standstill range minimum."""
+    lead = sm['radarState'].leadOne
+    if not self.lead_launch_gate or v_ego >= LEAD_LAUNCH_V_EGO_MAX or not lead.present:
+      self.lead_launch_track_id = None  # moving, no lead, or not this car: forget the minimum
+      return False
+    track_id = int(lead.radarTrackId)
+    if track_id != self.lead_launch_track_id:
+      self.lead_launch_track_id, self.lead_launch_min_d_rel = track_id, float(lead.dRel)
+    self.lead_launch_min_d_rel = min(self.lead_launch_min_d_rel, float(lead.dRel))
+    return bool(lead.vLead > LEAD_LAUNCH_V_LEAD_MIN and lead.dRel > LEAD_LAUNCH_D_REL_MIN and
+                lead.dRel - self.lead_launch_min_d_rel >= LEAD_LAUNCH_D_GROWTH_MIN and
+                a_target_mpc > LEAD_LAUNCH_A_MPC_MIN and not should_stop_mpc and
+                self.allow_throttle and not self.fcw and not reset_state and
+                not self.force_stop_plan.forcing and not self.force_stop_plan.should_stop and
+                self.mpc.solution_status == 0)
 
   def update(self, sm, *, cruise_ceiling: CruiseCeiling | None = None,
              profile_tuning: ProfileTuning | None = None, curve_ceiling: CurveCeiling | None = None,
@@ -452,11 +484,15 @@ class LongitudinalPlanner:
       fallback=should_stop(v_ego, output_a_target_mpc, self.stop_speed))
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
+    lead_launch = self.lead_launch_release(sm, v_ego, output_a_target_mpc, output_should_stop_mpc, reset_state)  # also tracks state
     if (self.force_stop_plan.resume_override and not self.force_stop_plan.forcing and
         not self.force_stop_plan.should_stop and not reset_state and not self.fcw and self.allow_throttle and
         abs(v_ego) < 2.0 and v_cruise > 0.3 and self.mpc.solution_status == 0 and
         not any(lead.present for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo))):
       output_a_target_e2e = max(output_a_target_e2e, 0.2)
+      output_should_stop_e2e = False
+    elif lead_launch:
+      output_a_target_e2e = max(output_a_target_e2e, LEAD_LAUNCH_A_TARGET_E2E)
       output_should_stop_e2e = False
 
     relevant_lead = any(braking_lead_relevant(lead, v_ego) for lead in
