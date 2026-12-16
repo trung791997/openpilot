@@ -1,20 +1,24 @@
+import { sheets } from './compact-sheets.js'
+import { WikiHelp } from './wiki-help.js'
+import { GxCollapse } from './disclosure.js'
 import { ONROAD_LAYOUT_TEMPLATE } from "./onroad-layout-template.js"
 import { GxState } from "./state.js"
 import { guardUnload } from "./unload-guard.js"
 import { PollTimer, connectionError } from "./polling.js"
-import { reactive, watch } from "../vendor/vue/vue.esm-browser.js"
+import { nextTick, reactive, watch } from "../vendor/vue/vue.esm-browser.js"
 import { LayoutPreviewFeed, PREVIEW_SCENES, PreviewQueue, previewScene, sceneHidesWidget } from "./layout-preview.js"
 import { LEAD_INFO, PROJECTION_WORDMARK, editorSnapshot, projectionPayload } from "./projection-layout.js"
 import { GalaxySelect } from "./galaxy-select.js"
 import { GxNotice } from "./notice.js"
-import { WikiHelp } from "./wiki-help.js"
 import { GxDialog } from "./dialog.js"
 import { signalColor } from "./uniden-preview.js"
 import { GalaxySettingRow, switchRow } from "./galaxy-setting-row.js"
 import { showDraftChange } from "./save-feedback.js"
 import { snapTargets, snapMove, snapResize, snapThreshold } from "./layout-snap.js"
+import { downloadText } from "./download.js"
+import { LAYOUT_SCREENS, MAX_LAYOUT_BACKUP_BYTES, decodeLayoutBackup, encodeLayoutBackup, exportLayout, importLayout, importWarning, layoutFileName } from "./layout-backup.js"
 
-import { PROFILES, ROAD_COLORS, PATH_MODES, HEX, PROJECTION_DISPLAY_SWITCHES, layoutDocument, previewDocument, withDisplay, orderedWidgetIds, widgetPalette, withAlpha, widgetSize, placementLimits, clampBox, clampPlacement, overlapsReserved, previewPoint, validDocument, validSnapshot } from "./onroad-layout-document.js"
+import { PROFILES, ROAD_COLORS, PATH_MODES, HEX, PROJECTION_DISPLAY_SWITCHES, layoutDocument, previewDocument, withDisplay, orderedWidgetIds, widgetPalette, withAlpha, widgetSize, placementLimits, clampBox, clampPlacement, overlapsReserved, previewPoint, speedDisplay, speedDisplayRect, validDocument, validSnapshot, wheelRotationAvailable, withSpeedDisplay } from "./onroad-layout-document.js"
 export { layoutDocument, previewDocument, withDisplay, orderedWidgetIds, widgetPalette, withAlpha, widgetSize, placementLimits, clampBox, clampPlacement, overlapsReserved, previewPoint, validDocument, validSnapshot } from "./onroad-layout-document.js"
 
 const previewVisibilityKey = projection => "gx-layout-preview-visibility-v2:" + (projection ? "starport" : "comma")
@@ -73,6 +77,10 @@ let makerPagesOpen = 0
 
 // Screen pixels a pointer may wobble before a press on a preview widget becomes a drag.
 const DRAG_SLOP = 6
+const CAMERA_IDS = ["pip_left", "pip_right"]
+const SPEED_DISPLAY_CHOICES = [{ id: "speed", label: "Current speed" }, { id: "both", label: "Both" }, { id: "max", label: "Set speed" }]
+// Let swipes scroll before an unarmed widget grabs.
+const HOLD_MS = 220
 
 export class OnroadLayoutFeed {
   constructor({ publish, projection = false, unauthorized = () => { }, fetcher = (...args) => fetch(...args),
@@ -169,10 +177,37 @@ export class OnroadLayoutFeed {
   }
 }
 
+// Which map and route provider the comma uses, so the navigation previews match what it draws.
+export const navLook = reactive({ map: "mapbox", routes: "mapbox" })
+export async function loadNavLook(fetcher = (...args) => fetch(...args)) {
+  try {
+    const response = await fetcher("./api/navigation/status", { credentials: "same-origin", cache: "no-store" })
+    const data = response.ok ? await response.json() : null
+    navLook.map = data?.mapProvider === "google" && data.hasGoogleKey ? "google" : "mapbox"
+    navLook.routes = data?.routeProvider === "google" && data.hasGoogleKey ? "google" : "mapbox"
+  } catch { /* The Mapbox look stays when navigation is unreachable. */ }
+}
+
+function previewSprite(widget, sprite) {
+  const from = widget.speedLayouts?.[sprite?.displayMode], to = widget.speedRect
+  if (!from || from === to) return sprite
+  const scale = (widget.scale ?? 100) / 100
+  const shift = axis => Math.round(from[axis] * scale) - Math.round(to[axis] * scale)
+  return { ...sprite, offsetX: (sprite.offsetX || 0) + shift(0), offsetY: (sprite.offsetY || 0) + shift(1) }
+}
+
 export const LayoutWidgetPreview = {
-  props: ["widget", "palette", "profile", "scene", "clock24Hour", "native", "art"],
+  props: ["widget", "palette", "profile", "scene", "clock24Hour", "art", "native"],
   computed: {
+    nav() { return navLook },
+    googleMap() { return navLook.map === "google" },
+    googleRoutes() { return navLook.routes === "google" },
     roadNameSize() { return Math.max(18, Math.min(this.widget.width, this.widget.height) * .075) },
+    sheet() {
+      if (this.art?.url || this.profile !== 'compact') return this.art
+      return sheets[this.scene] || (this.scene === 'general' ? sheets.engaged : undefined)
+    },
+    sprite() { return this.sheet?.url && previewSprite(this.widget, this.sheet.sprites?.sprites?.[this.widget.id]) },
   },
   methods: {
     unidenSignal: signalColor,
@@ -186,20 +221,14 @@ export const LayoutWidgetPreview = {
   },
   template: `
     <g aria-hidden="true" class="gx-layout-widget-art" :fill="palette.text || '#ffffff'">
-      <template v-if="native || art?.url && art.sprites?.sprites?.[widget.id]">
-        <svg v-if="art?.url && art.sprites?.sprites?.[widget.id]"
-          :x="art.sprites.sprites[widget.id].offsetX || 0" :y="art.sprites.sprites[widget.id].offsetY || 0"
-          :width="art.sprites.sprites[widget.id].width" :height="art.sprites.sprites[widget.id].height"
-          :viewBox="[art.sprites.sprites[widget.id].x, art.sprites.sprites[widget.id].y, art.sprites.sprites[widget.id].width, art.sprites.sprites[widget.id].height].join(' ')"
-          preserveAspectRatio="xMinYMin meet" data-preview-source="runtime">
-          <image :href="art.url" :width="art.sprites.width" :height="art.sprites.height" />
-        </svg>
-        <g v-else data-preview-source="placeholder">
-          <rect x="1" y="1" :width="widget.width - 2" :height="widget.height - 2" fill="#0c182044" stroke="#a6dfbe66" stroke-dasharray="5 5" />
-          <text :x="widget.width / 2" :y="widget.height / 2" text-anchor="middle" :font-size="Math.min(24, widget.width / 10)">{{ widget.label }}</text>
-        </g>
-      </template>
-      <template v-else>
+      <svg v-if="sprite"
+        :x="sprite.offsetX || 0" :y="sprite.offsetY || 0"
+        :width="widget.aspectRatio ? widget.width : sprite.width" :height="widget.aspectRatio ? widget.height : sprite.height"
+        :viewBox="[sprite.x, sprite.y, sprite.width, sprite.height].join(' ')"
+        preserveAspectRatio="xMinYMin meet" data-preview-source="runtime">
+        <image :href="sheet.url" :width="sheet.sprites.width" :height="sheet.sprites.height" />
+      </svg>
+      <g v-else-if="!native" data-preview-source="sketch">
       <template v-if="widget.kind === 'driving_mode_descriptions'">
         <text :x="widget.width / 2" :y="widget.height / 2" text-anchor="middle" dominant-baseline="middle"
           :font-size="profile === 'large' ? 48 : 21" font-weight="600" style="filter: drop-shadow(2px 2px 1px #000000aa)">
@@ -231,26 +260,39 @@ export const LayoutWidgetPreview = {
           :font-size="profile === 'large' ? 48 : 21" font-weight="600"
           style="filter: drop-shadow(2px 2px 1px #000000aa)">{{ clock24Hour ? '18:00' : '12:00 PM' }}</text>
       </template>
-      <g v-else-if="widget.kind === 'now_playing'">
-        <defs><linearGradient id="gx-np-cover" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8a3a52" /><stop offset="1" stop-color="#3a2340" /></linearGradient></defs>
-        <rect x="0" y="0" :width="widget.width" :height="widget.height" rx="64" fill="url(#gx-np-cover)" :fill-opacity="(widget.opacity ?? 85) / 100 * .92" />
-        <text x="46" y="40" font-size="20" font-weight="600" fill="#d6d2e0">Starpilot Auto</text>
-        <path :transform="'translate(' + (widget.width - 58) + ' 34)'" d="M-13 -10 L-13 10 L4 0 Z" fill="#f5f2fc" />
-        <path :transform="'translate(' + (widget.width - 58) + ' 34)'" d="M6 -14 A16 16 0 0 1 6 14" fill="none" stroke="#f5f2fc" stroke-width="3.5" />
-        <text :x="widget.width / 2" y="80" text-anchor="middle" font-size="28" font-weight="600" fill="#f5f2fc">Midnight City  •  M83</text>
-        <rect x="50" y="118" :width="widget.width - 100" height="8" rx="4" fill="#ffffff" fill-opacity=".24" />
-        <rect x="50" y="118" :width="(widget.width - 100) * .38" height="8" rx="4" fill="#f0506e" />
-        <circle :cx="50 + (widget.width - 100) * .38" cy="122" r="15" fill="#ffffff" /><circle :cx="50 + (widget.width - 100) * .38" cy="122" r="12" fill="#f0506e" />
-        <text x="50" y="158" font-size="18" fill="#d6d2e0">01:32</text>
-        <text :x="widget.width - 50" y="158" text-anchor="end" font-size="18" fill="#d6d2e0">04:03</text>
-        <g v-for="index in [1, 2, 3]" :key="index" :transform="'translate(' + (widget.width / 2 + (index - 2) * widget.width * .16) + ' 214)'">
-          <circle r="36" fill="#ffffff" fill-opacity=".18" />
-          <path v-if="index === 1" d="M10 -13 L10 13 L-8 0 Z M-14 -13 H-9 V13 H-14 Z" fill="#f5f2fc" />
-          <path v-else-if="index === 3" d="M-10 -13 L-10 13 L8 0 Z M9 -13 H14 V13 H9 Z" fill="#f5f2fc" />
-          <path v-else d="M-10 -13 H-4 V13 H-10 Z M4 -13 H10 V13 H4 Z" fill="#f5f2fc" />
+      <g v-else-if="widget.kind === 'now_playing' && widget.size === 'big'">
+        <defs><linearGradient id="gx-np-wash" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8a3a52" /><stop offset=".45" stop-color="#5a2350" /><stop offset="1" stop-color="#22143f" /></linearGradient></defs>
+        <rect x="0" y="0" :width="widget.width" :height="widget.height" rx="40" fill="url(#gx-np-wash)" :fill-opacity="(widget.opacity ?? 85) / 100" />
+        <rect x="40" y="20" width="138" height="36" rx="18" fill="#000000" fill-opacity=".35" stroke="#ffffff" stroke-opacity=".12" />
+        <path d="M61 47 V29 H69 V32 H63.6 V45" fill="#c7aef7" /><circle cx="61" cy="46" r="4.3" fill="#c7aef7" />
+        <text x="82" y="44" font-size="18" font-weight="600" fill="#f5f2fc">StarPilot</text>
+        <text :x="widget.width - 40" y="44" text-anchor="end" font-size="18" fill="#d6d2e0">Spotify</text>
+        <text :x="widget.width / 2" y="92" text-anchor="middle" font-size="30" font-weight="600" fill="#f5f2fc">Midnight City<tspan font-weight="400" fill="#d6d2e0">  •  M83</tspan></text>
+        <rect x="40" y="112" :width="widget.width - 80" height="10" rx="5" fill="#ffffff" fill-opacity=".18" />
+        <rect x="40" y="112" :width="(widget.width - 80) * .38" height="10" rx="5" fill="#ffffff" />
+        <text x="40" y="144" font-size="16" fill="#b8b2c8">1:32</text>
+        <text :x="widget.width - 40" y="144" text-anchor="end" font-size="16" fill="#b8b2c8">4:03</text>
+        <g :transform="'translate(' + (widget.width / 2 - 192) + ' 208)'" fill="none" stroke="#d6d2e0" stroke-width="3.5" stroke-linecap="round">
+          <path d="M-16 -10 C0 -10 0 10 18 10 M-16 10 C0 10 0 -10 18 -10 M13 -16 L19 -10 L13 -4 M13 4 L19 10 L13 16" />
         </g>
-        <path :transform="'translate(' + (widget.width / 2 - widget.width * .32) + ' 214)'" d="M-15 -10 L13 10 M-15 10 L13 -10" fill="none" stroke="#f5f2fc" stroke-width="4" />
-        <path :transform="'translate(' + (widget.width / 2 + widget.width * .32) + ' 214)'" d="M-14 4 V-8 H12 M14 -4 V8 H-12 M7 -14 L13 -8 L7 -2 M-7 2 L-13 8 L-7 14" fill="none" stroke="#f5f2fc" stroke-width="4" />
+        <g :transform="'translate(' + (widget.width / 2 - 96) + ' 208)'"><circle r="32" fill="#ffffff" fill-opacity=".14" /><path d="M9 -12 L9 12 L-9 0 Z M-14 -12 H-9 V12 H-14 Z" fill="#f5f2fc" /></g>
+        <g :transform="'translate(' + widget.width / 2 + ' 208)'"><circle r="36" fill="#f5f2fc" /><path d="M-10 -13 H-3 V13 H-10 Z M3 -13 H10 V13 H3 Z" fill="#0f0d17" /></g>
+        <g :transform="'translate(' + (widget.width / 2 + 96) + ' 208)'"><circle r="32" fill="#ffffff" fill-opacity=".14" /><path d="M-9 -12 L-9 12 L9 0 Z M9 -12 H14 V12 H9 Z" fill="#f5f2fc" /></g>
+        <g :transform="'translate(' + (widget.width / 2 + 192) + ' 208)'" fill="none" stroke="#d6d2e0" stroke-width="4" stroke-linecap="round">
+          <path d="M-14 -9 H12 M14 9 H-12 M-16 -11 V4 M16 11 V-4" /><path d="M10 -16 L19 -9 L10 -2 Z M-10 16 L-19 9 L-10 2 Z" fill="#d6d2e0" stroke="none" />
+        </g>
+      </g>
+      <g v-else-if="widget.kind === 'now_playing'">
+        <defs><linearGradient id="gx-np-wash-small" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8a3a52" /><stop offset=".45" stop-color="#5a2350" /><stop offset="1" stop-color="#22143f" /></linearGradient></defs>
+        <rect x="0" y="0" :width="widget.width" :height="widget.height" :rx="widget.height / 2" fill="url(#gx-np-wash-small)" :fill-opacity="(widget.opacity ?? 85) / 100" />
+        <circle :cx="widget.height / 2" :cy="widget.height / 2" r="36" fill="#f5f2fc" />
+        <rect :x="widget.height / 2 - 10" :y="widget.height / 2 - 13" width="7" height="26" rx="3" fill="#0f0d17" />
+        <rect :x="widget.height / 2 + 3" :y="widget.height / 2 - 13" width="7" height="26" rx="3" fill="#0f0d17" />
+        <text :x="widget.height + 4" y="42" font-size="26" font-weight="600" fill="#f5f2fc">Midnight City</text>
+        <text :x="widget.height + 4" y="71" font-size="19" fill="#d6d2e0">M83</text>
+        <g :transform="'translate(' + (widget.width - 42) + ' ' + widget.height / 2 + ') scale(1.3)'" fill="#c7aef7">
+          <path d="M0 7 V-11 H8 V-7.8 H2.6 V7" /><circle cx="-3" cy="7" r="5" />
+        </g>
       </g>
       <g v-else-if="widget.kind === 'network_signal' && !['horizontal', 'vertical'].includes(widget.size)" :transform="'scale(' + widget.width / 112 + ')'">
         <rect width="112" :height="(widget.bluetooth === false ? 102 : 140) + (widget.wifiName ? 22 : 0)" rx="24" fill="#0f0d17" :fill-opacity="235 / 255 * (widget.opacity ?? 85) / 100" />
@@ -353,26 +395,16 @@ export const LayoutWidgetPreview = {
       </g>
       <g v-else-if="widget.kind === 'jetlink_status'">
         <rect x="0" y="0" :width="widget.width" :height="widget.height" :rx="widget.height / 2" fill="#0f0d17" :fill-opacity="(widget.opacity ?? 85) / 100 * .92" />
-        <circle :cx="widget.height / 2" :cy="widget.height / 2" r="9" fill="#46c86e" />
-        <text :x="widget.height - 6" y="38" font-size="28" font-weight="600" fill="#f5f2fc">Link up</text>
-        <text :x="widget.height - 6" y="66" font-size="22" fill="#b8b2c8">Jetlink • iPhone</text>
-        <text :x="widget.width - 70" :y="widget.height / 2 + 12" text-anchor="end" font-size="34" font-weight="600" fill="#f5f2fc">24.6</text>
-        <text :x="widget.width - 30" :y="widget.height / 2 + 12" text-anchor="end" font-size="22" fill="#b8b2c8">ms</text>
+        <circle cx="40" cy="30" r="7.5" fill="#46c86e" />
+        <text x="58" y="36" font-size="20" font-weight="700" letter-spacing="0.6" fill="#d6d2e0">BIG • JETLINK</text>
+        <text :x="widget.width - 62" y="37" text-anchor="end" font-size="24" font-weight="700" fill="#f5f2fc">24.6</text>
+        <text :x="widget.width - 32" y="37" text-anchor="end" font-size="18" fill="#d6d2e0">ms</text>
+        <text x="32" y="75" font-size="28" font-weight="600" fill="#f5f2fc">Cinque v3</text>
       </g>
       <template v-else-if="widget.kind === 'speed_limit'">
         <text x="0" y="10" font-size="24" font-weight="500">LIMIT</text>
         <path v-if="pending(scene)" d="M90 12 V-8 M84 -2 L90 -8 L96 -2" fill="none" :stroke="palette.text || '#ffffff'" stroke-width="2" />
         <text x="0" y="66" font-size="58" font-weight="700">45<tspan dx="10" font-size="36" font-weight="500">+5</tspan></text>
-      </template>
-      <template v-else-if="widget.kind === 'speed_limit_actions'">
-        <template v-if="pending(scene)">
-          <line :x1="widget.width / 2" :x2="widget.width / 2" :y1="profile === 'large' ? 46 : 6" :y2="profile === 'large' ? 98 : 42" stroke="#9bb2adaa" />
-          <text v-for="(label, index) in ['Accept', 'Decline']" :key="label" :x="widget.width * (index ? .75 : .25)"
-            :y="profile === 'large' ? 72 : 24" text-anchor="middle" dominant-baseline="middle"
-            :font-size="profile === 'large' ? 64 : 50" font-weight="500">{{ label }}</text>
-        </template>
-        <text v-else :x="widget.width / 2" :y="profile === 'large' ? 72 : 24" text-anchor="middle"
-          dominant-baseline="middle" :font-size="profile === 'large' ? 48 : 28">Toyota guidance</text>
       </template>
       <g v-else-if="widget.kind === 'torque_bar'" fill="none" stroke="white" stroke-linecap="round">
         <path :d="'M 12 ' + widget.height * .8 + ' Q ' + widget.width / 2 + ' ' + widget.height * .55 + ' ' + (widget.width - 12) + ' ' + widget.height * .8" :stroke-width="widget.height * .18" opacity=".3" />
@@ -384,9 +416,8 @@ export const LayoutWidgetPreview = {
         <text :x="widget.width / 2" :y="widget.height / 2" text-anchor="middle" :font-size="widget.height / 10">{{ widget.label }}</text>
       </g>
       <g v-else-if="['nav_home', 'nav_work', 'bookmark'].includes(widget.kind)" :opacity="(widget.opacity ?? 100) / 100">
-        <circle v-if="widget.background !== false && widget.display === 'icons'" :cx="widget.height / 2" :cy="widget.height / 2" :r="widget.height / 2 - 1.25" fill="#0f0d17e1" stroke="#ffffff28" stroke-width="2.5" />
-        <rect v-else-if="widget.background !== false" x="1" y="1" :width="widget.width - 2" :height="widget.height - 2" rx="17" fill="#0f0d17f5" stroke="#c7aef7" stroke-width="3" />
-        <g v-if="widget.display === 'icons'" transform="translate(23 23) scale(2.6667)" fill="none" stroke="#f0eef8" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <rect v-if="widget.background !== false" x="1" y="1" :width="widget.width - 2" :height="widget.height - 2" rx="17" fill="#0f0d17f5" stroke="#c7aef7" stroke-width="3" />
+        <g v-if="widget.display === 'icons'" transform="translate(23 23) scale(2.6667)" fill="none" stroke="#c7aef7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
           <path v-if="widget.kind === 'nav_home'" d="M3 11 L12 3 L21 11 M5 9 V21 H10 V14 H14 V21 H19 V9" />
           <path v-else-if="widget.kind === 'bookmark'" d="M6 3 H18 V21 L12 16 L6 21 Z" />
           <path v-else d="M8 7 V4 H16 V7 M3 7 H21 V21 H3 Z M3 12 L10 15 H14 L21 12 M10 13 V17 H14 V13" />
@@ -415,29 +446,29 @@ export const LayoutWidgetPreview = {
         <text x="18" y="118" font-size="16" fill="#ebe1ff">2.4 mi · 6 min</text>
         <text :x="widget.width - 18" y="118" text-anchor="end" font-size="16" fill="#ebe1ff">ETA 3:51 PM</text>
       </g>
-      <g v-else-if="widget.kind === 'jetlink_status'">
-        <rect :width="widget.width" :height="widget.height" :rx="widget.height / 2" fill="#0f0d17" :fill-opacity="235 / 255 * (widget.opacity ?? 85) / 100" />
-        <circle :cx="widget.height / 2" :cy="widget.height / 2" r="9" fill="#46c86e" />
-        <text :x="widget.height - 6" y="40" font-size="28" font-weight="600" fill="#f5f2fc">Link up</text>
-        <text :x="widget.height - 6" y="68" font-size="22" fill="#b8b2c8">Jetlink • iPhone</text>
-        <text :x="widget.width - 70" y="52" text-anchor="end" font-size="34" font-weight="600" fill="#f5f2fc">24.6</text>
-        <text :x="widget.width - 30" y="52" text-anchor="end" font-size="22" fill="#b8b2c8">ms</text>
-      </g>
-      <g v-else-if="widget.kind === 'nav_card'">
-        <rect x="1" y="1" :width="widget.width - 2" :height="widget.height - 2" rx="39" fill="#0f0d17f5" stroke="#a07edcbe" stroke-width="2" />
-        <text x="24" y="66" font-size="54" font-weight="700" fill="white">500 ft</text>
-        <text x="24" y="100" font-size="30" font-weight="600" fill="#ded6f4">Turn right onto Las Vegas Blvd</text>
-        <g v-for="(lane, i) in [['S', 0], ['S', 0], ['S', 0], ['R', 1], ['R', 1]]" :key="i" :transform="'translate(' + ((widget.width - 320) / 2 + i * 66) + ' 116)'">
+      <svg v-else-if="widget.kind === 'nav_card'" :width="widget.width" :height="widget.height" viewBox="0 0 560 255">
+        <rect x="1" y="1" :width="560 - 2" :height="253" rx="39" fill="#0f0d17f5" stroke="#a07edcbe" stroke-width="2" />
+        <text v-if="!googleRoutes" x="24" y="66" font-size="54" font-weight="700" fill="white">500 ft</text>
+        <text v-if="!googleRoutes" x="24" y="100" font-size="30" font-weight="600" fill="#ded6f4">Turn right onto Las Vegas Blvd</text>
+        <template v-if="!googleRoutes">
+        <g v-for="(lane, i) in [['S', 0], ['S', 0], ['S', 0], ['R', 1], ['R', 1]]" :key="i" :transform="'translate(' + ((560 - 320) / 2 + i * 66) + ' 116)'">
           <rect width="56" height="44" rx="13" :fill="lane[1] ? '#4e3e80' : '#222030'" />
           <g transform="translate(28 22)" fill="none" :stroke="lane[1] ? '#ffffff' : '#70688a'" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
             <path v-if="lane[0] === 'S'" d="M0 13 V-12 M-8 -4 L0 -12 L8 -4" />
             <path v-else d="M-8 13 V0 Q-8 -7 -1 -7 H10 M4 -13 L10 -7 L4 -1" />
           </g>
         </g>
-        <rect x="24" y="171" :width="widget.width - 48 - 190" height="6" rx="3" fill="#a07edc3c" />
-        <rect x="24" y="171" :width="(widget.width - 48 - 190) * .35" height="6" rx="3" fill="#b296ff" />
-        <text :x="widget.width - 24" y="182" text-anchor="end" font-size="22" font-weight="600" fill="#ebe1ff">ETA 3:51 PM</text>
-      </g>
+        </template>
+        <template v-else>
+          <g transform="translate(24 28)" fill="none" stroke="white" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 56 V28 Q12 18 22 18 H48 M34 4 L48 18 L34 32" /></g>
+          <text x="104" y="66" font-size="54" font-weight="700" fill="white">500 ft</text>
+          <text x="104" y="100" font-size="30" font-weight="600" fill="#ded6f4">Las Vegas Blvd</text>
+          <text :x="560 - 24" y="150" text-anchor="end" font-size="27" font-weight="500" fill="#d6d2e2">2.4 mi | 6 min</text>
+        </template>
+        <rect x="24" y="171" :width="560 - 48 - 190" height="6" rx="3" fill="#a07edc3c" />
+        <rect x="24" y="171" :width="(560 - 48 - 190) * .35" height="6" rx="3" fill="#b296ff" />
+        <text :x="560 - 24" y="182" text-anchor="end" font-size="22" font-weight="600" fill="#ebe1ff">ETA 3:51 PM</text>
+      </svg>
       <g v-else-if="widget.kind === 'nav_map'">
         <defs>
           <radialGradient id="gx-nav-map-fade" cx=".5" cy=".55" r=".75"><stop offset=".55" stop-color="white" /><stop offset="1" stop-color="white" stop-opacity="0" /></radialGradient>
@@ -445,6 +476,15 @@ export const LayoutWidgetPreview = {
         </defs>
         <g mask="url(#gx-nav-map-mask)" :transform="'scale(' + widget.width / 600 + ' ' + widget.height / 450 + ')'" fill="none" stroke-linecap="round" stroke-linejoin="round">
           <g :opacity="(widget.opacity ?? 50) / 100">
+          <template v-if="googleMap">
+            <rect width="600" height="450" fill="#e8eaed" />
+            <path d="M440 -20 L640 -20 L640 200 Q540 170 440 -20 Z" fill="#aadaff" />
+            <path d="M-20 120 Q200 150 640 90 M90 -20 L130 480 M430 -20 Q400 200 470 480 M-20 330 L640 360 M260 -20 L250 480" stroke="#ffffff" stroke-width="12" vector-effect="non-scaling-stroke" />
+            <path d="M-20 120 Q200 150 640 90" stroke="#34a853" stroke-width="5" vector-effect="non-scaling-stroke" />
+            <path d="M-20 330 L640 360" stroke="#ea4335" stroke-width="5" vector-effect="non-scaling-stroke" />
+            <path d="M260 -20 L250 480" stroke="#fbbc04" stroke-width="5" vector-effect="non-scaling-stroke" />
+          </template>
+          <template v-else>
           <rect width="600" height="450" fill="#0b0f16" opacity=".45" />
           <g stroke="#000000a8" vector-effect="non-scaling-stroke">
             <path d="M-20 120 Q200 150 640 90 M90 -20 L130 480 M430 -20 Q400 200 470 480 M-20 330 L640 360 M260 -20 L250 480" stroke-width="11" vector-effect="non-scaling-stroke" />
@@ -452,6 +492,7 @@ export const LayoutWidgetPreview = {
           <path d="M-20 120 Q200 150 640 90 M-20 330 L640 360" stroke="#ebf0f5" stroke-width="6" vector-effect="non-scaling-stroke" />
           <path d="M90 -20 L130 480 M430 -20 Q400 200 470 480" stroke="#bec8d2" stroke-width="4" vector-effect="non-scaling-stroke" />
           <path d="M260 -20 L250 480" stroke="#ffc45c" stroke-width="8" vector-effect="non-scaling-stroke" />
+          </template>
           </g>
           <path d="M300 330 Q258 300 254 250 L262 -20" stroke="#8f6bff55" stroke-width="20" vector-effect="non-scaling-stroke" />
           <path d="M300 330 Q258 300 254 250 L262 -20" stroke="#a98bff" stroke-width="9" vector-effect="non-scaling-stroke" />
@@ -463,17 +504,18 @@ export const LayoutWidgetPreview = {
           <rect :x="-roadNameSize * 4.4" y="0" :width="roadNameSize * 8.8" :height="roadNameSize * 1.55" :rx="roadNameSize * .78" fill="#080c14be" />
           <text x="0" :y="roadNameSize * 1.12" text-anchor="middle" :font-size="roadNameSize" fill="#eceef6">Desert Inn Road</text>
         </g>
+        <text v-if="googleMap" x="16" :y="widget.height - 12" :font-size="Math.max(14, Math.min(widget.width, widget.height) * .04)" font-weight="600" fill="#f0f2fa">Google Maps</text>
       </g>
       <template v-else>
         <rect :width="widget.width" :height="widget.height" :fill="palette.cardFill" :stroke="palette.cardBorder" />
         <text :x="widget.width / 2" :y="widget.height / 2" text-anchor="middle" :font-size="Math.min(32, widget.width / 10)">{{ widget.label }}</text>
       </template>
-      </template>
+      </g>
     </g>`,
 }
 
 export const OnroadLayoutPage = {
-  components: { WikiHelp, GxState, LayoutWidgetPreview, GalaxySelect, GxNotice, GxDialog, GalaxySettingRow },
+  components: { WikiHelp, GxCollapse, GxState, LayoutWidgetPreview, GalaxySelect, GxNotice, GxDialog, GalaxySettingRow },
   props: {
     projection: { type: Boolean, default: false }, mode: { type: String, required: true }, unauthorized: { type: Function, required: true },
     initialPanel: { type: String, default: "widgets" }
@@ -482,7 +524,7 @@ export const OnroadLayoutPage = {
   setup(props) {
     const state = reactive({
       status: "idle", data: null, draft: null, needsReload: false, error: "", notice: "",
-      profile: "large", scene: "general", selected: null, layerDrag: null, drag: null, discard: null, leavePresentation: null, removeConfirm: null, colorError: "", placementError: "",
+      profile: "large", scene: "general", selected: null, layerDrag: null, drag: null, discard: null, leavePresentation: null, removeConfirm: null, pipUnlocked: {}, pipUnlockConfirm: null, colorError: "", placementError: "", fileError: "", fileWarning: "",
       inspectorPanel: ["widgets", "edit", "road", "display"].includes(props.initialPanel) && !props.projection ? props.initialPanel : "widgets", showFavoriteZones: false, showEditingAids: loadAidsPreference(),
       aboutOpen: false, tipsOpen: false, moreOpen: false, widgetsHelpOpen: false, stuck: { leaveBar: false, pinned: false, sections: false }, shrunk: false, touchArmed: null, openColor: null, art: { status: "idle", error: "", denied: false, url: null, sprites: null }, backdrop: { status: "idle", error: "", denied: false, url: null },
       hiddenPreviewWidgets: loadPreviewVisibility(props.projection), sceneHiddenPreviewWidgets: {}, snapEnabled: loadSnapPreference(), snapGuides: [], history: { undo: [], redo: [], group: null }
@@ -516,11 +558,12 @@ export const OnroadLayoutPage = {
       if (update.data) {
         if (!state.data && update.data.activeProfile) state.profile = update.data.activeProfile
         if (!update.data.metadata.profiles[state.profile]) state.profile = Object.keys(update.data.metadata.profiles)[0]
-        if (!Object.hasOwn(update.data.metadata.profiles[state.profile].widgets, state.selected) ||
-            update.data.metadata.profiles[state.profile].widgets[state.selected]?.hidden === true)
+        if ((!state.data || state.selected != null) && (!Object.hasOwn(update.data.metadata.profiles[state.profile].widgets, state.selected) ||
+            update.data.metadata.profiles[state.profile].widgets[state.selected]?.hidden === true))
           state.selected = Object.keys(update.data.metadata.profiles[state.profile].widgets)[0] || null
         state.colorError = ""
         state.placementError = ""
+        state.fileError = state.fileWarning = ""
       }
       const draftChanged = Object.hasOwn(update, "draft") && JSON.stringify(state.draft) !== JSON.stringify(update.draft)
       for (const [key, value] of Object.entries(update)) {
@@ -564,7 +607,17 @@ export const OnroadLayoutPage = {
     watch(() => props.mode, (mode) => {
       if (mode !== "local") { backdropFeed.stop(); artFeed.stop() }
     })
-    return { state, feed, backdropFeed, artFeed, scenes: PREVIEW_SCENES, projectionWordmark: PROJECTION_WORDMARK }
+    // Coming back to Widgets returns to where the list was left.
+    let widgetsScroll = null
+    watch(() => state.inspectorPanel, (panel, previous) => {
+      if (typeof window === "undefined") return
+      if (previous === "widgets") widgetsScroll = window.scrollY
+      if (panel === "widgets" && widgetsScroll != null) {
+        const y = widgetsScroll
+        nextTick(() => window.scrollTo(0, y))
+      }
+    }, { flush: "sync" })
+    return { state, feed, backdropFeed, artFeed, scenes: PREVIEW_SCENES, projectionWordmark: PROJECTION_WORDMARK, speedDisplayChoices: SPEED_DISPLAY_CHOICES }
   },
   computed: {
     busy() { return ["loading", "saving"].includes(this.state.status) },
@@ -574,6 +627,7 @@ export const OnroadLayoutPage = {
     stockChanged() { return !!this.state.draft && JSON.stringify(this.state.draft) !== JSON.stringify(this.state.data.defaults) },
     canUndo() { return this.state.history.undo.length > 0 },
     canRedo() { return this.state.history.redo.length > 0 },
+    speedDisplay() { return speedDisplay(this.state.draft) },
     pendingLeave() { return typeof this.state.discard === "function" || ["back", "device", "projection"].includes(this.state.discard) },
     inlineLeavePrompt() { return (this.pendingLeave || this.state.discard === "reload") && this.state.leavePresentation !== "modal" },
     modalLeavePrompt() { return this.pendingLeave && this.state.leavePresentation === "modal" },
@@ -582,13 +636,13 @@ export const OnroadLayoutPage = {
     profile() {
       const profile = this.state.data?.metadata.profiles[this.state.profile], cruise = profile?.widgets?.cruise_limits
       // Speed-limit sources draw inside the cruise card or as a small card under it, so its box grows to match.
-      if (!cruise?.sourcesExtent || this.state.draft?.speedSources !== true) return profile
+      if (!cruise?.sourcesExtent || this.state.draft?.speedSources !== true) return withSpeedDisplay(profile, this.state.draft)
       const grow = this.state.draft.speedSourcesCard === true ? cruise.sourcesExtent.card : cruise.sourcesExtent.inline
       const sizes = cruise.sizes && Object.fromEntries(Object.entries(cruise.sizes).map(([key, [w, h]]) => [key, [w, h + grow]]))
-      return {
+      return withSpeedDisplay({
         ...profile,
         widgets: { ...profile.widgets, cruise_limits: { ...cruise, height: cruise.height + grow, ...(sizes ? { sizes } : {}) } }
-      }
+      }, this.state.draft)
     },
     // Only the scenes that look different on this screen.
     availableScenes() {
@@ -596,9 +650,10 @@ export const OnroadLayoutPage = {
       return this.scenes.filter(scene => !scene.hiddenOn?.includes(screen))
     },
     sceneGroups() {
-      return [["Editing", scene => scene.id === "general"], ["Driving", scene => scene.id !== "general" && !/^(cem|slc)_/.test(scene.id)], ["Automatic End to End", scene => scene.id.startsWith("cem_")],
-        ["Speed limit", scene => scene.id.startsWith("slc_")]].map(([label, test]) => ({ label, scenes: this.availableScenes.filter(test) }))
+      return [["Edit everything", scene => scene.id === "general"], ["Preview driving scenario", scene => scene.id !== "general" && !/^(cem|slc)_/.test(scene.id)],
+        ["Preview Automatic End to End scenario", scene => scene.id.startsWith("cem_")], ["Preview speed limit scenario", scene => scene.id.startsWith("slc_")]].map(([label, test]) => ({ label, scenes: this.availableScenes.filter(test) }))
     },
+    layoutName() { return this.projection ? "StarPort layout" : this.state.profile === "compact" ? "Small layout" : "Big layout" },
     sceneBorder() { return previewScene(this.state.scene).border },
     fallbackBorderStops() {
       if (this.projection) return null
@@ -607,7 +662,14 @@ export const OnroadLayoutPage = {
     },
     borderWidth() { return this.projection ? this.state.data?.colors?.borderWidth ?? 100 : this.state.draft?.borderWidth ?? (this.state.profile === "compact" ? 80 : 100) },
     borderStroke() { return Math.round((this.state.profile === "compact" ? 7 : 30) * this.borderWidth / 100) },
-    borderInset() { return this.state.profile === "compact" ? this.borderStroke / 2 : this.borderStroke },
+    borderInset() { return this.borderStroke / 2 },
+    borderFrame() {
+      const compact = this.state.profile === "compact"
+      const width = compact ? this.profile.width : this.roadBounds.width + 60
+      const height = this.profile.height
+      const radius = compact ? 36.53333333333333 : (height - 2 * this.borderStroke) * .06 + this.borderStroke
+      return {width, height, radius}
+    },
     expandedRoad() { return !this.projection && this.state.profile === "large" && this.displayValue("DeveloperSidebar") !== "On" },
     roadBounds() { return this.expandedRoad ? { ...this.profile.bounds, width: this.profile.bounds.width + 300 } : this.profile.bounds },
     favoriteZones() {
@@ -649,8 +711,24 @@ export const OnroadLayoutPage = {
       } : null
       return { ...this.profile, widgets, speedPair }
     },
+    artLoading() {
+      return this.mode === 'local' && !!this.state.data?.editable && !this.layers.art.url &&
+        ['idle', 'updating'].includes(this.state.art.status)
+    },
+    // Widget art and the backdrop always come from the same scene, so a half-switched pair never overlaps.
+    layers() {
+      const { art, backdrop } = this.state, profile = this.projection ? "projection" : this.state.profile
+      if (!art.url || !backdrop.url || art.profile !== profile || backdrop.profile !== profile || art.scene === backdrop.scene) return { art, backdrop }
+      const cached = (feed, scene) => feed.artCache.get(profile + "\n" + scene)
+      const sheet = cached(this.artFeed, backdrop.scene)
+      if (sheet) return { art: { ...art, url: sheet.url, sprites: sheet.sprites, scene: sheet.scene }, backdrop }
+      const screen = cached(this.backdropFeed, art.scene)
+      if (screen) return { art, backdrop: { ...backdrop, url: screen.url, scene: screen.scene } }
+      return { art: { ...art, url: null, sprites: null }, backdrop }
+    },
+    previewDenied() { return [this.state.art, this.state.backdrop].some(feed => feed.status === 'unavailable' && feed.denied) },
     // The last screen for this profile stays up while the next scene renders, instead of flashing the sketch.
-    nativeBackdropReady() { return !!this.state.backdrop.url && this.state.backdrop.profile === (this.projection ? "projection" : this.state.profile) },
+    nativeBackdropReady() { return !!this.layers.backdrop.url && this.layers.backdrop.profile === (this.projection ? "projection" : this.state.profile) },
     layout() { return this.state.draft?.layouts[this.state.profile] },
     projectionHasPipWidget() {
       return ["pip_left", "pip_right"].some(id => this.state.draft?.layouts?.large?.[id]?.enabled === true)
@@ -662,14 +740,51 @@ export const OnroadLayoutPage = {
       return orderedWidgetIds(this.state.draft, this.state.data.metadata, this.state.profile)
         .slice().reverse().map(id => this.widgets.find(widget => widget.id === id)).filter(widget => widget && this.layout[widget.id].enabled)
     },
+    cameraIds() { return CAMERA_IDS.filter(id => Object.hasOwn(this.profile?.widgets || {}, id)) },
+    // Cameras directly below the frontmost controls.
+    camerasOnTop() {
+      const order = orderedWidgetIds(this.state.draft, this.state.data.metadata, this.state.profile)
+        .filter(id => !this.profile.widgets[id]?.frontmost)
+      const top = []
+      for (let index = order.length - 1; index >= 0 && this.cameraIds.includes(order[index]); index--) top.push(order[index])
+      return top
+    },
+    lockedCameraIds() { return this.camerasOnTop.filter(id => !this.state.pipUnlocked[id]) },
     listWidgets() { return this.state.layerDrag ? this.state.layerDrag.rows.map(id => this.widgets.find(widget => widget.id === id)) : this.layerWidgets },
     selectionBox() {
       if (!this.state.layerDrag) return null
       const widget = this.renderWidgets.find(widget => widget.id === this.state.selected)
       if (!widget) return null
       return {
-        x: this.previewX(this.state.selected), y: this.selectedPosition.y - widget.visualInsetTop,
-        width: widget.width, height: widget.height + widget.visualInsetTop + widget.visualInsetBottom
+        ...widget.outline, x: this.previewX(this.state.selected) + widget.outline.x, y: this.selectedPosition.y + widget.outline.y
+      }
+    },
+    // On touch, a magnified copy of the area around the dragged widget sits clear of the finger.
+    loupe() {
+      const drag = this.state.drag
+      if (!drag?.touch || !drag.moved || drag.resize || (drag.fromTray && !drag.inside) || drag.clientX == null || !this.$refs.preview) return null
+      const rect = this.$refs.preview.getBoundingClientRect(), viewWidth = window.innerWidth, viewHeight = window.innerHeight
+      if (!rect.width) return null
+      const gap = 48, edge = 8, x = drag.clientX, y = drag.clientY
+      let width = Math.round(Math.max(150, Math.min(240, viewWidth / 2 - 8))), height = Math.round(width * .62)
+      let left = Math.max(edge, Math.min(viewWidth - width - edge, x - width / 2)), top = y - gap - height
+      if (top < edge) {
+        // No room above: sit beside the finger on the roomier side, narrower if needed, before falling back to below.
+        const right = x < viewWidth / 2, beside = Math.min(width, Math.floor((right ? viewWidth - x : x) - 24 - edge))
+        if (beside >= 140) {
+          width = beside
+          height = Math.round(width * .62)
+          left = right ? x + 24 : x - 24 - width
+          top = Math.max(edge, Math.min(viewHeight - height - edge, y - height / 2))
+        } else top = Math.min(viewHeight - height - edge, y + gap)
+      }
+      const [widgetWidth, widgetHeight] = widgetSize(this.profile.widgets[drag.id], this.layout[drag.id])
+      const span = Math.max(width / (rect.width / this.profile.width * 2), widgetWidth * 1.5, widgetHeight * 1.5 * width / height)
+      const spanY = span * height / width
+      const centerX = this.previewX(drag.id) + widgetWidth / 2, centerY = this.layout[drag.id].y + widgetHeight / 2
+      return {
+        viewBox: [centerX - span / 2, centerY - spanY / 2, span, spanY].map(value => Math.round(value * 10) / 10).join(" "),
+        style: { left: Math.round(left) + "px", top: Math.round(top) + "px", width: width + "px", height: height + "px" }
       }
     },
     activeWidgets() { return this.widgets.filter(({ id }) => this.layout[id].enabled) },
@@ -681,16 +796,20 @@ export const OnroadLayoutPage = {
           visualInsetBottom: below ? item.visualInsetTop : 0, visualHeaderY: below ? item.height + 8 : -(item.visualInsetTop || 0)
         }
         const [width, height] = widgetSize(widget, this.layout[widget.id])
-        const sprite = this.layers?.art?.sprites?.sprites?.[item.id]
+        if (item.speedRects) {
+          widget.speedLayouts = item.speedRects[this.state.draft.centerSpeedDisplay ? "centered" : "left"]
+          widget.speedRect = speedDisplayRect(item, this.state.draft)
+          widget.scale = this.layout[item.id].scale
+        }
+        const sprite = previewSprite(widget, this.layers?.art?.sprites?.sprites?.[item.id])
         const ink = sprite?.ink
-        const speedFootprint = this.limitProfile?.speedPair && item.id === "current_speed"
-        const outline = !speedFootprint && Array.isArray(ink) && ink.length === 4 && ink.every(Number.isInteger) &&
+        const outline = Array.isArray(ink) && ink.length === 4 && ink.every(Number.isInteger) &&
           ink[0] >= 0 && ink[1] >= 0 && ink[2] > 0 && ink[3] > 0 && ink[0] + ink[2] <= sprite.width && ink[1] + ink[3] <= sprite.height
           ? { x: (sprite.offsetX || 0) + ink[0] - 2, y: (sprite.offsetY || 0) + ink[1] - 2, width: ink[2] + 4, height: ink[3] + 4 }
           : { x: 0, y: -widget.visualInsetTop, width, height: height + widget.visualInsetTop + widget.visualInsetBottom }
         return {
           ...widget, width, height, outline,
-          hitBands: sprite?.horizon && sprite.visible ? (sprite.hitBands || [[0, sprite.width]]).map(([x, width]) =>
+          hitBands: item.speedRects && sprite?.visible ? [outline] : sprite?.horizon && sprite.visible ? (sprite.hitBands || [[0, sprite.width]]).map(([x, width]) =>
             ({ x: sprite.offsetX + x, y: sprite.offsetY, width, height: sprite.height })) : null, ...(widget.iconSize ? { display: this.layout[widget.id].display } : {}),
           ...(widget.kind === "uniden_alerts" ? { transparency: this.layout[widget.id].transparency, scale: this.layout[widget.id].scale } : {}),
           ...(widget.opacity ? { opacity: this.layout[widget.id].opacity } : {}),
@@ -705,8 +824,13 @@ export const OnroadLayoutPage = {
     },
     inactiveWidgets() { return this.widgets.filter(({ id, available }) => available !== false &&
       (!this.layout[id].enabled || (this.state.drag?.fromTray && this.state.drag.id === id))) },
+    layoutScreen() { return this.projection ? "projection" : this.state.profile },
     availableProfiles() { return this.state.data?.supportedProfiles || (this.state.data?.activeProfile ? [this.state.data.activeProfile] : []) },
     selectedWidget() { return this.profile?.widgets[this.state.selected] },
+    canRotateWheel() {
+      return wheelRotationAvailable(this.selectedWidget, this.state.profile,
+        this.projection || this.state.data?.metadata?.projection === true)
+    },
     sizeChoice() {
       const kind = this.selectedWidget?.kind
       if (kind === 'network_signal') return { label: 'Style', options: Object.keys(this.selectedWidget.sizes) }
@@ -765,16 +889,25 @@ export const OnroadLayoutPage = {
     stockConfidence() { return this.displayValue("StockConfidenceBallWidget") === "Off" },
   },
   mounted() {
-    if (this.mode === "local") this.feed.start()
+    if (this.mode === "local") { this.feed.start(); loadNavLook() }
     this._stopUnloadGuard = guardUnload(() => this.dirty || this.state.status === "saving")
     // Double-tap zoom stays off across the whole page, app bar included, while a maker page is open.
     if (makerPagesOpen++ === 0) document.documentElement.classList.add("gx-maker-open")
     this.observePinned()
+    this._onOutsideClick = (event) => {
+      const target = event.target
+      if (event.composedPath().includes(this.$el) || !target?.closest ||
+          target.closest(".gx-select-menu, [role='listbox'], [role='dialog'], dialog, .gx-dialog")) return
+      this.deselectWidget()
+    }
+    document.addEventListener("click", this._onOutsideClick)
   },
   updated() { this.observePinned() },
   beforeUnmount() { this.cancelDrag(); this.feed.stop(); this.backdropFeed.stop(); this.artFeed.stop(); this._stopUnloadGuard(); this._pinObserver?.disconnect(); this.unwatchRelease(); this._closeFloating?.()
     if (--makerPagesOpen === 0) document.documentElement.classList.remove("gx-maker-open")
     if (this._onPinScroll) window.removeEventListener("scroll", this._onPinScroll, { capture: true })
+    this._touchHost?.removeEventListener("touchmove", this._touchGuard)
+    if (this._onOutsideClick) document.removeEventListener("click", this._onOutsideClick)
   },
   methods: {
     previewShift(id) {
@@ -788,16 +921,19 @@ export const OnroadLayoutPage = {
       const road = this.roadBounds
       return Math.max(road.x, Math.min(x, road.x + road.width - widgetSize(widget, this.layout[id])[0]))
     },
+    speedOutline() {
+      return this.renderWidgets.find(widget => widget.speedRects)?.outline
+    },
     previewSnapTargets(id) {
-      if (!this.expandedRoad) return snapTargets(this.limitProfile, this.layout, id, key => !this.previewHidden(key))
+      const speed = this.speedOutline()
+      if (!this.expandedRoad) return snapTargets(this.limitProfile, this.layout, id, key => !this.previewHidden(key), speed)
       const widget = this.profile.widgets[id], bounds = widget.bounds || this.profile.bounds, shift = this.previewShift(id)
       const profile = { ...this.profile, widgets: { ...this.profile.widgets, [id]: { ...widget, bounds: { ...bounds, x: bounds.x + shift } } } }
       const layout = Object.fromEntries(Object.entries(this.layout).map(([key, at]) => [key, { ...at, x: this.previewX(key) }]))
-      return snapTargets(profile, layout, id, key => !this.previewHidden(key))
+      return snapTargets(profile, layout, id, key => !this.previewHidden(key), speed)
         .map(target => ({ ...target, value: target.value - (target.axis === "x" ? shift : 0) }))
     },
     switchRow,
-    runtimeWidget(id) { return this.profile?.runtimePreviewWidgets?.includes(id) === true },
     toggleSnap() {
       if (this.state.drag || this.state.layerDrag) return
       this.state.snapEnabled = !this.state.snapEnabled
@@ -820,7 +956,7 @@ export const OnroadLayoutPage = {
       return hidden?.[this.state.profile]?.[id] === true
     },
     visibilityTitle(id, label) {
-      return this.sceneHidden(id) ? label + ' is hidden in this scene. Choose General edit to arrange it.' :
+      return this.sceneHidden(id) ? label + ' is hidden in this scenario. Choose General preview to arrange it.' :
         (this.previewHidden(id) ? 'Show ' : 'Hide ') + label + ' in this preview only'
     },
     togglePreviewVisibility(id) {
@@ -835,6 +971,22 @@ export const OnroadLayoutPage = {
     },
     selectWidget(id) {
       this.state.selected = id
+      this.state.touchArmed = id
+      this.openEditPanel()
+    },
+    // Tapping empty preview space or anywhere outside the editor lets go of the selected widget.
+    deselectWidget() {
+      if (this.state.drag || this.state.layerDrag || (this.state.selected == null && this.state.touchArmed == null)) return
+      this.finishColorEdit()
+      this.state.selected = null
+      this.state.touchArmed = null
+    },
+    previewPointerDown(event) {
+      // Pointer capture retargets the subsequent click to the canvas.
+      if (event.button === 0 && !event.target?.closest?.(".gx-layout__widget")) this.deselectWidget()
+    },
+    openEditPanel() {
+      if (this.state.selected == null) this.state.selected = this.activeWidgets?.[0]?.id || this.widgets?.[0]?.id || null
       this.state.inspectorPanel = "edit"
       this.revealEditPanel()
     },
@@ -896,6 +1048,7 @@ export const OnroadLayoutPage = {
     },
     // Narrow screens pin the save bar and preview; the editor tabs stick just below their measured height.
     observePinned() {
+      this.guardPreviewTouch()
       if (typeof ResizeObserver === "undefined" || !this.$el?.style) return
       this._pinObserver ||= new ResizeObserver(() => {
         for (const [name, ref] of [["--layout-bar-h", "leaveBar"], ["--layout-pin-h", "pinned"]])
@@ -904,6 +1057,8 @@ export const OnroadLayoutPage = {
       // Page-colored fills only appear while a piece is actually pinned, so they never show over the backdrop otherwise.
       if (!this._onPinScroll) {
         this._onPinScroll = () => {
+          const y = window.scrollY
+          if (y > 24 !== this.state.shrunk && (y > 24 || y < 8)) this.state.shrunk = y > 24
           for (const ref of ["leaveBar", "pinned", "sections"]) {
             const element = this.$refs[ref], style = element && getComputedStyle(element)
             const stuck = style?.position === "sticky" && element.getBoundingClientRect().top <= (parseFloat(style.top) || 0) + 1
@@ -922,22 +1077,68 @@ export const OnroadLayoutPage = {
         }
       }
     },
+    // Once a drag owns the finger, the page must not scroll under it.
+    guardPreviewTouch() {
+      const preview = this.$refs.preview
+      if (preview === this._touchHost) return
+      this._touchGuard ||= (event) => { if (this.state.drag?.touch && event.cancelable) event.preventDefault() }
+      this._touchHost?.removeEventListener("touchmove", this._touchGuard)
+      preview?.addEventListener?.("touchmove", this._touchGuard, { passive: false })
+      this._touchHost = preview
+    },
+    clearPendingTouch() {
+      if (this._pendingTouch) clearTimeout(this._pendingTouch.timer)
+      this._pendingTouch = null
+    },
+    promotePendingTouch() {
+      const pending = this._pendingTouch
+      if (!pending) return
+      this._pendingTouch = null
+      this.state.touchArmed = pending.id
+      try { navigator.vibrate?.(10) } catch { }
+      this.startDrag(pending.id, { ...pending, button: 0, preventDefault() { } })
+    },
+    cameraLocked(id) { return this.lockedCameraIds.includes(id) },
+    layerFixed(id) { return this.profile.widgets[id]?.frontmost || this.cameraLocked(id) },
+    // Keeps the locked cameras directly under the frontmost controls, in their current relative order.
+    pinLockedCameras(order, locked) {
+      const front = order.filter(id => this.profile.widgets[id]?.frontmost)
+      return [...order.filter(id => !front.includes(id) && !locked.includes(id)), ...order.filter(id => locked.includes(id)), ...front]
+    },
+    toggleCameraLock(id) {
+      if (!this.editable || this.state.drag || this.state.layerDrag || !this.cameraIds.includes(id)) return
+      if (this.cameraLocked(id)) { this.state.pipUnlockConfirm = id; return }
+      const locked = [...this.lockedCameraIds, id]
+      this.state.pipUnlocked = { ...this.state.pipUnlocked, [id]: false }
+      const order = orderedWidgetIds(this.state.draft, this.state.data.metadata, this.state.profile)
+      const pinned = this.pinLockedCameras(order, locked)
+      if (pinned.every((key, index) => key === order[index])) return
+      const before = clone(this.state.draft)
+      this.state.draft.widgetOrder ||= {}
+      this.state.draft.widgetOrder[this.state.profile] = pinned
+      this.recordChange(before)
+    },
+    cancelCameraUnlock() { this.state.pipUnlockConfirm = null },
+    confirmCameraUnlock() {
+      const id = this.state.pipUnlockConfirm
+      this.state.pipUnlockConfirm = null
+      if (id) this.state.pipUnlocked = { ...this.state.pipUnlocked, [id]: true }
+    },
     reorderLayer(id, target) {
-      if (!this.editable || this.state.drag || id === target ||
-        this.profile.widgets[id]?.frontmost || this.profile.widgets[target]?.frontmost) return
+      if (!this.editable || this.state.drag || id === target || this.layerFixed(id) || this.layerFixed(target)) return
       const order = [...orderedWidgetIds(this.state.draft, this.state.data.metadata, this.state.profile)]
       const from = order.indexOf(id), to = order.indexOf(target)
       if (from < 0 || to < 0) return
-      const before = clone(this.state.draft)
+      const before = clone(this.state.draft), locked = this.lockedCameraIds
       order.splice(from, 1)
       order.splice(to, 0, id)
       this.state.draft.widgetOrder ||= {}
-      this.state.draft.widgetOrder[this.state.profile] = order
+      this.state.draft.widgetOrder[this.state.profile] = this.pinLockedCameras(order, locked)
       this.state.selected = id
       this.recordChange(before)
     },
     startLayerDrag(event, id) {
-      if (!this.editable || this.state.drag || this.state.layerDrag || event.button !== 0 || this.profile.widgets[id]?.frontmost) return
+      if (!this.editable || this.state.drag || this.state.layerDrag || event.button !== 0 || this.layerFixed(id)) return
       this._suppressLayerClick = false
       event.preventDefault()
       event.currentTarget.setPointerCapture(event.pointerId)
@@ -946,7 +1147,7 @@ export const OnroadLayoutPage = {
       this.state.layerDrag = {
         id, pointerId: event.pointerId, target: null, startX: event.clientX, startY: event.clientY,
         x: rect.x, y: rect.y, width: rect.width, offsetX: event.clientX - rect.x, offsetY: event.clientY - rect.y,
-        rows: this.layerWidgets.map(widget => widget.id), before: clone(this.state.draft), moved: false
+        rows: this.layerWidgets.map(widget => widget.id), before: clone(this.state.draft), locked: [...this.lockedCameraIds], moved: false
       }
       this._layerTarget = event.currentTarget
       this.watchRelease()
@@ -987,7 +1188,7 @@ export const OnroadLayoutPage = {
       const tabs = this.$el?.querySelector?.(".gx-layout__sections")?.getBoundingClientRect()
       const row = document.elementFromPoint(clientX, tabs ? Math.max(clientY, tabs.bottom + 6) : clientY)?.closest('[data-layer-id]')
       const target = row?.dataset.layerId
-      if (target && target !== drag.target && !this.profile.widgets[target]?.frontmost) {
+      if (target && target !== drag.target && !this.layerFixed(target)) {
         drag.target = target
         const order = [...orderedWidgetIds(drag.before, this.state.data.metadata, this.state.profile)]
         const from = order.indexOf(drag.id), to = order.indexOf(target)
@@ -995,7 +1196,7 @@ export const OnroadLayoutPage = {
         order.splice(from, 1)
         order.splice(to, 0, drag.id)
         this.state.draft.widgetOrder ||= {}
-        this.state.draft.widgetOrder[this.state.profile] = order
+        this.state.draft.widgetOrder[this.state.profile] = this.pinLockedCameras(order, drag.locked || [])
       }
     },
     // Scrolls while a dragged row is held near the visible edges; the top edge is the bottom of the pinned tabs.
@@ -1063,7 +1264,7 @@ export const OnroadLayoutPage = {
       const history = this.state.history
       history.redo.push(clone(this.state.draft))
       this.state.draft = history.undo.pop()
-      this.state.colorError = this.state.placementError = this.state.notice = ""
+      this.state.colorError = this.state.placementError = this.state.notice = this.state.fileWarning = ""
     },
     redo() {
       if (!this.editable || this.state.drag || !this.canRedo) return
@@ -1071,7 +1272,7 @@ export const OnroadLayoutPage = {
       const history = this.state.history
       history.undo.push(clone(this.state.draft))
       this.state.draft = history.redo.pop()
-      this.state.colorError = this.state.placementError = this.state.notice = ""
+      this.state.colorError = this.state.placementError = this.state.notice = this.state.fileWarning = ""
     },
     resetToStock() {
       if (!this.editable || this.state.drag || !this.stockChanged) return
@@ -1081,11 +1282,41 @@ export const OnroadLayoutPage = {
       this.state.colorError = this.state.placementError = ""
       this.state.notice = "Stock StarPilot colors and both layouts are restored in your draft. Save to apply them."
     },
+    async exportLayoutFile() {
+      if (!this.state.draft || this.state.drag || this.state.layerDrag) return
+      this.state.fileError = this.state.fileWarning = ""
+      try {
+        const screen = this.layoutScreen
+        downloadText(layoutFileName(screen), await encodeLayoutBackup(screen, exportLayout(this.state.draft, screen, this.state.data.metadata)))
+        this.state.notice = LAYOUT_SCREENS[screen] + " layout exported."
+      } catch (error) { this.state.fileError = error.message || "Could not export the layout." }
+    },
+    async importLayoutFile(event) {
+      const file = event.target.files?.[0]
+      event.target.value = ""
+      if (!file || !this.editable || this.state.drag || this.state.layerDrag) return
+      this.state.fileError = this.state.fileWarning = ""
+      try {
+        if (file.size > MAX_LAYOUT_BACKUP_BYTES) throw new Error("Layout file is too large.")
+        const screen = this.layoutScreen, imported = await decodeLayoutBackup(await file.text())
+        const result = importLayout(this.state.draft, this.state.data.defaults, screen, this.state.data.metadata, imported)
+        if (!this.editable || this.layoutScreen !== screen) return
+        const before = clone(this.state.draft)
+        this.state.draft = result.document
+        this.recordChange(before)
+        this.state.fileWarning = importWarning(result)
+        this.state.colorError = this.state.placementError = ""
+        this.state.notice = LAYOUT_SCREENS[screen] + " layout imported into your draft. Save to apply it."
+      } catch (error) { this.state.fileError = error.message || "Could not import the layout." }
+    },
     selectProfile(profile) {
       if (!this.availableProfiles.includes(profile) || this.state.drag) return
       this.state.snapGuides = []
       this.finishColorEdit()
       this.state.profile = profile
+      this.state.fileError = this.state.fileWarning = ""
+      this.state.pipUnlocked = {}
+      this.state.touchArmed = null
       this.state.selected = Object.keys(this.profile.widgets)[0] || null
       this.state.placementError = ""
       if (!this.availableScenes.some(scene => scene.id === this.state.scene)) this.state.scene = "general"
@@ -1150,6 +1381,15 @@ export const OnroadLayoutPage = {
       this.state.notice = ""
       showDraftChange()
     },
+    setWidgetBarAutoHide(enabled) {
+      if (typeof enabled !== 'boolean' || this.state.profile !== 'compact' || !this.editable || this.projection || this.state.drag || this.state.layerDrag) return
+      const before = clone(this.state.draft)
+      if (!enabled) this.state.draft.autoHideWidgetBar = false
+      else delete this.state.draft.autoHideWidgetBar
+      this.recordChange(before)
+      this.state.notice = ''
+      showDraftChange()
+    },
     setNavAutoHide(enabled) {
       if (this.state.profile !== 'compact' || !this.editable || this.projection || this.state.drag || this.state.layerDrag) return
       const before = clone(this.state.draft)
@@ -1168,6 +1408,16 @@ export const OnroadLayoutPage = {
       this.state.notice = ''
       showDraftChange()
     },
+    setMapNorthUp(enabled) {
+      if (this.projection) return this.setProjectionDisplay('mapNorthUp', enabled ? 'On' : 'Off')
+      if (!this.editable || this.state.drag || this.state.layerDrag) return
+      const before = clone(this.state.draft)
+      if (enabled) this.state.draft.mapNorthUp = true
+      else delete this.state.draft.mapNorthUp
+      this.recordChange(before)
+      this.state.notice = ''
+      showDraftChange()
+    },
     setBlindSpotLaneShading(enabled) {
       if (!this.editable || this.projection || this.state.drag || this.state.layerDrag) return
       const before = clone(this.state.draft)
@@ -1178,14 +1428,14 @@ export const OnroadLayoutPage = {
       showDraftChange()
     },
     setBigDisplayPreference(key, value) {
-      if (!['reduceMotion', 'centerSpeedDisplay', 'hideCurrentSpeed'].includes(key)) return
+      if (!['reduceMotion', 'centerSpeedDisplay'].includes(key)) return
       if (this.state.profile !== 'large' || !this.editable || this.projection || this.state.drag || this.state.layerDrag || typeof value !== 'boolean') return
       const before = clone(this.state.draft)
       this.state.draft[key] = value
       if (key === 'centerSpeedDisplay') {
         const widget = this.profile.widgets.current_speed
-        const centered = this.profile.bounds.x + (this.profile.bounds.width - widget.width) / 2
         const speed = this.layout.current_speed
+        const centered = this.profile.bounds.x + (this.profile.bounds.width - widgetSize(widget, speed)[0]) / 2
         speed.x = value ? centered : widget.default.x
       }
       this.recordChange(before)
@@ -1211,10 +1461,21 @@ export const OnroadLayoutPage = {
       this.recordChange(before)
       this.state.notice = ""
     },
-    setShowMaxSpeed(event) {
-      if (!this.editable || this.state.drag || this.state.layerDrag || this.selectedWidget?.kind !== (this.projection ? "cruise_limits" : "current_speed")) return
-      const before = clone(this.state.draft)
-      this.state.draft.showMaxSpeed = event.target.checked
+    setSpeedDisplay(choice) {
+      if (!this.editable || this.state.drag || this.state.layerDrag || this.selectedWidget?.kind !== "current_speed" ||
+        !SPEED_DISPLAY_CHOICES.some(item => item.id === choice)) return
+      const before = clone(this.state.draft), speed = this.layout.current_speed
+      const widget = this.state.data.metadata.profiles[this.state.profile].widgets.current_speed
+      this.state.draft.showMaxSpeed = choice !== "speed"
+      this.state.draft.hideCurrentSpeed = choice === "max"
+      // Move the box with the new choice so what is drawn stays put.
+      const [from, to] = [speedDisplayRect(widget, before), speedDisplayRect(widget, this.state.draft)]
+      if (from && to) {
+        const scale = Number.isInteger(speed.scale) ? speed.scale / 100 : 1
+        speed.x += Math.round(to[0] * scale) - Math.round(from[0] * scale)
+        speed.y += Math.round(to[1] * scale) - Math.round(from[1] * scale)
+      }
+      if (!fitChangedPlacement(this, "current_speed", before)) return
       this.recordChange(before)
       this.state.notice = ""
       showDraftChange()
@@ -1222,12 +1483,7 @@ export const OnroadLayoutPage = {
     setSpeedSources(key, value) {
       if (!this.editable || this.state.drag || this.state.layerDrag || this.selectedWidget?.kind !== "cruise_limits" ||
         !["speedSources", "speedSourcesCard"].includes(key)) return
-      const before = clone(this.state.draft), oldHeight = this.profile.widgets.cruise_limits.height
-      const widgets = this.state.data.metadata.profiles[this.state.profile].widgets
-      const dx = widgets.speed_limit_actions.default.x - widgets.cruise_limits.default.x
-      const gap = widgets.speed_limit_actions.default.y - widgets.cruise_limits.default.y - widgets.cruise_limits.height
-      const sourceGap = widgets.cruise_limits.sourcesExtent?.actionGap ?? gap
-      const oldGap = this.state.draft.speedSources === true ? sourceGap : gap
+      const before = clone(this.state.draft)
       this.state.draft[key] = value === true
       // The card grows with its sources; keep it on screen and clear of the torque bar.
       if (!fitChangedPlacement(this, "cruise_limits", before)) return
@@ -1300,7 +1556,7 @@ export const OnroadLayoutPage = {
         this.state.placementError = ""
       } else {
         Object.assign(position, before.layouts[this.state.profile][this.state.selected])
-        this.state.placementError = "That size would cover Speed limit actions. The last valid size is kept."
+        this.state.placementError = "Invalid widget size"
       }
       event.target.value = position.size
     },
@@ -1317,6 +1573,14 @@ export const OnroadLayoutPage = {
     startDrag(id, event, fromTray = false) {
       if (!this.editable || event.button > 0 || this.state.drag || !Object.hasOwn(this.profile.widgets, id)) return
       if (fromTray && this.profile.widgets[id].available === false) return
+      // Unarmed widgets need a tap or hold before dragging.
+      if (event.pointerType === "touch" && !fromTray && this.state.touchArmed !== id) {
+        this.clearPendingTouch()
+        this._pendingTouch = { id, pointerId: event.pointerId, pointerType: "touch", clientX: event.clientX, clientY: event.clientY }
+        this._pendingTouch.timer = setTimeout(() => this.promotePendingTouch(), HOLD_MS)
+        try { this.$refs.preview?.setPointerCapture?.(event.pointerId) } catch { }
+        return
+      }
       if (fromTray && this.sceneHidden(id)) this.state.scene = "general"
       const point = previewPoint(event, this.$refs.preview.getBoundingClientRect(), this.profile)
       if (!point) return
@@ -1382,7 +1646,7 @@ export const OnroadLayoutPage = {
       } else {
         position.size = previous
         event.target.value = previous
-        this.state.placementError = "That size would cover Speed limit actions. The last valid size is kept."
+        this.state.placementError = "Invalid widget size"
       }
     },
     boxInput(axis, event) {
@@ -1418,6 +1682,17 @@ export const OnroadLayoutPage = {
       const before = clone(this.state.draft)
       this.selectedPosition.opacity = value
       this.recordChange(before, this.state.profile + ":" + this.state.selected + ":opacity")
+    },
+    setWheelRotation(value) {
+      if (!this.editable || this.state.drag || this.state.layerDrag || !this.canRotateWheel ||
+        !this.selectedPosition?.enabled || !["On", "Off"].includes(value)) return
+      const rotate = value === "On"
+      if ((this.selectedPosition.rotate === true) === rotate) return
+      this.finishColorEdit()
+      const before = clone(this.state.draft)
+      this.selectedPosition.rotate = rotate
+      this.recordChange(before)
+      this.state.notice = ""
     },
     setWidgetBackground(value) {
       if (!this.editable || this.state.drag || this.state.layerDrag || !this.selectedWidget?.backgroundToggle) return
@@ -1466,6 +1741,11 @@ export const OnroadLayoutPage = {
       this.state.notice = ""
     },
     moveDrag(event) {
+      const pending = this._pendingTouch
+      if (pending?.pointerId === event.pointerId) {
+        if (Math.hypot(event.clientX - pending.clientX, event.clientY - pending.clientY) >= DRAG_SLOP) this.clearPendingTouch()
+        return
+      }
       const drag = this.state.drag
       if (!drag || drag.pointerId !== event.pointerId) return
       const rect = this.$refs.preview.getBoundingClientRect(), point = previewPoint(event, rect, this.profile)
@@ -1488,6 +1768,8 @@ export const OnroadLayoutPage = {
       // A finger wobbles a few pixels on every tap; only a deliberate move drags the widget.
       if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < DRAG_SLOP) return
       drag.moved = true
+      drag.clientX = event.clientX
+      drag.clientY = event.clientY
       drag.inside = point.x >= 0 && point.y >= 0 && point.x <= this.profile.width && point.y <= this.profile.height
       if (!drag.fromTray || drag.inside) {
         const raw = { x: point.x - drag.offsetX, y: point.y - drag.offsetY }
@@ -1498,7 +1780,8 @@ export const OnroadLayoutPage = {
           // Pushing past an edge parks the widget on it, so snap from where the clamp will leave it.
           const { minX, maxX, minY, maxY } = placementLimits(this.limitProfile, drag.id, this.layout)
           const inside = { x: Math.max(minX, Math.min(maxX, raw.x)), y: Math.max(minY, Math.min(maxY, raw.y)) }
-          const snapped = snapMove({ ...inside, width, height }, drag.targets, snapThreshold(this.profile, rect, event.pointerType))
+          const snapped = snapMove({ ...inside, width, height }, drag.targets, snapThreshold(this.profile, rect, event.pointerType),
+            drag.id === "current_speed" ? this.speedOutline() : null)
           const clamped = clampPlacement(this.limitProfile, drag.id, snapped.x, snapped.y, this.layout)
           if (clamped) {
             next = snapped
@@ -1511,16 +1794,26 @@ export const OnroadLayoutPage = {
       if (drag.fromTray) this.layout[drag.id].enabled = drag.inside
     },
     endDrag(event) {
+      if (this._pendingTouch?.pointerId === event.pointerId) {
+        const { id } = this._pendingTouch
+        this.clearPendingTouch()
+        this.state.touchArmed = id
+        this.state.selected = id
+        this.finishColorEdit()
+        this.openEditPanel()
+        return
+      }
       const drag = this.state.drag
       if (!drag || drag.pointerId !== event.pointerId) return
       this.moveDrag(event)
       if (drag.fromTray && !drag.inside) Object.assign(this.layout[drag.id], drag.before)
       const before = drag.historyBefore, position = this.layout[drag.id]
-      if (!drag.fromTray && !drag.resize && !drag.moved) this.state.inspectorPanel = "edit"
+      if (!drag.fromTray && !drag.resize && !drag.moved) this.openEditPanel()
       this.releaseDrag()
       this.recordChange(before)
     },
     releaseDrag() {
+      this.clearPendingTouch()
       const id = this.state.drag?.pointerId
       this.state.snapGuides = []
       this.state.drag = null
@@ -1559,8 +1852,16 @@ export const OnroadLayoutPage = {
       this.state.colorError = ""
       this.state.notice = "This widget’s colors are reset in your draft. Save to apply them."
     },
+    // Operation Redshift uses the same icon centers as the compact renderer.
+    railTransform(id) {
+      if (this.state.profile !== 'compact' || !['model_confidence','conditional_mode','following_distance'].includes(id)) return
+      const {x,y} = this.layout[id]
+      if (x !== 476 || ![0,80,160].includes(y)) return
+      const scale = id === 'conditional_mode' && this.state.scene === 'cem_lead' ? .78 : .89
+      return 'translate(21 ' + ({0:51,80:37,160:31})[y] + ') scale(' + scale + ') translate(-30 -40)'
+    },
     roadPoints(points) {
-      const r = this.roadBounds
+      const r = this.state.profile === 'compact' ? {...this.roadBounds,width:this.profile.width} : this.roadBounds
       return points.map(([x, y]) => (r.x + x * r.width) + ',' + (r.y + y * r.height)).join(' ')
     },
     roadLabel(id) {
