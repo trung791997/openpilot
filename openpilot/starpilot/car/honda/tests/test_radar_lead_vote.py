@@ -159,6 +159,34 @@ def _armed_lead_policy(monkeypatch):
   monkeypatch.setattr(_radar, "XCP_LEAD_POLICY", True)
 
 
+def _cycle_sm_xcp(pol: BoschALeadPolicy, rad, t: int, *, point_vrel: float, row: dict) -> list:
+  """One cycle the way radard drives it on the car: the XCP row arrives as the cereal xcpRadar message on sm
+  (no set_xcp_snapshot, no /dev/shm file: xcp_path=None)."""
+  sm = _make_sm(t, frame=t // STEP)
+  tgt = SimpleNamespace(stage="measured", ghost=False, latUpdatedNs=t, opTrackId=-1, slot=row["slot"], radarTrackId=row["rtid"],
+                        age=row["age"], flags=row["flags"], dRelM=row["dRel_m"], yRelM=row["yRel_m"], vRelMps=row["vRel_mps"],
+                        axMps2=row["ax_mps2"], kinAgeMs=row["kin_age_ms"], kinUpdatedNs=t, kinChangedNs=t, kinValueChanges=1,
+                        trustAccel=True)
+  sm["xcpRadar"] = SimpleNamespace(monoNs=t, targets=[tgt])
+  sm.recv_frame["xcpRadar"] = t // STEP
+  sm.logMonoTime["xcpRadar"] = t
+  rr = SimpleNamespace(points=[_make_point(22, 30.0, 0.1, point_vrel, measured=True)])
+  rad.lead_prob_filters[0].x = 0.95
+  pol.update_tracks(sm, rr, rad)
+  return pol.leads(sm, rad, 20.0)
+
+
+def test_vote_reads_the_cycle_snapshot_from_sm_not_the_shm_file():
+  # on the car the snapshot is the xcpRadar message; the vote used to re-read /dev/shm (None here) and never fired
+  pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+  rad = _dummy_radar()
+  for step in range(2):
+    t = T0 + step * STEP
+    _cycle_sm_xcp(pol, rad, t, point_vrel=-12.0, row=_xcp_row(t, -2.5))
+  assert pol._xcp_snapshot_now is not None
+  assert rad.tracks[22].cam_vrel == -5.5  # bounded by the vote (min(refs) - margin), not the raw -12.0
+
+
 def test_vote_raises_slow_unpaired_list_measurement_to_min_refs_minus_margin(monkeypatch):
   pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
   rad = _dummy_radar()

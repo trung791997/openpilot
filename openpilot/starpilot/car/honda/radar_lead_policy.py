@@ -250,7 +250,7 @@ class LeadPolicyMixin:
       ref_a = float(vlead.v[0]) - self.v_ego
     ref_b: float | None = None
     best_dd = float("inf")
-    snap = self._read_xcp_snapshot(now_ns, used_boot_clock=now_ns > 0)
+    snap = self._xcp_snapshot_now  # this cycle's snapshot (sm/replay/shm, age-gated at now_ns), the one the pairing uses
     if snap is not None:
       for t in snap.get("targets") or ():
         if t.get("stage") != "measured" or t.get("ghost", False):
