@@ -14,8 +14,15 @@ def icbm_planner_active(CP, params) -> bool:
 
 
 def planner_cp(CP):
-  """Copy for plannerd only; never written back to Params."""
-  cp = CP.as_builder()
+  """Copy for plannerd only; never written back to Params. CP may be a reader (plannerd) or a builder (card's CI.CP
+  after a fresh fingerprint); builders have no as_builder(), and that AttributeError crashed card at startup."""
+  if hasattr(CP, 'as_reader'):  # capnp builder
+    cp = CP.as_reader().as_builder()
+  elif hasattr(CP, 'as_builder'):  # capnp reader
+    cp = CP.as_builder()
+  else:  # opendbc structs dataclass
+    import copy
+    cp = copy.deepcopy(CP)
   cp.openpilotLongitudinalControl = True
   return cp
 
