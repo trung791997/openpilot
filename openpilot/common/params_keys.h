@@ -54,8 +54,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaBoschARadar", {PERSISTENT, BOOL, "1"}},
     {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "0"}},
     {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},
-    {"HondaCivicCluster", {PERSISTENT, BOOL, "0"}},
     {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},
+    {"HondaCivicCluster", {PERSISTENT, BOOL, "0"}},
     {"VisionSignsDsp", {PERSISTENT, BOOL, "0"}},
     {"LeadHandoffBlend", {PERSISTENT, BOOL, "0"}},
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},
@@ -478,6 +478,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"NrdrClarityAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // legacy name of HondaAngleLookaheadMs; kept so an old saved value can be migrated (honda_eps_settings.HONDA_EPS_KEY_RENAMES)
     {"HondaAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Honda angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad). Was NrdrClarityAngleLookaheadMs (migrated once, honda_eps_settings)
     {"DisableSeatbeltCheck", {PERSISTENT, BOOL, "0"}},  // Night Star: card clears seatbeltUnlatched
+    {"HondaEpsOverrideFollow", {PERSISTENT, BOOL, "0"}},  // angle mode: the steering target follows the wheel while the driver presses, capped hand-back after the release
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
