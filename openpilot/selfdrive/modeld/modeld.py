@@ -74,6 +74,7 @@ import uuid
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
+from openpilot.selfdrive.modeld.fill_model_msg import distrust_pose_msg, HANDOVER_DISTRUST_FRAMES
 from openpilot.selfdrive.modeld.clarity_lookahead import clarity_manual_lookahead, lateral_model_times, timed_action_head
 from openpilot.selfdrive.modeld.loop_timing import CatalogInferenceTiming, ModelLoopTiming
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS, ModelConstants, Plan
@@ -587,6 +588,7 @@ def main(demo=False):
 
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
+  pose_distrust_frames = 0  # published cameraOdometry frames left to inflate after a Jetlink handover (issue #305)
   frame_id = 0
   last_vipc_frame_id = 0
   run_count = 0
@@ -775,6 +777,7 @@ def main(demo=False):
     model_execution_time = mt2 - mt1
     if model is jetlink_model and HOOKS.handed_over(model):
       frame_dropped_filter.x = 0.
+      pose_distrust_frames = HANDOVER_DISTRUST_FRAMES
       frame_drop_ratio = 0.
       if model.chestnut:
         receipt_owner.loaded(None, ModelVariant.CHESTNUT)
@@ -868,6 +871,9 @@ def main(demo=False):
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)
+      if pose_distrust_frames > 0:
+        distrust_pose_msg(posenet_send)
+        pose_distrust_frames -= 1
       blendful_send = feedback_message(blendful, model_valid=bool(modelv2_send.valid), model_mono_time=modelv2_send.logMonoTime,
                                        enabled=blendful_enabled)
       receipt_owner.publish(pm, time.monotonic_ns(), remote=HOOKS.runtime if model is jetlink_model else None)

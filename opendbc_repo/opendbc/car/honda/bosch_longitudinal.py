@@ -17,6 +17,13 @@ LongCtrlState = structs.CarControl.Actuators.LongControlState
 # Cars on the ns live gas learner, each with its own calibration; every other car keeps the shared learner.
 GAS_LEARNER_CALIB = {CAR.HONDA_CIVIC_BOSCH: CIVIC_CALIB, CAR.HONDA_CRV_5G: CRV_CALIB}
 
+# Issue #305: after a Jetlink big->small model handover locationd's pitch jumped up to 23 deg in under a second and stayed wrong
+# for over a minute, and the hill term turned it into near-full gas on a flat road. Real grades rarely exceed ~17 % (~10 deg)
+# and rarely change faster than ~2 deg/s, so the pitch used for the hill term is clipped to +-BOSCH_HILL_PITCH_MAX and slew
+# limited to BOSCH_HILL_PITCH_RATE (rad/s). The raw observed pitch (self.pitch) is unchanged and still feeds logging.
+BOSCH_HILL_PITCH_MAX = math.radians(10.0)
+BOSCH_HILL_PITCH_RATE = math.radians(2.0)  # rad/s
+
 BOSCH_BRAKE_FORCE_ON = -0.12
 BOSCH_BRAKE_FORCE_RELEASE = -0.02
 # Bosch-A stop-and-go brake cycling, measured on the Civic (STATUS 263/265, route 0000001f--39b2448f7d). At 2-4 m/s with a command of
@@ -337,6 +344,8 @@ class BoschLongitudinal:
     self.CP = cp
     self.params = params
     self.pitch = 0.0
+    self.hill_pitch = 0.0  # guarded pitch for the hill term (issue #305): clipped and slew limited from self.pitch
+    self.hill_pitch_seeded = False
     self.accel = 0.0
     self.gas = 0.0
     self.bosch_braking = False
@@ -458,9 +467,23 @@ class BoschLongitudinal:
       self.launch_window_s = 0.0
       self.launch_move_s = None
 
+  def _step_hill_pitch(self):
+    """Move hill_pitch toward the observed pitch by at most BOSCH_HILL_PITCH_RATE (update() runs every 2nd control frame),
+    clipped to +-BOSCH_HILL_PITCH_MAX. The first valid observation snaps (still clipped) so a real hill at engage is not ramped."""
+    if not self.pitch_valid:
+      return
+    if not self.hill_pitch_seeded:
+      self.hill_pitch = float(np.clip(self.pitch, -BOSCH_HILL_PITCH_MAX, BOSCH_HILL_PITCH_MAX))
+      self.hill_pitch_seeded = True
+      return
+    step = BOSCH_HILL_PITCH_RATE * 2 * DT_CTRL
+    self.hill_pitch = float(np.clip(self.hill_pitch + np.clip(self.pitch - self.hill_pitch, -step, step),
+                                    -BOSCH_HILL_PITCH_MAX, BOSCH_HILL_PITCH_MAX))
+
   def update(self, CC, CS, accel):
     actuators = CC.actuators
-    hill_brake = math.sin(self.pitch) * ACCELERATION_DUE_TO_GRAVITY
+    self._step_hill_pitch()
+    hill_brake = math.sin(self.hill_pitch) * ACCELERATION_DUE_TO_GRAVITY
     wind_brake_mps2 = get_honda_bosch_wind_brake_mps2(CS.out.vEgo)
     min_gas = self.params.BOSCH_GAS_LOOKUP_BP[0]
     # upper bound = the panda's 3.5 m/s^2 (StarPilot Faster Takeoffs); without it the planner never asks above BOSCH_ACCEL_MAX
@@ -626,7 +649,7 @@ class BoschLongitudinal:
     learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
                    engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid and not self.coast_in and not self.launch_open,
                    gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed, v_ego=CS.out.vEgo,
-                   pitch=self.pitch, at_accel_max=at_accel_max)
+                   pitch=self.hill_pitch, at_accel_max=at_accel_max)
     # Saved values are the learned factors; the applied ones trail them through the filter.
     self.bosch_gas_factor = learner.off_gasfactor  # saved value = the ECON-off slot, whichever slot is active
     self.bosch_gas_factor_econ = learner.econ_gasfactor  # saved separately; None until the ECON-on slot is learned or loaded
@@ -739,7 +762,7 @@ class BoschLongitudinal:
       zero_cmd = gas_off and not self.bosch_braking
     else:
       zero_cmd = True
-    learner.update(CS.out.vEgo, CS.out.aEgo, self.pitch, self.pitch_valid, getattr(CS.out, "steeringAngleDeg", 0.0), no_pedals, zero_cmd)
+    learner.update(CS.out.vEgo, CS.out.aEgo, self.hill_pitch, self.pitch_valid, getattr(CS.out, "steeringAngleDeg", 0.0), no_pedals, zero_cmd)
 
   def _update_coast(self, gas_pedal_force, stopping, long_active, v_ego, driver_pedal, braking, coast_force, gas_force=None):
     """Gas <-> coast hysteresis, the replay's D_M10 (docs/replays/2026-12-09-coast-replay.md). Gas counts as on when openpilot

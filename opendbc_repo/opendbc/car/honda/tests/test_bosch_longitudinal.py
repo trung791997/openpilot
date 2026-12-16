@@ -38,7 +38,8 @@ def test_pitch_observation_retains_odd_frame_sample_for_next_command():
   result = controller.update(cc, cs, 0.0)
   assert result[2] == pytest.approx(math.sin(0.1) * ACCELERATION_DUE_TO_GRAVITY)
   controller.observe_orientation((0.0, -0.1, 0.0))
-  assert controller.update(cc, cs, 0.0)[2] < 0
+  # the hill term follows the new sample, slew limited (issue #305): one tick later it has moved down, not yet negative
+  assert controller.update(cc, cs, 0.0)[2] < result[2]
 
 
 def test_disabled_update_preserves_original_gas_ramp_without_requesting_brakes():

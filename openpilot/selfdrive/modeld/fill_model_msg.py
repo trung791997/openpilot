@@ -8,6 +8,13 @@ SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 
 ConfidenceClass = log.ModelDataV2.ConfidenceClass
 
+# Issue #305: right after a Jetlink big->small handover the small model's history is zeroed (small_reset), so for its next
+# few frames it reports the car as nearly stopped (trans ~0.01-0.07 m/s) with tiny std. locationd fuses that as truth and its
+# pitch jumps by up to 23 deg. Floor the odometry stds for HANDOVER_DISTRUST_FRAMES published frames so the filter ignores them.
+HANDOVER_DISTRUST_FRAMES = 10
+HANDOVER_TRANS_STD = 3.0
+HANDOVER_ROT_STD = 0.5
+
 
 class PublishState:
   def __init__(self):
@@ -174,6 +181,14 @@ def fill_model_msg(msg: capnp._DynamicStructBuilder, net_output_data: dict[str, 
   # raw prediction if enabled
   if SEND_RAW_PRED:
     modelV2.rawPredictions = net_output_data['raw_pred'].tobytes()
+
+def distrust_pose_msg(msg) -> None:
+  """Raise cameraOdometry transStd/rotStd to the handover floors (issue #305). msg.valid is left alone: it feeds
+  deviceMotion.inputsOK, and the odometry is only untrustworthy, not absent."""
+  odo = msg.cameraOdometry
+  odo.transStd = [max(v, HANDOVER_TRANS_STD) for v in odo.transStd]
+  odo.rotStd = [max(v, HANDOVER_ROT_STD) for v in odo.rotStd]
+
 
 def fill_pose_msg(msg: capnp._DynamicStructBuilder, net_output_data: dict[str, np.ndarray],
                   vipc_frame_id: int, vipc_dropped_frames: int, timestamp_eof: int, extrinsics_calibration_seen: bool) -> None:
