@@ -518,6 +518,8 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return lane_change_question(request)
   if key in VEHICLE_BOOL_KEYS:
     return vehicle_question(request)
+  if key == "ICBM":
+    return f"Turn {request.value} ICBM? On stock ACC, openpilot presses the cruise +/- buttons so the set speed follows the planner. Applies the next time you start the car."
   if key == "ToyotaAutoHold":
     return f"Set automatic brake hold to {request.value}? The next startup configures the required brake-hold safety permissions."
   value = f"{request.value} {row.unit}".rstrip()

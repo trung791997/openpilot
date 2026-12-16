@@ -309,6 +309,7 @@ INITIALIZATION = {
     'PID/filter state are constructed together.'),
   'UseStarPilotLongitudinalPlanner': 'Applies when the planner next starts: each choice runs a different planner process with its own subscriptions and state.',
   'HondaBoschCoast': 'Applies on the next drive: the car controller reads this setting once when the car starts.',
+  'ICBM': 'Applies the next time you start the car: the cruise-button caller reads this setting once at startup.',
   'AlphaHondaXcpRadarAssist': 'Applies on the next drive: the reader and radard read this setting once when the car starts.',
   'TurnAssist': ('Applies when driving processes next start: the selected torque controller creates its ' +
     'low-speed feedback controller and filter state at initialization.'),
