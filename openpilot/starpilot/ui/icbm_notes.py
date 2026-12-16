@@ -12,6 +12,10 @@ _NOTES = {
   "ConvergeToSetSpeed": "lets the planned speed reach your set speed sooner; it never goes above your dash set speed.",
   "SetSpeedAssist": "applies only in Experimental mode and only moves the set-speed target.",
   "CoastDownhills": "stops the planner from braking for small downhill overspeed; the set speed sent never exceeds your dash set speed.",
+  "CustomCruise": "a short press steps openpilot's max speed by this much, and ICBM then walks the dash set speed to it, "
+                  "never below 25 mph / 40 km/h. The dash itself moves by the stock 1 mph step meanwhile.",
+  "CustomCruiseLong": "holding a cruise button steps openpilot's max speed by this much, and ICBM then walks the dash set speed to it, "
+                      "never below 25 mph / 40 km/h. The dash itself moves by the stock 5 mph step meanwhile.",
   "DownhillSpeedSurplus": "the surplus is only a planner limit; the dash set speed is never raised above your own.",
 }
 for _name in ("Aggressive", "Standard", "Relaxed"):

@@ -773,7 +773,9 @@ class FeatureSettingsOwner:
     if toyota_cruise_capability(cp) is not None:
       return None
     try:
-      if (cp is None or not cp.carFingerprint or not self.longitudinal_available() or
+      # ICBM: card's VCruiseHelper steps the max speed by these intervals and ICBM walks the dash to it (cruise.py adjust_v_cruise).
+      if (cp is None or not cp.carFingerprint or
+          not (self.longitudinal_available() or icbm_planner_active(cp, self.params)) or
           cp.notCar or cp.passive or cp.dashcamOnly):
         return None
       return (str(cp.carFingerprint), self.longitudinal_available(), bool(cp.pcmCruise and not self.configuration_longitudinal()),

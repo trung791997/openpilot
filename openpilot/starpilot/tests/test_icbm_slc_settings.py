@@ -85,8 +85,8 @@ def test_conditional_and_curve_runtime_gates_pass_with_planner_cp_only():
 # key or group -> unlocked under ICBM (reason). Kept-locked reasons are file:line facts from the trace.
 ICBM_TABLE = {
   'slc': True, 'conditional': True, 'conditional_wheel': True, 'curve': True,
-  'long_plan': True,   # planner choice, ForceStops, personality/jerk/follow, boosts, lead approach/takeoff, SSA, coast downhills
-  'long': False,       # profile documents, traffic, cruise-button steps: need an op-long vehicle capability
+  'long_plan': True,   # planner choice, ForceStops, personality/jerk/follow, boosts, lead approach/takeoff, SSA, coast downhills, cruise-button steps
+  'long': False,       # profile documents, traffic: need an op-long vehicle capability
   'long_output': False,  # actuator output ICBM never sends
 }
 
@@ -107,9 +107,9 @@ def test_icbm_table_keys_alpha_lock():
   open_keys = icbm_open_long_keys()
   unlocked = {'UseStarPilotLongitudinalPlanner', 'ForceStops', 'ForceStopDistanceOffset', 'LeadApproachBuffer', 'FasterLeadTakeoff',
               'ConvergeToSetSpeed', 'SetSpeedAssist', 'CoastDownhills', 'DownhillSpeedSurplus', 'AggressiveFollow', 'StandardJerkDanger',
-              'RelaxedFollowHigh', 'AggressivePersonalityBoostStrength'}
+              'RelaxedFollowHigh', 'AggressivePersonalityBoostStrength', 'CustomCruise', 'CustomCruiseLong'}
   kept_locked = {'ExperimentalEngageAtSetSpeed', 'ExperimentalEngageSpeedMph', 'LowSpeedCruiseOnSet', 'profile:global_acceleration',
-                 'CustomPersonalities', 'TrafficPersonalityBoostStrength', 'longdev:delay', 'CustomCruise'}
+                 'CustomPersonalities', 'TrafficPersonalityBoostStrength', 'longdev:delay'}
   assert unlocked <= open_keys, unlocked - open_keys
   assert not (kept_locked & open_keys)
   rows = tuple(FeatureRow(k, k, 'On', b'1', ('Off', 'On'), available=True) for k in sorted(unlocked | kept_locked))
@@ -125,3 +125,18 @@ def test_icbm_table_keys_alpha_lock():
   for key in unlocked:
     assert icbm_note(key).startswith('With ICBM:'), key
   assert 'StarPilot planner only' not in icbm_note('ForceStops') and '25 mph' in icbm_note('ForceStops')
+
+
+def test_icbm_cruise_step_capability_and_authority_group():
+  """CustomCruise / CustomCruiseLong: the row capability needs ICBM on a stock-ACC Honda; the authority group is long_plan.
+  (The full row snapshot needs the compiled Params library, which this host lacks.)"""
+  from openpilot.starpilot.ui.cruise_steps_feature import _software_group
+  from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
+  with TemporaryDirectory() as t:
+    cp = stock_cp()
+    def owner(icbm):
+      return FeatureSettingsOwner(IcbmParams(Path(t), icbm), lambda group: True, vehicle_fingerprint=lambda: str(cp.carFingerprint),
+                                  vehicle_params=lambda: cp, show_cruise_intervals=True)
+    assert owner(False)._cruise_capability() is None
+    assert owner(True)._cruise_capability() is not None
+    assert _software_group(owner(False)) == 'long' and _software_group(owner(True)) == 'long_plan'

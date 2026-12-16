@@ -151,7 +151,7 @@ def _qualified(ctx: AuthorityContext, group: str, *, params=None) -> bool:
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group == "long_plan":
       # ICBM: plannerd runs both planners as op-long (planner_cp), so the planner-side keys (planner choice, personality, stops,
-      # lead and takeoff, coast downhills, boost) shape the set-speed target. Profile documents, traffic and cruise-step keys stay "long".
+      # lead and takeoff, coast downhills, boost) shape the set-speed target, and the cruise-step rows step the max speed. Profile documents and traffic stay "long".
       from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or icbm_planner_active(cp, params)) and
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)
@@ -471,10 +471,13 @@ def _alpha_long_wheel_labels() -> frozenset[str]:
   return frozenset(label for label, value in wheel.OPTIONS.items() if value in values)
 
 
+ICBM_CRUISE_STEP_KEYS = ("CustomCruise", "CustomCruiseLong")
+
+
 def icbm_open_long_keys() -> frozenset[str]:
   """Planner-side long keys that reach the ICBM set-speed target (plannerd runs as op-long). Everything else on the long
   pages stays Alpha-locked under ICBM: engage-at-set-speed and Low-Speed Cruise Start (cruise.py returns before them),
-  saved profile documents and traffic (op-long capability), cruise-button steps, developer calibration."""
+  saved profile documents and traffic (op-long capability), developer calibration."""
   from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as lead_approach
   from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as lead_takeoff
   from openpilot.starpilot.longitudinal.encouragement import BOOST_STRENGTH_KEYS, KEY as nudge
@@ -484,7 +487,7 @@ def icbm_open_long_keys() -> frozenset[str]:
   suffixes = ("Follow", "FollowHigh", "JerkAcceleration", "JerkDeceleration", "JerkSpeed", "JerkSpeedDecrease", "JerkDanger")
   names = ("Aggressive", "Standard", "Relaxed")
   return frozenset((planner, "ForceStops", "ForceStopDistanceOffset", lead_approach, lead_takeoff, nudge, set_speed_assist,
-                    downhill, SURPLUS_KEY, *(BOOST_STRENGTH_KEYS[name.lower()] for name in names),
+                    downhill, SURPLUS_KEY, *ICBM_CRUISE_STEP_KEYS, *(BOOST_STRENGTH_KEYS[name.lower()] for name in names),
                     *(name + suffix for name in names for suffix in suffixes)))
 
 
@@ -502,6 +505,8 @@ def _alpha_long_rows(page: str, cp, source: tuple[FeatureRow, ...], *, slc_avail
       return False
     if key == SYNC:
       return (row.reason or "").startswith(LONG_MISSING)
+    if icbm and key in ICBM_CRUISE_STEP_KEYS:
+      return False  # the cruise-step rows are on the wheel page: card steps the max speed, ICBM walks the dash
     if (key in (CLOSE, GAP, VOACC_KEY, HOLD_KEY, "conditional:mode", "CustomCruise", "CustomCruiseLong") or
         key.startswith(("conditional:cem:", "long_reset:"))):
       return True
