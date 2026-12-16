@@ -24,7 +24,8 @@ def test_force_stop_setting_switches_the_port(monkeypatch):
   setting['on'] = True
   assert port.create(object(), cp) == 'port'          # Force Stop on
   assert port.create(None, cp) is None                # no params: off
-  assert port.create(object(), cp, icbm_planner=True) is None
+  assert port.create(object(), cp, icbm_planner=True) == 'port'   # ICBM (planned as op-long) gets the port too
+  assert port.create(None, cp, icbm_planner=True) is None
   cp.openpilotLongitudinalControl = False
   assert port.create(object(), cp) is None
 
