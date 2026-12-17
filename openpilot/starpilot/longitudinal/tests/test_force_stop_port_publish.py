@@ -100,13 +100,13 @@ def plan(**changes):
 _ABSENT = object()
 
 
-def build(instance=_ABSENT, *, distance_braking=True, drive_id=DRIVE):
+def build(instance=_ABSENT, *, distance_braking=True, drive_id=DRIVE, planner_cruise_speed=None):
   plan_send = messaging.new_message('longitudinalPlan')
   plan_send.logMonoTime = SOURCE_NS
   plan_send.valid = True
   plan_send.longitudinalPlan.modelMonoTime = MODEL_NS
   return port.companion(plan_send, plan() if instance is _ABSENT else instance, drive_id=drive_id,
-                        distance_braking=distance_braking)
+                        distance_braking=distance_braking, planner_cruise_speed=planner_cruise_speed)
 
 
 class SM(dict):
@@ -170,7 +170,31 @@ def test_every_other_field_stays_default():
   assert hold.departureAlertMonoTime == 0
   assert hold.extraBoostMps2 == 0.0
   assert hold.plannerCruiseSpeed == 0.0
-  assert hold.plannerCruiseSpeedValid is False
+  assert hold.plannerCruiseSpeedValid is False  # no planner_cruise_speed given: not filled, so ICBM gets no cap
+
+
+def test_companion_fills_planner_cruise_speed_and_validity():
+  hold = build(planner_cruise_speed=19.5).starpilotLongitudinalPlan
+  assert hold.plannerCruiseSpeed == pytest.approx(19.5)
+  assert hold.plannerCruiseSpeedValid is True
+
+
+def test_companion_force_stop_cruise_speed_zero_is_valid_zero():
+  hold = build(planner_cruise_speed=0.0).starpilotLongitudinalPlan
+  assert hold.plannerCruiseSpeed == 0.0
+  assert hold.plannerCruiseSpeedValid is True
+
+
+@pytest.mark.parametrize('bad', [float('nan'), float('inf'), -1.0])
+def test_companion_rejects_unusable_cruise_speed(bad):
+  hold = build(planner_cruise_speed=bad).starpilotLongitudinalPlan
+  assert hold.plannerCruiseSpeedValid is False and hold.plannerCruiseSpeed == 0.0
+
+
+def test_companion_cruise_speed_reaches_icbm_cap_reader():
+  from openpilot.starpilot.car.honda.icbm_caller import planner_cruise_cap
+  assert planner_cruise_cap(sm_with(build(planner_cruise_speed=19.5)), NOW) == pytest.approx(19.5)
+  assert planner_cruise_cap(sm_with(build()), NOW) is None
 
 
 def test_distance_braking_consumer_accepts_the_message():
@@ -194,7 +218,7 @@ def test_display_stamp_validation_accepts_the_message():
           sm.logMonoTime['longitudinalPlan'] == sm.logMonoTime['starpilotLongitudinalPlan'])
 
 
-def bare_planner(force_stop_plan):
+def bare_planner(force_stop_plan, planner_cruise_speed=17.0):
   planner = upstream_planner.LongitudinalPlanner.__new__(upstream_planner.LongitudinalPlanner)
   planner.mpc = cast(Any, NS(solve_time=0.0, source=0))
   planner.v_desired_trajectory = np.zeros(13)
@@ -207,6 +231,7 @@ def bare_planner(force_stop_plan):
   planner.set_speed_assist_active = False
   planner.accel_boost_added = 0.0
   planner.force_stop_plan = force_stop_plan
+  planner.planner_cruise_speed = planner_cruise_speed
   planner.update = lambda sm, **kwargs: None
   return planner
 
@@ -243,6 +268,15 @@ def test_port_on_publishes_the_companion_from_the_port_plan():
   assert hold.driveStartMonoTime == DRIVE
   assert hold.modelMonoTime == MODEL_NS
   assert hold.sourcePlanMonoTime == companion.logMonoTime == plan_msg.logMonoTime
+  assert hold.plannerCruiseSpeed == pytest.approx(17.0)
+  assert hold.plannerCruiseSpeedValid is True
+
+
+def test_force_stop_cruise_target_is_zero_when_committed_to_stop():
+  pm = Recorder()
+  bare_planner(plan(), planner_cruise_speed=0.0).publish(fake_sm(), pm, starpilot_plan=(DRIVE, True))
+  hold = pm.sent[1][1].starpilotLongitudinalPlan
+  assert hold.plannerCruiseSpeed == 0.0 and hold.plannerCruiseSpeedValid is True
 
 
 class FakePort:
@@ -321,3 +355,17 @@ def test_plannerd_registers_and_publishes_the_companion_while_the_port_is_on(mon
   assert hold.driveStartMonoTime == drive_now
   assert hold.modelMonoTime == model_now
   assert hold.sourcePlanMonoTime == companion.logMonoTime == plan_msg.logMonoTime
+
+
+def test_plannerd_icbm_planner_publishes_the_cruise_companion_with_the_port_off(monkeypatch):
+  import openpilot.starpilot.car.honda.icbm_planner as icbm_planner
+  monkeypatch.setattr(icbm_planner, 'icbm_planner_active', lambda cp, params: True)
+  monkeypatch.setattr(icbm_planner, 'planner_cp', lambda cp: cp)
+  monkeypatch.setattr(icbm_planner, 'IcbmSubMaster', lambda sm: sm)
+  publish_services, sent, drive_now, _ = _run_main(monkeypatch, force_stop=None)
+  assert 'starpilotLongitudinalPlan' in publish_services
+  names = [service for service, _ in sent]
+  companion = sent[names.index('starpilotLongitudinalPlan')][1]
+  hold = companion.starpilotLongitudinalPlan
+  assert companion.valid is True and hold.driveStartMonoTime == drive_now
+  assert hold.plannerCruiseSpeedValid is True and hold.plannerCruiseSpeed == pytest.approx(17.0)

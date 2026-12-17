@@ -66,3 +66,37 @@ def test_a_pedal_drops_the_plan(field):
 
 def test_a_plan_from_another_model_frame_is_ignored():
   assert drive(lambda sm: committed(sm, stale=True)) == drive()
+
+
+def _cruise_target(plan_for=None, *, edit=None):
+  planner = LongitudinalPlanner(car_params(*CARS['civic']), init_v=V_EGO)
+  for tick in range(5):
+    sm, _ = make_frame(tick)
+    sm['carState'].vCruise = 72.0  # kph set speed
+    if edit is not None:
+      edit(sm)
+    if plan_for is None:
+      planner.update(sm)
+    else:
+      plan, room = plan_for(sm)
+      planner.update(sm, stop_plan=plan, stop_room=room)
+  return planner.planner_cruise_speed, sm['carState'].vCruise
+
+
+def test_planner_cruise_speed_is_the_set_speed_without_a_stop():
+  target, v_cruise_kph = _cruise_target()
+  assert target == pytest.approx(v_cruise_kph / 3.6)
+
+
+def test_planner_cruise_speed_follows_force_stop_profile_and_goes_zero_on_should_stop():
+  target, v_cruise_kph = _cruise_target(lambda sm: committed(sm, ceiling=5.0))
+  assert target == pytest.approx(min(5.0, v_cruise_kph / 3.6))
+  target, _ = _cruise_target(lambda sm: committed(sm, should_stop=True, ceiling=0.4, room=0.1))
+  assert target == 0.0
+
+
+def test_planner_cruise_speed_zero_on_force_decel():
+  def decel(sm):
+    sm['controlsState'].forceDecel = True
+  target, _ = _cruise_target(edit=decel)
+  assert target == 0.0

@@ -108,6 +108,7 @@ class LongitudinalPlanner:
     self.output_a_target = init_a
     self.output_should_stop = False
     self.force_stop_plan = None  # FORCE STOP PORT: the StopPlan acted on this frame, None when there is none
+    self.planner_cruise_speed = None  # m/s: final cruise target of the last update(), published as plannerCruiseSpeed (ICBM reads it)
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
@@ -147,6 +148,16 @@ class LongitudinalPlanner:
       brake=bool(sm['carState'].brakePressed), force_decel=bool(sm['controlsState'].forceDecel))
     self.force_stop_plan = stop
     stop_forcing = bool(stop is not None and stop.forcing)
+    # plannerCruiseSpeed for ICBM: the minimum of every limiter that reaches v_cruise here: the driver set speed (vCruise),
+    # the SLC/cruise ceiling (already folded in above), 0 on forceDecel, and Force Stop's profile speed while it forces a stop
+    # (0 once it commits to should_stop). Limiters that only shape the MPC/e2e accel are NOT included: curve speed (e2e accel
+    # offset), lead following, Coast Downhills allowance (raises, never lowers), takeoff floor, HumanAcceleration cap, Bosch-A shapers.
+    planner_cruise = v_cruise
+    if stop is not None and stop.should_stop:
+      planner_cruise = 0.0
+    elif stop_forcing and stop.speed_ceiling_mps is not None:
+      planner_cruise = min(planner_cruise, max(0.0, float(stop.speed_ceiling_mps)))
+    self.planner_cruise_speed = float(planner_cruise)
 
     if reset_state:
       self.v_desired_filter.x = v_ego
@@ -345,4 +356,5 @@ class LongitudinalPlanner:
     if starpilot_plan is not None:  # FORCE STOP PORT: the minimal companion, only while the port is active
       drive_id, distance_braking = starpilot_plan
       pm.send('starpilotLongitudinalPlan',
-              force_stop_port.companion(plan_send, self.force_stop_plan, drive_id=drive_id, distance_braking=distance_braking))
+              force_stop_port.companion(plan_send, self.force_stop_plan, drive_id=drive_id, distance_braking=distance_braking,
+                                        planner_cruise_speed=self.planner_cruise_speed))

@@ -69,7 +69,7 @@ def resume_floor(plan, a_e2e: float, *, speed: float, v_cruise: float, reset_sta
   return a_e2e
 
 
-def companion(plan_send, plan, *, drive_id: int, distance_braking: bool):
+def companion(plan_send, plan, *, drive_id: int, distance_braking: bool, planner_cruise_speed: float | None = None):
   """The OP planner's starpilotLongitudinalPlan: the force-stop fields from the port's plan, everything else default.
 
   The StarPilot planner publishes this companion to its longitudinalPlan (selfdrive/controls/lib/longitudinal_planner.py
@@ -77,6 +77,9 @@ def companion(plan_send, plan, *, drive_id: int, distance_braking: bool):
   force-stop ones, with the same stamps and the same validity. The hold alert, the distance braking and the display flags
   read it exactly as they read the StarPilot planner's. plan is the StopPlan the planner acted on this frame (None when
   there is none, as in the StarPilot planner's default StopPlan()).
+
+  planner_cruise_speed (m/s) is the OP planner's final cruise target (planner.py update(): set speed, ceiling, forceDecel 0,
+  Force Stop); when finite it fills plannerCruiseSpeed and sets plannerCruiseSpeedValid, which ICBM reads as its lead-free cap.
   """
   import openpilot.cereal.messaging as messaging
   msg = messaging.new_message('starpilotLongitudinalPlan')
@@ -90,6 +93,9 @@ def companion(plan_send, plan, *, drive_id: int, distance_braking: bool):
   hold.forceStopHolding = bool(plan is not None and plan.manual_hold)
   hold.forceStopBraking = bool(plan is not None and distance_braking and plan.forcing and plan.should_stop)
   hold.forceStopEpisodeMonoTime = int(plan.episode_ns) if plan is not None else 0
+  if planner_cruise_speed is not None and math.isfinite(planner_cruise_speed) and planner_cruise_speed >= 0.0:
+    hold.plannerCruiseSpeed = float(planner_cruise_speed)
+    hold.plannerCruiseSpeedValid = True
   return msg
 
 

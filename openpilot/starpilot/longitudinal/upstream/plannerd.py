@@ -57,10 +57,11 @@ def main():
     from openpilot.starpilot.longitudinal.enhanced_stop_braking import eligible as distance_braking_eligible
     force_stop_distance_braking = distance_braking_eligible(CP)
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if conditional is not None else [])
-                           + (['starpilotLongitudinalPlan'] if force_stop is not None else []))
+                           + (['starpilotLongitudinalPlan'] if force_stop is not None or icbm_planner else []))  # ICBM reads plannerCruiseSpeed from it
   stop_inputs = [name for name in force_stop_port.SERVICES if name not in optional] if force_stop is not None else []
   # the takeoff port keys its state on the drive id, so it needs deviceState even with Conditional mode and Force Stop off
-  device_only = ['deviceState'] if takeoff_preferences is not None and 'deviceState' not in optional + stop_inputs else []
+  device_only = (['deviceState'] if (takeoff_preferences is not None or icbm_planner) and 'deviceState' not in optional + stop_inputs
+                 else [])  # icbm_planner: the companion's validity needs the drive id
   unchecked = optional + stop_inputs + device_only
   sm = messaging.SubMaster(native_inputs + unchecked, poll='modelV2',
                            ignore_alive=unchecked, ignore_valid=unchecked, ignore_avg_freq=unchecked)
@@ -116,7 +117,7 @@ def main():
             pm.send('slcState', status)
             if drive_id > 0:
               drive_start_ns = drive_id
-        longitudinal_planner.publish(sm, pm, starpilot_plan=(port_drive_id, force_stop_distance_braking) if force_stop is not None else None)
+        longitudinal_planner.publish(sm, pm, starpilot_plan=(port_drive_id, force_stop_distance_braking) if force_stop is not None or icbm_planner else None)
 
         ldw.update(sm.frame, sm['modelV2'], sm['carState'], sm['carControl'])
         msg = messaging.new_message('driverAssistance')
