@@ -630,6 +630,19 @@ def test_ceiling_lead_speeding_up_raises_one_step_per_hold():
   assert all(ups[k + 1] - ups[k] >= 95 for k in range(len(ups) - 1))  # then one step per raise interval, never a burst
 
 
+def test_ceiling_follows_a_continuously_accelerating_lead():
+  # a lead pulling away from a stop (ramping vLead): the raw ceiling changes every frame, yet the held ceiling must keep up within ~1-2 s
+  sm = _sm_lf(_lf_plan(a_target=0.5, speed_ms=8.0), _lead(d=15.0, v_rel=1.0, v_lead=2.0))
+  sm.d["longitudinalPlan"].speeds = [30.0] * 33
+
+  def lead_fn(i):
+    return _lead(d=15.0 + i * 0.01, v_rel=1.0, v_lead=2.0 + 0.02 * i)  # 2 m/s^2, to 22 m/s over 10 s
+
+  card, log = _drive(sm, lead_fn, 30.0, 1000, v_ego=2.0 + 0.02 * 1000)
+  v_lead_end = 2.0 + 0.02 * 1000
+  assert card.icbm_state.ceiling_ms >= v_lead_end + 1.34 - 2.0 * 2.5  # lags the lead by at most ~2.5 s of its own acceleration, not stuck at the first value
+
+
 def test_ceiling_does_not_chase_one_step_jitter():
   sm = _sm_lf(_lf_plan(a_target=-0.3, speed_ms=21.5), _lead(v_rel=0.0, v_lead=22.0))
 

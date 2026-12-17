@@ -158,8 +158,8 @@ class _State:
     self.lead_aware_ns = -10**18
     self.raise_idle = int(RAISE_MIN_INTERVAL_S / DT_CTRL)  # frames since the last raise step began
     self.raise_goal, self.raise_age, self.set_prev = 0.0, 0, 0.0
-    self.ceiling_ms, self.ceiling_cand, self.ceiling_cand_frames = 0.0, 0.0, 0  # held lead ceiling (0 = none), candidate and its age in frames
-    self.dbg_ceiling_ms = self.dbg_r5_ms = 0.0  # last frame's ceiling and r5 plan target (0 = ceiling mode not active), for replay
+    self.ceiling_ms, self.ceiling_cand, self.ceiling_cand_frames, self.ceiling_dir = 0.0, 0.0, 0, 0  # held ceiling (0 = none), candidate, age, direction
+    self.dbg_ceiling_ms = self.dbg_r5_ms = 0.0  # last frame's ceiling and r5 target, for replay (0: mode idle)
 
 
 def _fresh(sm, now_ns, names=REQUIRED) -> bool:
@@ -240,13 +240,15 @@ def _ceiling_target(state, r5_target, lead_v, plan_min, set_speed, is_metric, ce
     state.ceiling_ms, state.ceiling_cand_frames = raw, 0
   elif abs(raw - held) < step - 1e-6:
     state.ceiling_cand_frames = 0
-  else:
-    if abs(raw - state.ceiling_cand) < 1e-6:
-      state.ceiling_cand_frames += 1
+  else:  # persisted = on the same side of the held value by >= 1 step for the whole hold; a ramping lead keeps resetting an exact-match test
+    direction = 1 if raw > held else -1
+    if direction != state.ceiling_dir or state.ceiling_cand_frames == 0:
+      state.ceiling_dir, state.ceiling_cand, state.ceiling_cand_frames = direction, raw, 1
     else:
-      state.ceiling_cand, state.ceiling_cand_frames = raw, 1
+      state.ceiling_cand = min(state.ceiling_cand, raw) if direction > 0 else max(state.ceiling_cand, raw)  # the conservative end of the window
+      state.ceiling_cand_frames += 1
     if state.ceiling_cand_frames * DT_CTRL >= CEILING_HOLD_S:
-      state.ceiling_ms, state.ceiling_cand_frames = raw, 0
+      state.ceiling_ms, state.ceiling_cand_frames = state.ceiling_cand, 0
   ceil_ms = min(state.ceiling_ms, limit)  # the cap / driver max may have dropped under the held value
   state.dbg_ceiling_ms, state.dbg_r5_ms = ceil_ms, r5_target
   new = ceil_ms
