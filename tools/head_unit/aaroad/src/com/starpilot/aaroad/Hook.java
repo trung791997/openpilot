@@ -58,6 +58,11 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
       return;
     }
     try {
+      KeyFix.install(lpparam.packageName, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("waa: keyfix hook failed: " + t);
+    }
+    try {
       Tile.install(lpparam.packageName, lpparam.classLoader);
     } catch (Throwable t) {
       Xlog.log("aaroad: smartphone tile hook failed: " + t);
@@ -72,6 +77,11 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
       Waa.install(lpparam.packageName, lpparam.processName, lpparam.classLoader);
     } catch (Throwable t) {
       Xlog.log("aaroad: waa hook failed: " + t);
+    }
+    try {
+      Switch.install(lpparam.packageName, lpparam.processName, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("waa: switch hook failed: " + t);
     }
     final Class<?> nfm;
     try {

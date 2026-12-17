@@ -98,6 +98,7 @@ public class WaaService extends Service {
   private volatile boolean running;
   private boolean started;
   private volatile ServerSocket tcpServer;
+  private volatile String pendingBt;
 
   private final Object rfcommLock = new Object();
   private Config config;
@@ -141,6 +142,7 @@ public class WaaService extends Service {
 
   @Override
   public int onStartCommand(Intent intent, int flags, int startId) {
+    SwitchActivity.clearIfComma(this);
     initFileLog();
     startIfConfigured();
     return START_STICKY;
@@ -346,6 +348,15 @@ public class WaaService extends Service {
       logI("waa: TCP listening on " + cfg.ip + ":" + cfg.port);
       while (running) {
         final Socket tcp = ss.accept();
+        try {
+          String pb = pendingBt;
+          if (pb != null) {
+            SwitchActivity.classifyPeer(this, pb, tcp.getInetAddress().getHostAddress());
+            pendingBt = null;
+          }
+        } catch (Throwable t) {
+          logW("waa: switch peer check failed: " + t);
+        }
         logI("waa: TCP accept from " + tcp.getInetAddress().getHostAddress() + ":"
             + tcp.getPort() + " on " + cfg.port);
         Thread t = new Thread(new Runnable() {
@@ -754,6 +765,13 @@ public class WaaService extends Service {
           logI("waa: RFCOMM accept from "
               + maskMac(client.getRemoteDevice() != null
                   ? client.getRemoteDevice().getAddress() : null));
+          try {
+            if (client.getRemoteDevice() != null && client.getRemoteDevice().getAddress() != null) {
+              pendingBt = client.getRemoteDevice().getAddress();
+            }
+          } catch (Throwable t) {
+            logW("waa: remember phone failed: " + t);
+          }
 
           boolean serverWasRegistered;
           boolean activeAfterAccept;
@@ -933,12 +951,12 @@ public class WaaService extends Service {
     }
   }
 
-  private static void logI(String msg) {
+  static void logI(String msg) {
     Log.i(TAG, msg);
     fileLog('I', msg);
   }
 
-  private static void logW(String msg) {
+  static void logW(String msg) {
     Log.w(TAG, msg);
     fileLog('W', msg);
   }
@@ -951,7 +969,7 @@ public class WaaService extends Service {
   // ---- BT event helpers ----
 
   /** Last two bytes only, e.g. "..:AB:CD". */
-  private static String maskMac(String mac) {
+  static String maskMac(String mac) {
     if (mac == null || mac.length() < 5) return "..:??:??";
     return ".." + mac.substring(mac.length() - 6);
   }
@@ -1295,7 +1313,8 @@ public class WaaService extends Service {
     }
   }
 
-  private static boolean commaReachableOnAp() {
+  // IP of the first neighbour on the HU AP (ap0) that answers on port 22 (the comma), or null.
+  static String commaIpOnAp() {
     java.util.ArrayList<String> ips = new java.util.ArrayList<String>();
     BufferedReader r = null;
     try {
@@ -1319,7 +1338,7 @@ public class WaaService extends Service {
       Socket s = new Socket();
       try {
         s.connect(new InetSocketAddress(ips.get(i), 22), 1500);
-        return true;
+        return ips.get(i);
       } catch (Throwable ignored) {
       } finally {
         try {
@@ -1328,7 +1347,11 @@ public class WaaService extends Service {
         }
       }
     }
-    return false;
+    return null;
+  }
+
+  private static boolean commaReachableOnAp() {
+    return commaIpOnAp() != null;
   }
 
   // Cached; re-checked at most every 30 s.
