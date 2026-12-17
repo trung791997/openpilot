@@ -569,6 +569,7 @@ def test_civic_gas_learner_keeps_flat_coast_force():
   cc, cs = inputs(speed=29.0)
   seen = []
   orig_update = controller.civic_learner.update
+
   def spy(*args, **kwargs):
     seen.append((args, kwargs))
     return orig_update(*args, **kwargs)
@@ -778,3 +779,18 @@ def test_legacy_controller_passes_the_planner_accel_to_the_brake():
   assert controller._update_braking(-1.0, False, True)
   controller.accel = 0.05
   assert controller._update_braking(-1.0, True, True)
+
+
+def test_no_coast_learner_without_openpilot_long():
+  # The coast learner treats any pedal-free tick without longActive as a driver coast. That only holds when openpilot owns
+  # longitudinal (stock ACC off). With openpilot long off (stock ACC / ICBM) the car's own throttle and brake would be learned
+  # as coast: replaying two such drives (2026-12-16) through CivicCoastLearner moved C0 0.28 -> 0.12-0.15 and made C2
+  # negative. Lock that no BoschLongitudinal, and so no learner, exists then.
+  from opendbc.car.honda.carcontroller import CarController
+  from opendbc.car.honda.values import DBC
+  cp = CarInterface.get_params(CAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], False, False, False)
+  assert not cp.openpilotLongitudinalControl and not qualified(cp)
+  assert CarController(DBC[cp.carFingerprint], cp).bosch_longitudinal is None
+  cp = CarInterface.get_params(CAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+  controller = CarController(DBC[cp.carFingerprint], cp)
+  assert controller.bosch_longitudinal is not None
