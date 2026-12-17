@@ -29,8 +29,11 @@ New/reset settings use VASM's tune-selected F0.5 policy: trigger 0.85, release
 0.425, rising/falling EMA alpha 0.5/0.15 at 20 Hz, and 0.30 seconds above the
 trigger to confirm. EMA uses source-time deltas. Inference starts every 100 ms
 (10 Hz) and slows down after unusually long inference. Camera left still
-maps to display right. Existing saved confidence values remain overrides;
-release is half the configured trigger. The legacy JSON key `smoothSeconds`
+maps to display right. The trigger stays at 0.85 (release 0.425) whatever
+confidence is saved, because the saved confidence was tuned on run12's scores.
+The saved warning delay (`smoothSeconds`, 0.01-0.5 s) does apply: the DSP
+policy is rebuilt with it whenever it changes. At 10 Hz, 0.1 s is a 1-frame
+confirmation and 0.3 s is 3 frames. The legacy JSON key `smoothSeconds`
 now stores the warning-confirmation duration, shown as “Warning confirmation”
 in settings. Existing saved bytes are not rewritten automatically.
 
