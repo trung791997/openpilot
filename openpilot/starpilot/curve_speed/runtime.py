@@ -79,6 +79,7 @@ class Runtime:
     self.last_ns = 0
     self.last_model_ns = 0
     self.last_valid_ns = 0
+    self.held: tuple[float | None, float, float, str] | None = None
     self.drive_id = 0
     self.was_controlling = False
     self.was_long_active = False
@@ -118,6 +119,7 @@ class Runtime:
     self.last_ns = 0
     self.last_model_ns = 0
     self.last_valid_ns = 0
+    self.held = None
     self.drive_id = drive_id
     self.was_controlling = False
     self.was_long_active = False
@@ -255,7 +257,21 @@ class Runtime:
                      now - frame.model_ns <= MODEL_MAX_AGE_NS and
                      frame.profile.observed_ns == frame.model_ns and
                      frame.model_ns > self.last_model_ns)
+    # The planner can tick without a new model frame. A repeat of the last model frame, with every
+    # other evidence check still passing and inside the existing age/step bounds, carries no new
+    # information: re-publish the last ceiling (the safe direction) instead of dropping it for a tick.
+    repeat = (frame.inputs_fresh and frame.profile is not None and self.held is not None and
+              self.filter.target is not None and type(frame.model_ns) is int and
+              0 < frame.model_ns <= now and frame.model_ns == self.last_model_ns and
+              now - frame.model_ns <= MODEL_MAX_AGE_NS and frame.profile.observed_ns == frame.model_ns and
+              now - self.last_valid_ns <= int(MAX_STEP_SECONDS * 1e9))
+    if repeat:
+      candidate, ceiling, distance, reason = self.held
+      self.pending_hold = True
+      self.pending_target = self.filter.target
+      return self._result(candidate, ceiling, distance, reason, False, now)
     if not valid_profile:
+      self.held = None
       self.clear_ns = 0
       self.cruise_lag = False
       self.watch_until_ns = 0
@@ -276,6 +292,7 @@ class Runtime:
       return self._result(None, None, 0.0, 'stale_or_invalid_evidence', False, now)
     self.last_model_ns = frame.model_ns
     self.last_valid_ns = now
+    self.held = None
     if (not finite_number(frame.cruise_mps) or frame.cruise_mps <= 0 or
         not finite_number(frame.ego_mps) or frame.ego_mps < 0 or
         frame.ego_mps > 100.0 or not finite_number(frame.measured_curvature) or
@@ -399,6 +416,8 @@ class Runtime:
     self.was_brake = frame.brake_pressed
     reason = ('available' if controlling else 'not_binding' if allowed else
               'invalid_learning_document' if not self.document_valid else 'not_eligible')
+    if ceiling is not None:
+      self.held = (candidate, ceiling, envelope.binding_distance_m, reason)
     return self._result(candidate, ceiling, envelope.binding_distance_m, reason, learned, now, learning_reason)
 
   def _result(self, candidate: float | None, ceiling: float | None, distance: float,
