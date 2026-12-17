@@ -365,6 +365,13 @@ XCP_R3_CAP_OFF = True        # R3: during hold/ramp publish min(hold/ramp value,
 XCP_LEAD_TWEAKS = True              # master switch for the lead tweaks inside the armed policy
 XCP_LOW_SIDE_MAX_DV_MPS = 6.0       # T1: a radar target reading LOWER than the list point passes both speed gates up to this far below
                                     #     (lead braking shown 1.05 s / 1.25 s earlier, 2026-12-11 fd t=864 / fe t=842; 10 m/s broke fd t=1743)
+XCP_LOW_SIDE_MODEL_MAX_DV_MPS = 10.0  # T1b: ... up to this far below when the model lead witnesses the camera lag (0 = off). Replay 2026-12-17, owner
+                                    #     route 0000018b seg 21: camera vRel lagged a -3.5..-4 m/s2 lead by 4-8 m/s for 1.5-2 s, XCP and the model lead agreed
+XCP_LOW_SIDE_MODEL_MARGIN_MPS = 1.0   # T1b: the model lead must read at least this much more closing than the camera point
+XCP_LOW_SIDE_MODEL_XCP_TOL_MPS = 3.5  # T1b: ... and XCP may not read more closing than the model lead by more than this
+XCP_LOW_SIDE_MODEL_D_FRAC = 0.2       # T1b: model lead range (x - RADAR_TO_CAMERA) within max(10 m, this * range) of the XCP target range
+XCP_EB1_KEEP_NEARER = True          # EB1: the vision-nearer release does not apply while XCP is no farther than the camera point (it only ever
+                                    #     dropped a MORE closing source there; owner route 0000018b seg 21 lost its pairing 5.4 s before the bookmark)
 XCP_LOW_SIDE_MAX_D_M = 70.0         # T1: ... only for list points at or inside this range (slowdowns the list never confirmed: 10 -> 3 episodes)
 XCP_LEAD_SPEED_FLOOR = True         # T2: a paired lead's ground speed is not published below min(0, measured list ground speed)
                                     #     (negative lead speed at the end of stops: 6 of 6 events on 2026-12-11 down to <= 0.6 s below -0.5 m/s)
@@ -445,6 +452,7 @@ def _xcp_qualifies(
   refuse_key: tuple[Any, Any] | None = None,
   pure_off: bool = False,
   prev_v: float | None = None,
+  model_leads: list[tuple[float, float]] | None = None,
 ) -> tuple[bool, float]:
   """Check XCP Array B assist gates, lateral validity, track ID, and range/velocity consistency."""
   if t.get("stage") != "measured":
@@ -482,6 +490,14 @@ def _xcp_qualifies(
   py = float(point.yRel)
   pv = float(point.vRel)
   low_side_dv = XCP_LOW_SIDE_MAX_DV_MPS if (XCP_LEAD_POLICY and XCP_LEAD_TWEAKS and not pure_off and pd <= XCP_LOW_SIDE_MAX_D_M) else 0.0
+  if low_side_dv > 0.0 and XCP_LOW_SIDE_MODEL_MAX_DV_MPS > low_side_dv and model_leads and xv < pv - low_side_dv:
+    # T1b: XCP reads far more closing than the list point; allow it only when a confident model lead near the XCP range also reads more
+    # closing than the list point and XCP does not read much more closing than that model lead (never adds a pairing that adds less closing)
+    tol_d = max(10.0, XCP_LOW_SIDE_MODEL_D_FRAC * xd)
+    for md, mv in model_leads:
+      if abs(md - xd) <= tol_d and mv <= pv - XCP_LOW_SIDE_MODEL_MARGIN_MPS and xv >= mv - XCP_LOW_SIDE_MODEL_XCP_TOL_MPS:
+        low_side_dv = XCP_LOW_SIDE_MODEL_MAX_DV_MPS
+        break
   dy = abs(xy - py)
   # already locked on this target: exit thresholds (hysteresis, entry thresholds unchanged). hyst_release=None: instant camera-point release (>5 m nearer);
   # the caller (RadarD.update_tracks) passes the persistent camera/vision release decision instead
@@ -616,7 +632,7 @@ def _xcp_near_release_cond(xd: float, pd: float, vision_ds: list[float]) -> bool
   Vision >5 m nearer than XCP releases. The camera point >5 m nearer releases unless that vision lead agrees with XCP (within 5 m): then the
   camera point is the outlier (route B t=1607 and t=1739-1772: bank point 6-9 m nearer than both XCP and vision) and holding XCP is right."""
   vd = min(vision_ds, key=lambda d: abs(d - pd)) if vision_ds else None
-  if vd is not None and (xd - vd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M:
+  if vd is not None and (xd - vd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M and not (XCP_EB1_KEEP_NEARER and xd <= pd):
     return True
   if (xd - pd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M:
     return vd is None or abs(xd - vd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M
@@ -1659,6 +1675,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
     link_keep_ids: set[int] | None = None,
     vision_ds: list[float] | None = None,
     prev_vs: dict[int, float] | None = None,
+    model_leads: list[tuple[float, float]] | None = None,
   ) -> dict[int, dict[str, Any]]:
     if xcp_snapshot is None or not points:
       return {}
@@ -1695,6 +1712,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
           t, point, v_ego, locked_slot_key=locked_sk, dv_grace=bool(dv_grace_ids) and identifier in dv_grace_ids,
           hyst_release=None if release_ids is None else identifier in release_ids,
           refuse_key=refuse_keys.get(identifier) if refuse_keys else None, prev_v=prev_vs.get(identifier) if prev_vs else None,
+          model_leads=model_leads,
         )
         if (
           not ok
@@ -1786,6 +1804,14 @@ class BoschALeadPolicy(LeadPolicyMixin):
     vision_ds: list[float] = []
     if xcp_snapshot is not None and (LEAD_STAB_XCP_HYST or link_keep_on):
       vision_ds = [float(ld.x[0]) - RADAR_TO_CAMERA for ld in sm['modelV2'].leadsV3 if float(ld.prob) >= CAMERA_PROB_MIN]
+    model_leads: list[tuple[float, float]] = []
+    if xcp_snapshot is not None:
+      try:
+        model_leads = [
+          (float(ld.x[0]) - RADAR_TO_CAMERA, float(ld.v[0]) - self.v_ego) for ld in sm['modelV2'].leadsV3 if float(ld.prob) >= CAMERA_PROB_MIN
+        ]
+      except (AttributeError, IndexError, TypeError, ValueError):
+        model_leads = []
     link_keep_ids: set[int] | None = None
     keep_hold_ids: set[int] = set()
     if link_keep_on and xcp_snapshot is not None and locked_slot_keys:
@@ -1847,7 +1873,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
       self._match_xcp_targets_one_to_one(
         points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys, dv_grace_ids=dv_grace_ids, release_ids=release_ids,
         refuse_keys=refuse_keys, link_keep_ids=link_keep_ids, vision_ds=vision_ds,
-        prev_vs=self._lead_policy_prev_vs(),
+        prev_vs=self._lead_policy_prev_vs(), model_leads=model_leads,
       )
       if xcp_snapshot is not None
       else {}

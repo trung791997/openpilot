@@ -1603,6 +1603,7 @@ def test_lead_tweaks_defaults_are_the_replayed_values():
   # replay variant C6_D70 (radar-tracks/work/bm1211/replay, 2026-12-12)
   assert radar_mod.XCP_LOW_SIDE_MAX_DV_MPS == 6.0 and radar_mod.XCP_LOW_SIDE_MAX_D_M == 70.0
   assert radar_mod.XCP_LEAD_SPEED_FLOOR is True
+  assert radar_mod.XCP_LOW_SIDE_MODEL_MAX_DV_MPS == 10.0 and radar_mod.XCP_EB1_KEEP_NEARER is True
 
 
 def test_t2_floor_keeps_the_lead_ground_speed_at_or_above_min_zero_measured_list(monkeypatch):
@@ -1665,6 +1666,58 @@ def test_t1_low_side_gate_accepts_5_lower_inside_70_m_only(monkeypatch):
   assert paired(60.0, 1.0, -8.0) == (False, -1.0)    # 7 m/s lower at 60 m: rejected
   assert paired(60.0, 1.0, 4.0) == (False, -1.0)     # 5 m/s HIGHER: the high side is unchanged
   assert paired(60.0, 1.0, -6.0, tweaks=False) == (False, -1.0)  # switched off: the stock 3 m/s gate
+
+
+def test_t1b_model_witnessed_low_side_gate_accepts_up_to_10_lower_only_with_model_agreement(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
+  # owner route 0000018b seg 21: the camera vRel lagged a hard-braking lead by 4-8 m/s, XCP and the model lead agreed
+  t0 = 760_000_000_000
+
+  def q(d=60.0, v_list=-1.0, x=61.0, vx=-8.5, model=((58.0, -8.0),), **kw):
+    pt = _make_point(22, d, 0.1, v_list, measured=True)
+    tgt = _target(x=x, y=0.1, vx=vx, kin_upd=t0, kin_chg=t0)
+    return _qual(tgt, pt, model_leads=None if model is None else list(model), **kw)[0]
+
+  assert q(model=None) is False                         # 7.5 m/s lower, no model witness: the 6 m/s T1 limit holds
+  assert q(model=()) is False
+  assert q() is True                                    # model lead reads 7 m/s lower than the camera at the XCP range: accepted
+  assert q(model=((80.0, -8.0),)) is False              # model lead is a different object (range)
+  assert q(model=((58.0, -1.5),)) is False              # model lead does not read more closing than the camera
+  assert q(model=((58.0, -3.0),)) is False              # XCP reads 5.5 more closing than the model: contradicts it
+  assert q(vx=-11.5, model=((58.0, -11.0),)) is False   # 10.5 m/s below the list point: past the new limit
+  assert q(d=75.0, x=76.0, model=((73.0, -8.0),)) is False  # outside 70 m: stock gate
+  assert q(vx=-5.5, model=None) is True                 # inside the old T1 limit nothing changed
+
+
+def test_t1b_end_to_end_pairs_with_model_lead_and_not_without(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
+  t0 = 765_000_000_000
+
+  def run(leads):
+    pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+    rad = _dummy_radar()
+    sm = _make_sm(t0, frame=1)
+    sm["modelV2"] = SimpleNamespace(leadsV3=leads)
+    tgt = _target(x=61.0, vx=-8.5, kin_upd=t0, kin_chg=t0)
+    pol.set_xcp_snapshot({"mono_ns": t0, "tracks_by_op_id": {"22": tgt}, "targets": [tgt]})
+    pol.update_tracks(sm, SimpleNamespace(points=[_make_point(22, 60.0, 0.1, -1.0, measured=True)]), rad)
+    return rad.tracks[22]
+
+  lead = SimpleNamespace(prob=0.9, x=[58.0 + radar_mod.RADAR_TO_CAMERA], v=[20.0 - 8.0])  # ego 20 m/s: model vRel -8
+  tr = run([lead])
+  assert tr.xcp_active and abs(tr.vRel - (-8.5)) < 1e-6
+  assert not run([]).xcp_active
+  assert not run([SimpleNamespace(prob=0.3, x=lead.x, v=lead.v)]).xcp_active  # below the camera confidence floor
+
+
+def test_eb1_vision_nearer_release_does_not_drop_an_xcp_target_nearer_than_the_camera_point(monkeypatch):
+  # owner route 0000018b seg 21 t=-5.36: XCP 63.2 m, camera point 66.2 m, model range 54.9 m: the vision-nearer rule released the
+  # target (which then stayed refused) and the lead published the lagging camera value
+  cond = radar_mod._xcp_near_release_cond
+  assert cond(63.2, 66.2, [54.9]) is False
+  assert cond(66.2, 63.2, [54.9]) is True           # XCP farther than the camera point: still released
+  monkeypatch.setattr(radar_mod, "XCP_EB1_KEEP_NEARER", False)
+  assert cond(63.2, 66.2, [54.9]) is True
 
 
 # ---- port improvements over PR #283 (2026-12-16): R2 falls back to the policy-off gate; wider near bound; prev_v reference ----
