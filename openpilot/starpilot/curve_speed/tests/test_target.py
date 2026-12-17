@@ -7,19 +7,27 @@ from openpilot.starpilot.curve_speed.target import CurveProfile, Envelope, Targe
 
 class TestTarget(unittest.TestCase):
   def test_full_profile_selects_binding_apex_and_distance(self):
-    result = evaluate(CurveProfile((0.0, 0.02, 0.01), (0.0, 150.0, 200.0), 100), LearnedCurve(), 30.0)
+    curve = LearnedCurve()
+    result = evaluate(CurveProfile((0.0, 0.02, 0.01), (0.0, 150.0, 200.0), 100), curve, 30.0)
     assert result.binding_distance_m == 150
-    self.assertAlmostEqual(result.speed_mps, math.sqrt((25 * 0.44704) ** 2 + 0.6 * 150))
+    self.assertAlmostEqual(result.speed_mps, math.sqrt(curve.comfort(0.02) / 0.02 + 0.6 * 150))
+    self.assertAlmostEqual(result.speed_mps, 15.0)
     assert evaluate(CurveProfile((0.02,), (2000.0,), 100), LearnedCurve(), 30.0) == Envelope(30.0, 0.0)
 
-  def test_farfield_correction_and_weather_only_lower_envelope(self):
+  def test_no_farfield_inflation_and_weather_only_lower_envelope(self):
     curve = LearnedCurve()
     profile = CurveProfile((0.004,), (30.0,), 100)
     corrected = evaluate(profile, curve, 35.0)
-    expected = math.sqrt(curve.comfort(0.004 * 1.23) / (0.004 * 1.23) + 0.6 * 30)
+    expected = math.sqrt(curve.comfort(0.004) / 0.004 + 0.6 * 30)
     self.assertAlmostEqual(corrected.speed_mps, expected)
     assert evaluate(profile, curve, 35.0, weather_reduction=0.3).speed_mps < corrected.speed_mps
     assert evaluate(CurveProfile((-0.004,), (30.0,), 100), curve, 35.0) == corrected
+
+  def test_far_curve_uses_curvature_as_is(self):
+    curve = LearnedCurve()
+    result = evaluate(CurveProfile((0.006,), (100.0,), 100), curve, 35.0)
+    self.assertAlmostEqual(result.speed_mps, math.sqrt(curve.comfort(0.006) / 0.006 + 0.6 * 100))
+    assert result.binding_distance_m == 100.0
 
   def test_invalid_profile_rejected_before_arithmetic(self):
     for curvatures, distances in [
