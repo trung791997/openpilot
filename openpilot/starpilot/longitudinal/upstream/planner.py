@@ -22,8 +22,7 @@ from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
 from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downhill_speed_error
 from openpilot.starpilot.longitudinal.upstream import force_stop_port
-from openpilot.starpilot.longitudinal.lead_takeoff_op import (_TOTAL_MAX_BP as _A_TOTAL_MAX_BP, _TOTAL_MAX_V as _A_TOTAL_MAX_V,
-                                                              TAKEOFF_ACCEL_MAX, TAKEOFF_TOTAL_BP, TAKEOFF_TOTAL_MAX,
+from openpilot.starpilot.longitudinal.lead_takeoff_op import (TAKEOFF_ACCEL_MAX, TAKEOFF_TOTAL_BP, TAKEOFF_TOTAL_MAX,
                                                               takeoff_cap)
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
