@@ -698,7 +698,8 @@ class LongitudinalPlanner:
     lead_a = self.bosch_a_long.lead(
       lead_one=planner_radar_state.leadOne, lead_two=planner_radar_state.leadTwo, target=float(output_a_target_mpc),
       v_ego=v_ego, stopping=bool(output_should_stop_mpc or self.force_stop_plan.forcing),
-      standstill=bool(sm['carState'].standstill), reset_state=bool(reset_state), fcw=bool(self.fcw))
+      standstill=bool(sm['carState'].standstill), reset_state=bool(reset_state), fcw=bool(self.fcw),
+      driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed))
     extra_boost_model = encouraged_model
     personality_model = output_a_target_e2e
     if boost_blocked or relaxed or traffic_mode is True or self.personality_boost_scale == 0.0:
