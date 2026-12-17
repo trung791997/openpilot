@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from openpilot.starpilot.curve_speed.learning import LearnedCurve, finite_number
-from openpilot.starpilot.curve_speed.target import CurveProfile, TargetFilter, evaluate, MAX_STEP_SECONDS
+from openpilot.starpilot.curve_speed.target import CurveProfile, TargetFilter, evaluate, FLOOR_DEFAULT, MAX_STEP_SECONDS
 
 MODEL_MAX_AGE_NS = 150_000_000
 INPUT_MAX_AGE_NS = 150_000_000
@@ -41,6 +41,7 @@ class Frame:
   brake_pressed: bool
   drive_id: int = 0
   following_lead: bool | None = None
+  steer_saturated: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,7 @@ class Runtime:
     self.document_reason = loaded.reason
     self.enabled = enabled
     self.no_lead = no_lead
+    self.comfort_floor = FLOOR_DEFAULT
     self.filter = TargetFilter()
     self.last_ns = 0
     self.last_model_ns = 0
@@ -308,7 +310,7 @@ class Runtime:
       self.was_long_active = frame.long_active
       return self._result(None, None, 0.0, 'invalid_numeric_input', False, now)
     try:
-      envelope = evaluate(frame.profile, self.curve, frame.cruise_mps)
+      envelope = evaluate(frame.profile, self.curve, frame.cruise_mps, comfort_floor=self.comfort_floor)
     except (ValueError, OverflowError):
       self.filter.reset()
       self.clear_ns = 0
@@ -388,7 +390,7 @@ class Runtime:
                  frame.ego_mps > CRUISING_SPEED and frame.tracking_lead is False and not frame.blinker and
                  now - self.last_lead_ns >= LEAD_CLEAR_NS and
                  now >= self.quiet_until_ns and finite_number(measured_accel) and
-                 not controlling)
+                 not controlling and not frame.steer_saturated)
     learned = False
     if trainable:
       if not self.last_training_ns:
@@ -409,6 +411,7 @@ class Runtime:
                        'learning_indicator_active' if frame.blinker else
                        'learning_feedback_quiet_wait' if now < self.quiet_until_ns else
                        'learning_controller_active' if controlling else
+                       'learning_steer_saturated' if frame.steer_saturated else
                        'learning_settling' if now - self.last_training_ns < TRAINING_SETTLE_NS else
                        'learning' if learned else 'learning_waiting_for_curve')
     self.was_long_active = frame.long_active

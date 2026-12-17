@@ -691,6 +691,15 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
     self.assertFalse(self.params.get_bool("SpeedLimitController"))
     self.assertFalse(self.owner.apply(request))
 
+  def test_curve_comfort_floor_row_is_a_bounded_slider(self):
+    row = self._row("curve", "CurveComfortFloor")
+    self.assertEqual(row.label, "Curve Minimum Cornering Force")
+    self.assertEqual((row.minimum, row.maximum, row.unit, row.default_value), (1.2, 2.5, "m/s²", "1.2"))
+    self.assertAlmostEqual(row.step, 0.1)
+    self.assertIn("Lowest sideways acceleration", row.reason)
+    self.allowed = False
+    self.assertFalse(self._row("curve", "CurveComfortFloor").available)
+
   def test_curve_saved_choices_and_invalid_learning(self):
     hub = self.owner.snapshot("hub", parked=True, system_long=True, lateral_context=True, metric=False)
     self.assertIn("curve", [row.page for row in hub.rows])

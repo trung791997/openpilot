@@ -961,7 +961,12 @@ class SettingsGatewayTest(SettingsGatewayFixture):
     page = self.page("lane_change")
     close = next(i for i, row in enumerate(page["rows"]) if row["label"] == "Close lane-change gap")
     gap = next(i for i, row in enumerate(page["rows"]) if row["label"] == "Lane-change follow gap")
-    self.assertEqual((page["rows"][close]["value"], page["rows"][gap]["value"]), ("Off", "0.75"))
+    self.assertEqual((page["rows"][close]["value"], page["rows"][gap]["value"]), ("On", "0.75"))  # default On since 2026-12-17
+    self.params.put("LaneChangePreferences", {"version": 3, "enabled": True, "minimumSpeedMps": 0,
+                 "onePerSignal": False, "autoLaneChange": False, "autoDelayS": 1.0, "minimumLaneWidthM": 0,
+                 "closeGap": False, "closeGapSeconds": 0.75}, block=True)
+    page = self.page("lane_change")
+    self.assertEqual(page["rows"][close]["value"], "Off")  # an explicitly saved Off reads Off
     self.assertEqual((page["rows"][gap]["minimum"], page["rows"][gap]["maximum"], page["rows"][gap]["step"]),
                      (0.75, 1.0, 0.05))
     intent = self.gateway.preview(page["view"], close, 1, self.session, self.generation)

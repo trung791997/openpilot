@@ -96,14 +96,13 @@ class TestSpPlannerOnlySettings(unittest.TestCase):
     self.assertIn('FasterLeadTakeoff', SP_PARTIAL_KEYS)
     self.assertNotIn('FasterLeadTakeoff', SP_ONLY_KEYS)
     for key in ('ConvergeToSetSpeed', 'GentleCurveSlowdown', 'CustomPersonalities', 'LongitudinalPersonalityProfiles',
-                'LeadApproachBuffer', 'CurveSpeedController', 'CurveSpeedControllerNoLead',
-                'lane_change:close_gap', 'lane_change:close_gap_seconds',
+                'LeadApproachBuffer', 'CurveSpeedController', 'CurveSpeedControllerNoLead', 'CurveComfortFloor',
                 'GreenLightAlert', 'LeadDepartingAlert', 'AggressivePersonalityBoost', 'TrafficPersonalityBoost',
                 'RelaxedPersonalityBoostStrength', 'AggressivePersonalityBoostStrength', 'StandardFollow',
                 'RelaxedJerkSpeedDecrease', 'AggressiveJerkDanger'):
       self.assertIn(key, SP_ONLY_KEYS)
     for key in ('ForceStops', 'SetSpeedAssist', 'UseStarPilotLongitudinalPlanner', 'TrafficFollow', 'CoastDownhills',
-                'DownhillSpeedSurplus', 'PulseGlideSpeedDelta'):
+                'DownhillSpeedSurplus', 'PulseGlideSpeedDelta', 'lane_change:close_gap', 'lane_change:close_gap_seconds'):
       self.assertNotIn(key, SP_ONLY_KEYS)
 
 
