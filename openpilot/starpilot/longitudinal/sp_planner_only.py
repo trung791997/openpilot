@@ -26,14 +26,14 @@ SP_ONLY_KEYS = frozenset((
   *(key for name in NAMES for key in SCALARS[name]),
   "LeadApproachBuffer",
   "CurveSpeedController", "CurveSpeedControllerNoLead",
-  "PulseGlideSpeedDelta",
   "lane_change:close_gap", "lane_change:close_gap_seconds",
   "GreenLightAlert", "LeadDepartingAlert",
 ))
 SP_PARTIAL_KEYS = frozenset({"FasterLeadTakeoff"})
-# Wheel button actions that only the StarPilot planner performs; their stored
+# Wheel button actions that only the StarPilot planner performs (Force coast 2 and Pulse and glide 14 run on the upstream planner
+# too, via upstream/wheel_coast_port.py); their stored
 # numbers and apply mapping stay unchanged, only the displayed label gains a suffix.
-SP_ONLY_BUTTON_ACTIONS = frozenset({2, 6, 7, 14})
+SP_ONLY_BUTTON_ACTIONS = frozenset({6, 7})
 
 
 def starpilot_planner_selected(params) -> bool:
