@@ -546,11 +546,13 @@ class HondaBoschALongEnhancement:
     return self._need_floor.step((lead_one, lead_two), v_ego, self.emergency, target)
 
   def lead(self, *, lead_one, lead_two, target: float, v_ego: float, stopping: bool, standstill: bool,
-           reset_state: bool, fcw: bool, floor: bool = True, driver_override: bool = False) -> float:
+           reset_state: bool, fcw: bool, floor: bool = True, ttc_floor: bool = True,
+           driver_override: bool = False) -> float:
     """Shape the lead MPC candidate only (before min(candidates)): the Stock Brake Feel law from this method's own previous
     output (`lead_prev`, not the published target), then the need floor when `floor`. e2e and cruise braking never pass
     through it (d2 t1297.6 red-light let-off, 2026-11-15). `stopping` covers should-stop and force stop;
-    upstream/planner.py passes floor=False (it never ran the need floor)."""
+    upstream/planner.py passes floor=False (it never ran the need floor). `ttc_floor` gates the TTC brake floor on its own,
+    so the upstream planner gets it too; it is off while `driver_override` (gas or brake pressed), `fcw`, stopping or emergency."""
     target = float(target)
     if reset_state or standstill:
       self.reset_lead()
@@ -573,7 +575,7 @@ class HondaBoschALongEnhancement:
     if floor:
       out = self.need_floor(lead_one=lead_one, lead_two=lead_two, target=out, v_ego=v_ego, reset_state=reset_state)
     self.lead_prev = float(out)  # the law's own state stays pre-TTC-floor, so the floor never feeds back into the cap
-    if (floor and TTC_FLOOR_ENABLED and self.stock_feel and not self.emergency and not stopping and not driver_override
+    if (ttc_floor and TTC_FLOOR_ENABLED and self.stock_feel and not self.emergency and not stopping and not driver_override
         and not fcw):
       return ttc_floor_target(leads, out)
     return self.lead_prev

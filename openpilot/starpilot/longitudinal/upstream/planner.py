@@ -263,7 +263,8 @@ class LongitudinalPlanner:
       lead_a = self.bosch_a_long.lead(
         lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo, target=float(output_a_target_mpc),
         v_ego=v_ego, stopping=bool(output_should_stop_mpc or stop_forcing), standstill=bool(sm['carState'].standstill),
-        reset_state=bool(reset_state), fcw=bool(self.fcw), floor=False)
+        reset_state=bool(reset_state), fcw=bool(self.fcw), floor=False,
+        driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed))
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
     # Deliberate deviation from commaai #39097 (e2e always in the min): chill gating kept, owner decision 2026-12-09.

@@ -1,4 +1,6 @@
 """TTC-gated brake floor (honda_bosch_a_long.ttc_floor_target and its wiring in lead()): pure python, replay-only behavior."""
+import ast
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -88,7 +90,7 @@ def test_flag_off_is_baseline(monkeypatch):
   assert call(p, at_ttc(5.0), -1.2) == pytest.approx(-1.2)
 
 
-@pytest.mark.parametrize('kw', [{'driver_override': True}, {'stopping': True}, {'fcw': True}, {'floor': False}])
+@pytest.mark.parametrize('kw', [{'driver_override': True}, {'stopping': True}, {'fcw': True}, {'ttc_floor': False}])
 def test_inactive_with_pedal_stopping_fcw_nofloor(monkeypatch, kw):
   p = make(monkeypatch)
   assert call(p, at_ttc(5.0), -1.2, **kw) == pytest.approx(-1.2)
@@ -105,3 +107,28 @@ def test_inactive_without_lead_or_when_reset(monkeypatch):
   p = make(monkeypatch)
   assert call(p, None, -1.2) == pytest.approx(-1.2)
   assert call(p, at_ttc(5.0), -1.2, reset_state=True) == pytest.approx(-1.2)
+
+
+def test_applies_with_need_floor_off(monkeypatch):
+  # upstream planner call shape: floor=False (no need floor) must still get the TTC floor
+  p = make(monkeypatch)
+  assert call(p, at_ttc(5.0), -1.2, floor=False, ttc_floor=True) == pytest.approx(-1.5)
+  assert call(p, at_ttc(5.0), -1.2, floor=False) == pytest.approx(-1.5)  # ttc_floor defaults on
+
+
+def test_driver_override_blocks_with_need_floor_off(monkeypatch):
+  p = make(monkeypatch)
+  assert call(p, at_ttc(5.0), -1.2, floor=False, driver_override=True) == pytest.approx(-1.2)
+
+
+def test_upstream_planner_passes_driver_override_and_fcw():
+  src = Path(hb.__file__).parent / 'upstream' / 'planner.py'
+  calls = [n for n in ast.walk(ast.parse(src.read_text()))
+           if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'lead'
+           and isinstance(n.func.value, ast.Attribute) and n.func.value.attr == 'bosch_a_long']
+  assert len(calls) == 1
+  kws = {k.arg: k.value for k in calls[0].keywords}
+  assert isinstance(kws['floor'], ast.Constant) and kws['floor'].value is False
+  assert 'driver_override' in kws and 'fcw' in kws
+  text = ast.unparse(kws['driver_override'])
+  assert 'gasPressed' in text and 'brakePressed' in text
