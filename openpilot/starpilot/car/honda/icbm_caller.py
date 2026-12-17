@@ -30,6 +30,10 @@ LEAD_FREE_CURVE_DIP_CAP_MS = 2.0 * CV.MPH_TO_MS  # a plan minimum more than this
 LEAD_FREE_CURVE_DIP_REF_MS = 1.0  # m/s; ... that stays lead-aware unless the lead or ego speed explains it (plan min within this of min(vLead, vEgo))
 RAISE_DEADBAND_STEPS = 1.0  # a raise needs the target more than this many grid steps above the set speed (up only, decreases are immediate)
 RAISE_MIN_INTERVAL_S = 1.0  # at most one raise step per this long (Icbm already waits 1.0 s after a decrease; a step lands 0.15-0.42 s after its press)
+CEILING_MODE = True  # behind a lead, stock ACC's radar follows the lead itself: ICBM sets a ceiling above it instead of tracking the plan
+CEILING_MARGIN_MPH = 3.0  # ceiling = round_up_to_grid(vLead + margin); replay-tuned within 2-5 mph
+CEILING_HOLD_S = 1.0  # the ceiling moves only when the new value differs by >= 1 grid step and has persisted this long
+CEILING_PLAN_DROP_MS = 2.0 * CV.MPH_TO_MS  # plan minimum this far under vLead (stop, curve, cut-in): drop at once to min(ceiling, plan target)
 RAISE_GOAL_TIMEOUT_S = 2.0  # a raise step whose press never showed on the cluster is dropped after this long, then re-evaluated
 
 
@@ -136,7 +140,9 @@ def planner_target(sm, CS, ceiling_kph: float, now_ns: int | None = None, allow_
   model = sm["modelV2"] if _fresh(sm, now_ns, ("modelV2",)) else None
   model_v_ego = float(model.velocity.x[0]) if model is not None and len(model.velocity.x) else None
   closing = closing_target_in_path((lead_one, lead_two), model.leadsV3 if model is not None else None, float(CS.vEgo), model_v_ego)
-  debug = {"launch_target_ms": launch, "lead_one": lead_one, "closing": closing, "lead_distance_m": lead_distance_m,
+  lead_v_ms = float(lead_one.vLead) if lead_ok and math.isfinite(float(getattr(lead_one, "vLead", float("nan")))) else None
+  debug = {"lead_v_ms": lead_v_ms, "plan_min_ms": min(plan_speeds) if plan_speeds else None,
+           "launch_target_ms": launch, "lead_one": lead_one, "closing": closing, "lead_distance_m": lead_distance_m,
                "lead_rel_speed_ms": lead_rel_speed_ms, "planner_term_ms": planner_term, "a_target": a_target, "planner_cruise_ms": cap, "lead_free": lead_free,
                "closing_no_raise": closing_no_raise, "gap_close": gap_close, "plan_dip": plan_dip}
   return normal, lead_present, debug
@@ -152,6 +158,8 @@ class _State:
     self.lead_aware_ns = -10**18
     self.raise_idle = int(RAISE_MIN_INTERVAL_S / DT_CTRL)  # frames since the last raise step began
     self.raise_goal, self.raise_age, self.set_prev = 0.0, 0, 0.0
+    self.ceiling_ms, self.ceiling_cand, self.ceiling_cand_frames = 0.0, 0.0, 0  # held lead ceiling (0 = none), candidate and its age in frames
+    self.dbg_ceiling_ms = self.dbg_r5_ms = 0.0  # last frame's ceiling and r5 plan target (0 = ceiling mode not active), for replay
 
 
 def _fresh(sm, now_ns, names=REQUIRED) -> bool:
@@ -208,8 +216,45 @@ def _shape(state, CS, CC, normal, lead_present, dbg, set_speed, is_metric, ceili
   target = target if cap is None else min(target, cap)
   if dbg.get("closing_no_raise", False) and set_speed > 0.0:  # a closing lead: no path (launch, floor, lead-free, plan) raises the set speed
     target = min(target, set_speed)
+  state.dbg_ceiling_ms = state.dbg_r5_ms = 0.0
+  lead_v, plan_min = dbg.get("lead_v_ms"), dbg.get("plan_min_ms")
+  if CEILING_MODE and lead_present and lead_v is not None and set_speed > 0.0:
+    target = _ceiling_target(state, target, lead_v, plan_min, set_speed, is_metric, ceiling_ms, dbg)
+  else:
+    state.ceiling_ms, state.ceiling_cand_frames = 0.0, 0
   free = launch_level if state.launch_active else boost if floor > 0.0 else 0.0  # launch / gas-release levels stay unlimited
   return _limit_raise(state, target, set_speed, is_metric, free=free, limit=lead_present)
+
+
+def _ceiling_target(state, r5_target, lead_v, plan_min, set_speed, is_metric, ceiling_ms, dbg):
+  """Lead ceiling: round_up_to_grid(vLead + margin), clamped to the driver max, the planner cruise cap and the lead-free launch target.
+  Hysteresis: it moves only to a value >= 1 grid step away that persisted CEILING_HOLD_S. A plan minimum under vLead - 2 mph (stop, curve,
+  cut-in) drops at once to min(ceiling, r5 target). Closing / gap < 1.5 s holds still never raise above the set speed."""
+  step = CV.KPH_TO_MS if is_metric else CV.MPH_TO_MS
+  limit = min(ceiling_ms, dbg["launch_target_ms"])
+  cap = dbg.get("planner_cruise_ms")
+  limit = limit if cap is None else min(limit, cap)
+  raw = min(math.ceil((lead_v + CEILING_MARGIN_MPH * CV.MPH_TO_MS) / step - 1e-6) * step, limit)
+  held = state.ceiling_ms
+  if held <= 0.0:
+    state.ceiling_ms, state.ceiling_cand_frames = raw, 0
+  elif abs(raw - held) < step - 1e-6:
+    state.ceiling_cand_frames = 0
+  else:
+    if abs(raw - state.ceiling_cand) < 1e-6:
+      state.ceiling_cand_frames += 1
+    else:
+      state.ceiling_cand, state.ceiling_cand_frames = raw, 1
+    if state.ceiling_cand_frames * DT_CTRL >= CEILING_HOLD_S:
+      state.ceiling_ms, state.ceiling_cand_frames = raw, 0
+  ceil_ms = min(state.ceiling_ms, limit)  # the cap / driver max may have dropped under the held value
+  state.dbg_ceiling_ms, state.dbg_r5_ms = ceil_ms, r5_target
+  new = ceil_ms
+  if plan_min is not None and plan_min < lead_v - CEILING_PLAN_DROP_MS:
+    new = min(ceil_ms, r5_target)
+  if dbg.get("closing_no_raise", False) or dbg.get("gap_close", False):
+    new = min(new, set_speed)
+  return new
 
 
 def _limit_raise(state, target, set_speed, is_metric, free=0.0, limit=True):

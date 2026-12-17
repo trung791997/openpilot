@@ -1,3 +1,4 @@
+import math
 from types import SimpleNamespace
 
 from opendbc.car.structs import car
@@ -586,3 +587,88 @@ def test_raise_goal_cleared_when_the_cluster_steps_down():
   assert got == 75.0 * KPH
   assert ic_mod._limit_raise(st, 70.0 * KPH, 75.0 * KPH, True) == 70.0 * KPH
   assert st.raise_goal == 0.0
+
+
+# ---- ceiling mode: behind a lead the set speed is a ceiling above the lead, not a tracker of the plan ----
+def _ceil_kph(v_lead_ms, margin_mph=3.0):
+  return math.ceil((v_lead_ms + margin_mph * 0.44704) * 3.6 - 1e-6)
+
+
+def _drive(sm, lead_fn, dash_kph, frames, ceiling_kph=100.0, v_ego=22.0):
+  """Closed loop at 100 Hz with an ideal dash: a press moves the dash one grid step on the next frame."""
+  card, dash, log = _card(sm), dash_kph, []
+  for i in range(frames):
+    sm.d["radarState"] = SimpleNamespace(leadOne=lead_fn(i), leadTwo=SimpleNamespace(present=False))
+    cs = _cs(cluster_kph=dash, ceiling_kph=ceiling_kph)
+    cs.vEgo = v_ego
+    update(card, cs, _cc(), NOW)
+    b = card.CI.CS.icbm_send_button
+    dash += 1.0 if b == INCREASE else -1.0 if b == DECREASE else 0.0
+    log.append((b, dash, card.CI.CS.icbm_v_target))
+  return card, log
+
+
+def test_ceiling_steady_lead_settles_then_no_presses():
+  sm = _sm_lf(_lf_plan(a_target=-0.3, speed_ms=21.5), _lead(v_rel=0.0, v_lead=22.0))
+  _, log = _drive(sm, lambda i: _lead(v_rel=0.0, v_lead=22.0), 80.0, 2000)
+  assert _ceil_kph(22.0) - 1.0 <= log[-1][1] <= _ceil_kph(22.0)  # the raise deadband (> 1 step) leaves it one step under the ceiling at most
+  assert all(b == 0 for b, _, _ in log[-1000:])  # settled: no presses in the last 10 s
+
+
+def test_ceiling_lead_speeding_up_raises_one_step_per_hold():
+  sm = _sm_lf(_lf_plan(a_target=-0.3, speed_ms=21.5), _lead(v_rel=0.0, v_lead=22.0))
+  t_change = 1500
+
+  def lead_fn(i):
+    return _lead(v_rel=0.0, v_lead=22.0 + (3.0 / 3.6 if i >= t_change else 0.0))
+
+  _, log = _drive(sm, lead_fn, 85.0, 1500 + 800)
+  new = _ceil_kph(22.0 + 3.0 / 3.6)
+  assert new == 88.0 and new - 1.0 <= log[-1][1] <= new
+  ups = [i for i in range(1, len(log)) if log[i][1] > log[i - 1][1]]
+  assert len(ups) == 2 and all(i >= t_change + 100 for i in ups)  # the ceiling waits CEILING_HOLD_S before it moves
+  assert all(ups[k + 1] - ups[k] >= 95 for k in range(len(ups) - 1))  # then one step per raise interval, never a burst
+
+
+def test_ceiling_does_not_chase_one_step_jitter():
+  sm = _sm_lf(_lf_plan(a_target=-0.3, speed_ms=21.5), _lead(v_rel=0.0, v_lead=22.0))
+
+  def lead_fn(i):  # flips the raw ceiling by a step every 0.4 s
+    return _lead(v_rel=0.0, v_lead=22.0 + (0.4 if (i // 40) % 2 else 0.0))
+
+  _, log = _drive(sm, lead_fn, 85.0, 2000)
+  assert all(b == 0 for b, _, _ in log[300:])
+
+
+def test_ceiling_plan_stop_drops_immediately():
+  plan = _lf_plan(a_target=-2.0, speed_ms=8.0)  # plan minimum far under vLead - 2 mph: a stop or a curve, not the lead
+  sm = _sm_lf(plan, _lead(v_rel=0.0, v_lead=22.0))
+  card, log = _drive(sm, lambda i: _lead(v_rel=0.0, v_lead=22.0), 85.0, 30)
+  assert DECREASE in [b for b, _, _ in log[:10]] and log[-1][2] < 85.0  # icbm_v_target is in kph
+  assert card.icbm_state.dbg_ceiling_ms > log[-1][2] * KPH  # the plan drop, not the ceiling, set this target
+
+
+def test_ceiling_holds_win_never_raise():
+  for lead_fn, v_ego in ((lambda i: _lead(d=60.0, v_rel=-3.0, v_lead=19.0), 22.0),  # closing
+                         (lambda i: _lead(d=20.0, v_rel=0.0, v_lead=22.0), 22.0)):  # 0.9 s gap
+    sm = _sm_lf(_lf_plan(a_target=-0.3, speed_ms=21.5), lead_fn(0))
+    _, log = _drive(sm, lead_fn, 70.0, 600, v_ego=v_ego)
+    assert all(b != INCREASE for b, _, _ in log)
+
+
+def test_ceiling_clamped_to_driver_max_and_planner_cap():
+  sm = _sm_lf(_lf_plan(a_target=0.2, speed_ms=29.0), _lead(d=80.0, v_rel=8.0, v_lead=30.0))
+  _, log = _drive(sm, lambda i: _lead(d=80.0, v_rel=8.0, v_lead=30.0), 80.0, 1500, ceiling_kph=100.0)
+  assert log[-1][1] <= 90.0  # planner cap 25 m/s = 90 kph, under the 100 driver max
+  sm.d["starpilotLongitudinalPlan"] = SimpleNamespace(plannerCruiseSpeed=40.0, plannerCruiseSpeedValid=True)
+  _, log = _drive(sm, lambda i: _lead(d=80.0, v_rel=8.0, v_lead=30.0), 80.0, 1500, ceiling_kph=95.0)
+  assert log[-1][1] <= 95.0
+
+
+def test_ceiling_mode_leaves_the_no_lead_path_unchanged(monkeypatch):
+  def trace():
+    sm = FakeSM(_plan(26.0))
+    return _drive(sm, lambda i: SimpleNamespace(present=False), 80.0, 600, ceiling_kph=100.0)[1]
+  on = trace()
+  monkeypatch.setattr(ic_mod, "CEILING_MODE", False)
+  assert on == trace()
