@@ -6,7 +6,8 @@ _NOTES = {
   "ForceStops": ("slows the set speed toward the stop, only down to 25 mph / 40 km/h, and never stops the car; stock ACC does the braking. "
                + "Works on either planner."),
   "ForceStopDistanceOffset": "moves where the set speed is slowed toward, not where the car stops; the car is never stopped.",
-  "UseStarPilotLongitudinalPlanner": "chooses which planner computes the set-speed target. Enhanced Stops works on either planner.",
+  "UseStarPilotLongitudinalPlanner": ("is ignored while ICBM is active: the StarPilot planner always computes the set-speed target "
+                                     + "(the saved choice applies again without ICBM). Enhanced Stops works on either planner."),
   "LeadApproachBuffer": "lowers the set speed earlier when closing on a slower lead; stock ACC still sets the actual gap.",
   "FasterLeadTakeoff": "raises the set speed sooner when a lead pulls away; stock ACC still limits acceleration.",
   "ConvergeToSetSpeed": "lets the planned speed reach your set speed sooner; it never goes above your dash set speed.",

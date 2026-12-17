@@ -1519,7 +1519,7 @@ class FeatureSettingsOwner:
       title = "Traffic Profile"
       rows.append(self._number_row(BOOST_KEYS["traffic"], "End to End Boost Strength",
                                    configurable and system_long and self.authority("long") and
-                                   self._value(PLANNER_SELECTION_KEY)[0] == "1", level=SettingLevel.ADVANCED))
+                                   starpilot_planner_selected(self.params), level=SettingLevel.ADVANCED))
       rows.extend(self.traffic_profiles.rows(configurable, system_long, repair_allowed=parked))
       for category in PRESETS:
         rows.append(FeatureRow("", category.title(), ""))
@@ -1531,7 +1531,7 @@ class FeatureSettingsOwner:
       name = page.title()
 
       boost = self._number_row(BOOST_STRENGTH_KEYS[page], "End to End Boost Strength",
-                               allowed and self._value(PLANNER_SELECTION_KEY)[0] == "1", level=SettingLevel.ADVANCED)
+                               allowed and starpilot_planner_selected(self.params), level=SettingLevel.ADVANCED)
       if boost.source is None:
         legacy = self._finite(self._raw(BOOST_KEYS[page]))
         if legacy is not None:

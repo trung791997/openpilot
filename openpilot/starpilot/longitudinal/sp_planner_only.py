@@ -7,7 +7,7 @@ are never changed by it.
 
 from dataclasses import replace
 
-from openpilot.starpilot.longitudinal.planner_selection import read_selection
+from openpilot.starpilot.longitudinal.planner_selection import effective_starpilot
 from openpilot.starpilot.longitudinal.profile_document import PERSONALITY_PROFILES_PARAM
 from openpilot.starpilot.longitudinal.profile_preferences import NAMES, SCALARS
 
@@ -37,9 +37,9 @@ SP_ONLY_BUTTON_ACTIONS = frozenset({2, 6, 7, 14})
 
 
 def starpilot_planner_selected(params) -> bool:
-  """The saved planner preference exactly as planner_selection.py reads it:
-  the saved value, its default when unset, unreadable treated as the default."""
-  return read_selection(params).starpilot
+  """The planner that runs, as planner_selection.py decides it: the saved value (default when unset, unreadable treated
+  as the default), except that active ICBM always runs the StarPilot planner."""
+  return effective_starpilot(params)
 
 
 def sp_planner_notes(rows, starpilot_selected):

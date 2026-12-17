@@ -19,6 +19,72 @@ class Params:
     return str(self.root / 'd' / key)
 
 
+class IcbmParams(Params):
+  def __init__(self, root, icbm):
+    super().__init__(root)
+    self.icbm = icbm
+
+  def get_bool(self, key):
+    assert key == 'ICBM'
+    return self.icbm
+
+
+def honda_bosch_stock_acc():
+  from opendbc.car.honda.values import HondaFlags
+  return SimpleNamespace(brand='honda', flags=int(HondaFlags.BOSCH), pcmCruise=True, openpilotLongitudinalControl=False,
+                         passive=False, dashcamOnly=False, notCar=False)
+
+
+class TestIcbmForcesStarpilot(unittest.TestCase):
+  def run_with(self, icbm, saved, cp=None):
+    with tempfile.TemporaryDirectory() as root:
+      params = IcbmParams(root, icbm)
+      if saved is not None:
+        Path(params.get_param_path(KEY)).write_bytes(saved)
+      calls = []
+      def importer(name):
+        calls.append(name)
+        return SimpleNamespace(main=lambda: calls.append('upstream_loop'))
+      cp = honda_bosch_stock_acc() if cp is None else cp
+      result = run_selected(params, lambda: 'starpilot', importer=importer, car_params=lambda: cp)
+      return result, calls, Path(params.get_param_path(KEY)).read_bytes() if saved is not None else None
+
+  def test_icbm_on_with_saved_off_runs_starpilot_and_leaves_param(self):
+    result, calls, saved = self.run_with(True, b'0')
+    self.assertEqual((result, calls, saved), ('starpilot', [], b'0'))
+
+  def test_icbm_off_with_saved_off_runs_upstream(self):
+    _, calls, saved = self.run_with(False, b'0')
+    self.assertEqual((calls, saved), (['openpilot.starpilot.longitudinal.upstream.plannerd', 'upstream_loop'], b'0'))
+
+  def test_icbm_off_with_saved_on_runs_starpilot(self):
+    result, calls, _ = self.run_with(False, b'1')
+    self.assertEqual((result, calls), ('starpilot', []))
+
+  def test_icbm_requested_on_ineligible_car_keeps_saved_off(self):
+    cp = honda_bosch_stock_acc()
+    cp.openpilotLongitudinalControl = True  # alpha long: ICBM does not apply
+    _, calls, _ = self.run_with(True, b'0', cp)
+    self.assertEqual(calls[-1], 'upstream_loop')
+
+  def test_car_params_not_read_unless_icbm_requested_or_saved_on(self):
+    def loader():
+      raise AssertionError('CarParams read')
+    with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as root2:
+      Path(IcbmParams(root, False).get_param_path(KEY)).write_bytes(b'0')
+      run_selected(IcbmParams(root2, False), lambda: None, importer=lambda _: self.fail('upstream'), car_params=loader)  # saved default On, ICBM off
+
+  def test_card_stock_planner_follows_effective_planner(self):
+    from openpilot.starpilot.car.card_hooks import init_late
+    for icbm, saved, stock in ((True, b'0', False), (False, b'0', True), (False, b'1', False), (True, b'1', False)):
+      with tempfile.TemporaryDirectory() as root:
+        params = IcbmParams(root, icbm)
+        Path(params.get_param_path(KEY)).write_bytes(saved)
+        card = SimpleNamespace(params=params, CP=honda_bosch_stock_acc(), icbm_requested=icbm)
+        init_late(card)
+        self.assertEqual(card.stock_planner, stock, (icbm, saved))
+
+
 class TestPlannerSelection(unittest.TestCase):
   def setUp(self):
     temporary = tempfile.TemporaryDirectory()

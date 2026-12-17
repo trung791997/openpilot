@@ -56,7 +56,8 @@ def init_late(card):
   card.engage_at_set_speed = read_engage_at_set_speed(card.params)
   card.set_speed_assist = read_set_speed_assist(card.params)
   card.engage_speed_mph = read_engage_speed_mph(card.params)
-  card.stock_planner = not read_selection(card.params).starpilot  # latched for the drive, as plannerd reads it
+  # latched for the drive, as plannerd reads it; ICBM forces the StarPilot planner whatever the saved preference says
+  card.stock_planner = not (card.icbm_on or read_selection(card.params).starpilot)
 
 
 def refresh(card):

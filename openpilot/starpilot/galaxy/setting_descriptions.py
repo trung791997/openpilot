@@ -90,7 +90,8 @@ DESCRIPTIONS = {
   'SteerFriction': 'Sets legacy steering friction compensation. Review the vehicle-specific tuning profile before applying it.',
   'steering_delay': 'Accounts for the time between a steering request and the car’s response.',
   'steering_delay_reset': 'Restores automatic actuator delay for this vehicle without changing other steering settings.',
-  'UseStarPilotLongitudinalPlanner': 'Selects the StarPilot acceleration, braking and following planner. Off selects the upstream planner.',
+  'UseStarPilotLongitudinalPlanner': ('Selects the StarPilot acceleration, braking and following planner. Off selects the upstream planner, '
+                                     + 'except while ICBM is active, which always uses the StarPilot planner.'),
   'CustomCruise': 'Sets how much a short cruise-button press changes the set speed.',
   'CustomCruiseLong': 'Sets how much holding a cruise button changes the set speed.',
   'ReverseCruise': 'Swaps the Toyota short-press and held-press cruise-speed increments.',
