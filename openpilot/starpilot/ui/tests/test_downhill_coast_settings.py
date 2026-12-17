@@ -6,7 +6,7 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
 
 def test_downhill_toggle_and_slider_share_the_planner_settings(tmp_path):
   params = Params(str(tmp_path))
-  owner = FeatureSettingsOwner(params, lambda group: group in ('long', 'parked_preferences', 'preferences'),
+  owner = FeatureSettingsOwner(params, lambda group: group in ('long', 'long_plan', 'parked_preferences', 'preferences'),
                                vehicle_fingerprint=lambda: 'TEST_CAR')
 
   def rows():
@@ -30,3 +30,34 @@ def test_downhill_toggle_and_slider_share_the_planner_settings(tmp_path):
   assert SURPLUS_KEY not in rows()
   assert read_surplus(params) == 0.
   assert params.get(SURPLUS_KEY) == 5.
+
+
+def test_downhill_stays_available_with_the_upstream_planner_while_sp_only_rows_grey(tmp_path):
+  from openpilot.starpilot.longitudinal.sp_planner_only import NOTE
+  params = Params(str(tmp_path))
+
+  def rows(selected, system_long=True):
+    params.put_bool('UseStarPilotLongitudinalPlanner', selected)
+    owner = FeatureSettingsOwner(params, lambda group: True, vehicle_fingerprint=lambda: 'TEST_CAR')
+    state = owner.snapshot('profiles', parked=True, system_long=system_long, lateral_context=False, metric=False)
+    return owner, {row.key: row for row in state.rows}
+
+  owner, upstream = rows(False)
+  assert upstream[KEY].available and upstream[KEY].reason != NOTE
+  assert not upstream['ConvergeToSetSpeed'].available and upstream['ConvergeToSetSpeed'].reason == NOTE
+  assert not owner.apply(FeatureSettingsRequest('ConvergeToSetSpeed', upstream['ConvergeToSetSpeed'].source, 'On',
+                                                vehicle_fingerprint='TEST_CAR'))
+  enable = row_change(upstream[KEY])
+  assert enable is not None and owner.apply(enable)
+  assert rows(False)[1][SURPLUS_KEY].available
+  _, starpilot = rows(True)
+  assert starpilot['ConvergeToSetSpeed'].available and starpilot['ConvergeToSetSpeed'].reason != NOTE
+  # alpha-long greying combines independently: a factory-cruise car keeps its own alpha-long reason on ForceStops on either planner,
+  # and the upstream planner still greys its StarPilot-only rows with the planner note
+  for selected in (False, True):
+    by_key = rows(selected, system_long=False)[1]
+    assert 'factory cruise' in by_key['ForceStops'].reason and by_key['ForceStops'].reason != NOTE
+    if selected:
+      assert by_key['ConvergeToSetSpeed'].reason != NOTE
+    else:
+      assert by_key['ConvergeToSetSpeed'].reason == NOTE
