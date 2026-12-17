@@ -63,6 +63,7 @@ class LongitudinalPlanner:
     self.accel_ceiling = min(ACCEL_MAX, tuning.get("max_accel", ACCEL_MAX))
     self.lead_takeoff_port = lead_takeoff  # Faster Lead Takeoff port (lead_takeoff_op.py); None keeps the stock path
     self.mpc = LongitudinalMpc(dt=dt)
+    self.lane_gap_logged_follow = None  # last follow time written to the cloudlog by log_lane_gap(); None = gap not active
     self.lane_change_gap = LaneChangeGap()  # LANE-CHANGE GAP PORT; steps only with a policy from lane_change_gap_port
     # ---- BOSCH-A HOOK 1/3 (owner toggles; not in upstream 521db4c8) ----
     # Same two features, same car gates and same order relative to the MPC and the final clip as StarPilot's
@@ -114,6 +115,22 @@ class LongitudinalPlanner:
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
+
+  def log_lane_gap(self, gap_follow, base_follow, v_ego):
+    # Logging only (never feeds control): one cloudlog event when the close lane-change gap starts, when its follow time moves
+    # by >= 0.05 s from the last logged value, and when it ends. swaglog reaches the rlog as logMessage.
+    logged = self.lane_gap_logged_follow
+    if gap_follow is None:
+      state = 'end' if logged is not None else None
+    elif logged is None:
+      state = 'start'
+    else:
+      state = 'ramp' if abs(gap_follow - logged) >= 0.05 else None
+    if state is None:
+      return
+    self.lane_gap_logged_follow = None if gap_follow is None else gap_follow
+    cloudlog.event('lane_change_gap', state=state, follow_s=float(base_follow if gap_follow is None else gap_follow),
+                   base_follow_s=float(base_follow), v_ego=float(v_ego))
 
   def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None, now_ns: int | None = None, drive_id: int = 0,
              wheel_coast=None, lane_change_policy=None):
@@ -210,6 +227,7 @@ class LongitudinalPlanner:
       base_follow=get_T_FOLLOW(personality),
       long_active=bool(self.CP.openpilotLongitudinalControl and sm['carControl'].longActive and not reset_state and
                        sm['selfdriveState'].enabled))
+    self.log_lane_gap(gap_follow, get_T_FOLLOW(personality), v_ego)
     if gap_follow is not None:
       bosch_a_mpc['follow_seconds'] = gap_follow
     if self.bosch_a_model_leads is not None:
