@@ -25,8 +25,10 @@ final class KeyFix {
   private static boolean installed;
   private static int lastAaState = Integer.MIN_VALUE;
   private static int lastSource = Integer.MIN_VALUE;
+  private static long lastAaT, lastSrcT;
 
-  static synchronized void install(String pkg, ClassLoader cl) {
+  static synchronized void install(String pkg, String procName, ClassLoader cl) {
+    Xlog.log("waa: keyfix install pkg=" + pkg + " process=" + procName);
     if (installed || !PKG.equals(pkg)) return;
     installed = true;
     try {
@@ -39,8 +41,10 @@ final class KeyFix {
                 if (!(r instanceof Integer)) return;
                 int v = (Integer) r;
                 synchronized (KeyFix.class) {
-                  if (v == lastAaState) return;
+                  long n = System.currentTimeMillis();
+                  if (v == lastAaState && n - lastAaT < 1000) return;
                   lastAaState = v;
+                  lastAaT = n;
                 }
                 Xlog.log("waa: keyfix androidAutoState=" + v);
               } catch (Throwable ignored) {
@@ -48,7 +52,7 @@ final class KeyFix {
             }
           });
     } catch (Throwable t) {
-      Xlog.log("waa: keyfix state hook failed: " + t);
+      Xlog.log("waa: keyfix state hook failed: " + android.util.Log.getStackTraceString(t));
     }
     try {
       XposedHelpers.findAndHookMethod(BASE + "contents.audio.AudioContentsManager", cl, "getCurrentAudioSource",
@@ -60,8 +64,10 @@ final class KeyFix {
                 if (!(r instanceof Integer)) return;
                 int v = (Integer) r;
                 synchronized (KeyFix.class) {
-                  if (v == lastSource) return;
+                  long n = System.currentTimeMillis();
+                  if (v == lastSource && n - lastSrcT < 1000) return;
                   lastSource = v;
+                  lastSrcT = n;
                 }
                 Xlog.log("waa: keyfix currentAudioSource=" + v);
               } catch (Throwable ignored) {
@@ -69,7 +75,7 @@ final class KeyFix {
             }
           });
     } catch (Throwable t) {
-      Xlog.log("waa: keyfix source hook failed: " + t);
+      Xlog.log("waa: keyfix source hook failed: " + android.util.Log.getStackTraceString(t));
     }
     try {
       final Class<?> mgr = XposedHelpers.findClass(BASE + "contents.audio.AudioContentsManager", cl);
@@ -77,29 +83,66 @@ final class KeyFix {
           "rcvKeyAudioCurrentTrack", int.class, int.class, int.class, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
+              String why = "";
               try {
                 int key = (Integer) param.args[0];
+                int status = (Integer) param.args[1];
                 int pressType = (Integer) param.args[2];
-                if ((key != 5 && key != 6) || pressType != 0) return;
                 int src = (Integer) mgr.getMethod("getCurrentAudioSource").invoke(null);
-                if (src == SRC_AA || src == SRC_CARPLAY) return;
-                if (new File(KILL_FILE).exists()) return;
-                if (!bridgeLive()) return;
-                Object audio = XposedHelpers.getObjectField(param.thisObject, "mIfAudio");
-                int control = key == 6 ? 2 : 3;
-                int op = key == 6 ? 6 : 8;
-                Object ok = XposedHelpers.callMethod(audio, "playListControl", SRC_AA, control, 2, op);
-                Xlog.log("waa: keyfix key=" + key + " source=" + src + " -> playListControl(45," + control
-                    + ",2," + op + ") = " + ok);
+                boolean kill = new File(KILL_FILE).exists();
+                boolean live = bridgeLive();
+                String act = "none";
+                if (key != 5 && key != 6) why = "key not 5/6";
+                else if (status != 0) why = "not a release";
+                else if (src == SRC_CARPLAY) why = "source " + src;
+                // Stock acts only on pressType 0 with source 45. On this car every short press arrives as
+                // 1 -> 2 -> 0, so checkPressStatus maps the release to 3 and stock drops it (car log 2026-12-17).
+                else if (pressType == 0 && src == SRC_AA) why = "stock handles";
+                else if (pressType != 0 && pressType != 3) why = "pressType " + pressType;
+                else if (kill) why = "kill file";
+                else if (!live) why = "bridge not live";
+                else {
+                  act = "KEY " + (key == 6 ? "next" : "prev") + " queued";
+                  sendKey(key == 6 ? "next" : "prev");
+                }
+                Xlog.log("waa: keyfix rcv key=" + key + " status=" + status + " press=" + pressType
+                    + " src=" + src + " live=" + live + " kill=" + kill + " skip=[" + why + "] act=" + act);
               } catch (Throwable t) {
-                Xlog.log("waa: keyfix key handler failed: " + t);
+                Xlog.log("waa: keyfix key handler failed: " + android.util.Log.getStackTraceString(t));
               }
             }
           });
     } catch (Throwable t) {
-      Xlog.log("waa: keyfix key hook failed: " + t);
+      Xlog.log("waa: keyfix key hook failed: " + android.util.Log.getStackTraceString(t));
     }
-    Xlog.log("waa: keyfix installed");
+    Xlog.log("waa: keyfix hooks installed");
+  }
+
+  // Off the binder thread: ask the AA app (Switch, socket waa_switch) to send the key to the phone.
+  private static void sendKey(final String which) {
+    Thread t = new Thread(new Runnable() {
+      @Override
+      public void run() {
+        android.net.LocalSocket c = new android.net.LocalSocket();
+        try {
+          c.connect(new android.net.LocalSocketAddress("waa_switch"));
+          c.setSoTimeout(500);
+          c.getOutputStream().write(("KEY " + which + "\n").getBytes("UTF-8"));
+          c.getOutputStream().flush();
+          String r = new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream(), "UTF-8")).readLine();
+          Xlog.log("waa: keyfix KEY " + which + " reply=" + r);
+        } catch (Throwable e) {
+          Xlog.log("waa: keyfix KEY " + which + " failed: " + e);
+        } finally {
+          try {
+            c.close();
+          } catch (Throwable ignored) {
+          }
+        }
+      }
+    }, "aaroad-keyfix-send");
+    t.setDaemon(true);
+    t.start();
   }
 
   // True when /proc/net/tcp or tcp6 has an ESTABLISHED (st 01) entry whose local port is 5288 (0x14A8).

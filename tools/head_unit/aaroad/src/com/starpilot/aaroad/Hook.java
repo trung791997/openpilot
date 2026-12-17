@@ -58,7 +58,7 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
       return;
     }
     try {
-      KeyFix.install(lpparam.packageName, lpparam.classLoader);
+      KeyFix.install(lpparam.packageName, lpparam.processName, lpparam.classLoader);
     } catch (Throwable t) {
       Xlog.log("waa: keyfix hook failed: " + t);
     }

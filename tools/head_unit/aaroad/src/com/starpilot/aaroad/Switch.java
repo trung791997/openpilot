@@ -33,11 +33,29 @@ final class Switch {
   private static boolean installed;
   private static ClassLoader appCl;
   private static Object svc;  // IHftApService proxy, bound lazily
+  private static final String EXT_PKG = "com.mitsubishielectric.ada.app.externaldisplay";
+  private static volatile Context ctxSeen;  // service context captured with InputStrgSw (currentApplication is null in this process, car log 2026-12-17)
+  private static volatile Object strgSw;  // latest live InputStrgSw (constructed in AndroidAutoService)
 
   static synchronized void install(String pkg, String proc, ClassLoader cl) {
     if (installed || !PKG.equals(pkg) || !PKG.equals(proc)) return;
     installed = true;
     appCl = cl;
+    try {
+      Class<?> k = XposedHelpers.findClass(PKG + ".ui.InputStrgSw", cl);
+      for (java.lang.reflect.Constructor<?> ctor : k.getDeclaredConstructors()) {
+        de.robv.android.xposed.XposedBridge.hookMethod(ctor, new de.robv.android.xposed.XC_MethodHook() {
+          @Override
+          protected void afterHookedMethod(MethodHookParam param) {
+            strgSw = param.thisObject;
+            for (Object o : param.args) if (o instanceof Context) ctxSeen = ((Context) o).getApplicationContext() != null ? ((Context) o).getApplicationContext() : (Context) o;
+            Xlog.log("waa: switch captured InputStrgSw");
+          }
+        });
+      }
+    } catch (Throwable e) {
+      Xlog.log("waa: switch InputStrgSw hook failed: " + android.util.Log.getStackTraceString(e));
+    }
     Thread t = new Thread(new Runnable() {
       @Override
       public void run() {
@@ -76,12 +94,24 @@ final class Switch {
       int uid = c.getPeerCredentials().getUid();
       Context ctx = context();
       int bridgeUid = ctx.getPackageManager().getApplicationInfo(BRIDGE_PKG, 0).uid;
-      if (uid != bridgeUid && uid != 0) {
+      int extUid = -1;
+      try {
+        extUid = ctx.getPackageManager().getApplicationInfo(EXT_PKG, 0).uid;
+      } catch (Throwable ignored) {
+      }
+      boolean full = uid == bridgeUid || uid == 0;
+      if (!full && uid != extUid) {
         Xlog.log("waa: switch refused uid " + uid);
         reply = "error not allowed";
       } else {
         String line = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8")).readLine();
-        reply = handle(line == null ? "" : line.trim());
+        line = line == null ? "" : line.trim();
+        if (!full && !line.startsWith("KEY ")) {
+          Xlog.log("waa: switch refused non-KEY from uid " + uid);
+          reply = "error not allowed";
+        } else {
+          reply = handle(line);
+        }
       }
     } catch (Throwable t) {
       Xlog.log("waa: switch error: " + t);
@@ -103,6 +133,7 @@ final class Switch {
       if (s == null) return "error vendor Bluetooth service not available";
       return connectHfp(s, arg);
     }
+    if ("KEY".equals(p[0])) return key(p.length > 1 ? p[1].trim() : "");
     if ("DROP".equals(p[0])) return drop(addrOk ? arg : null);
     return "error unknown command";
   }
@@ -143,12 +174,44 @@ final class Switch {
     return "ok dropped " + dropped;
   }
 
+  // KEY next|prev: the AA app's own steering path (InputStrgSw.onSteeringSwitchEvent: 0 -> keycode 87, 1 -> 88),
+  // falling back to sendKeyEvent(keycode) which skips its auth and audio-focus checks.
+  private static String key(String which) {
+    int type;
+    if ("next".equals(which)) type = 0;
+    else if ("prev".equals(which)) type = 1;
+    else return "error bad key";
+    Object s = strgSw;
+    if (s == null) return "error no InputStrgSw instance";
+    String how;
+    try {
+      Object r = XposedHelpers.callMethod(s, "onSteeringSwitchEvent", type);
+      Xlog.log("waa: switch key " + which + " onSteeringSwitchEvent(" + type + ") -> " + r);
+      if (Boolean.TRUE.equals(r)) return "ok onSteeringSwitchEvent";
+      how = "returned " + r;
+    } catch (Throwable t) {
+      Xlog.log("waa: switch key onSteeringSwitchEvent threw: " + android.util.Log.getStackTraceString(t));
+      how = "threw " + t;
+    }
+    try {
+      int code = type == 0 ? 87 : 88;
+      XposedHelpers.callMethod(s, "sendKeyEvent", code);
+      Xlog.log("waa: switch key " + which + " sendKeyEvent(" + code + ") sent (" + how + ")");
+      return "ok sendKeyEvent(" + code + ") after " + how;
+    } catch (Throwable t) {
+      Xlog.log("waa: switch key sendKeyEvent threw: " + android.util.Log.getStackTraceString(t));
+      return "error " + t;
+    }
+  }
+
   private static String mask(String a) {
     return a != null && a.length() >= 5 ? "..:" + a.substring(a.length() - 5) : "..";
   }
 
   private static Context context() throws Exception {
     Object app = Class.forName("android.app.AndroidAppHelper").getMethod("currentApplication").invoke(null);
+    if (app == null) app = Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
+    if (app == null) app = ctxSeen;
     if (app == null) throw new IllegalStateException("no application context");
     return (Context) app;
   }
