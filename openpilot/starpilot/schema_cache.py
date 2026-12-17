@@ -213,6 +213,41 @@ def put_cache(params, key, message, block=False):
   if len(header) > MAX_HEADER_BYTES or len(envelope) > MAX_ENVELOPE_BYTES:
     raise ValueError("Cache envelope exceeds the size limit")
   params.put(key, envelope, block=block)
+  _probe_learner_save(params, key, block, len(envelope))
+
+
+# Temporary diagnostic (2026-12-16): learner caches (LiveDelay, LiveParametersV2, CarParamsPrevRoute) have not
+# landed on Peter's comma since 2026-10-15 while calibrationd's do. Record each put and whether the previous one
+# reached disk. Remove once the cause is found.
+_PROBE_KEYS = frozenset({"LiveDelay", "LiveParametersV2", "LiveTorqueParameters", "CarParamsPrevRoute", "CalibrationParams"})
+_PROBE_FILE = "/data/media/0/learner_save_probe.txt"
+_PROBE_MAX_BYTES = 256 * 1024
+_probe_last_put: dict[str, float] = {}
+
+
+def _probe_learner_save(params, key, block, size):
+  if key not in _PROBE_KEYS:
+    return
+  try:
+    import os
+    import time
+    now = time.time()  # noqa: TID251 - compared with file mtime (wall clock)
+    try:
+      path = params.get_param_path(key)
+      mtime = os.stat(path).st_mtime
+    except Exception as e:  # diagnostic only
+      path, mtime = f"<{type(e).__name__}>", -1.0
+    prev = _probe_last_put.get(key)
+    landed = None if prev is None else mtime >= prev - 1.0
+    _probe_last_put[key] = now
+    line = (f"{time.strftime('%m-%d %H:%M:%S')} pid={os.getpid()} key={key} block={block} bytes={size} "
+            + f"path={path} file_mtime={time.strftime('%m-%d %H:%M:%S', time.localtime(mtime)) if mtime > 0 else 'none'} "
+            + f"prev_put_landed={landed}\n")
+    if not os.path.exists(_PROBE_FILE) or os.path.getsize(_PROBE_FILE) < _PROBE_MAX_BYTES:
+      with open(_PROBE_FILE, "a") as f:
+        f.write(line)
+  except Exception:  # a diagnostic must never break the learner
+    pass
 
 
 def _unique_members(pairs):
