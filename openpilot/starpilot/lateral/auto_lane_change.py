@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from opendbc.car import structs
 from openpilot.cereal import log
-from openpilot.starpilot.lateral.adjacent_lane_evidence import adjacent_lane_available
+from openpilot.starpilot.lateral.adjacent_lane_evidence import adjacent_lane_state
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 
 
@@ -111,22 +111,30 @@ def current_calibration(sm, now_mono_ns: int) -> bool:
     return False
 
 
-def auto_evidence(sm, model, direction: int, minimum_width_m: float, *, now_mono_ns: int,
-                  now_boot_ns: int, model_valid: bool, vehicle_capable: bool) -> bool:
-  """Qualify only the just-filled model, with each clock in its own domain."""
+def auto_evidence_detail(sm, model, direction: int, minimum_width_m: float, *, now_mono_ns: int,
+                         now_boot_ns: int, model_valid: bool, vehicle_capable: bool) -> tuple[bool, bool]:
+  """(evidence, width_only_dip). width_only_dip is True only when every other check passed and just the
+  adjacent-lane width test failed (road edge, blindspot-independent car/model checks all OK)."""
   try:
     if not model_valid or not vehicle_capable or int(model.frameAge) > 1:
-      return False
+      return False, False
     eof = int(model.timestampEof)
     if not 0 < eof <= now_boot_ns or now_boot_ns - eof > MODEL_MAX_AGE_NS:
-      return False
+      return False, False
     if not (_fresh_submaster(sm, "carState", now_mono_ns, CAR_MAX_AGE_NS) and
             _fresh_submaster(sm, "carControl", now_mono_ns, CONTROL_MAX_AGE_NS) and
             current_calibration(sm, now_mono_ns)):
-      return False
+      return False, False
     control = sm["carControl"]
     car_state = sm["carState"]
-    return (bool(control.latActive and car_state.canValid and not car_state.canTimeout) and
-            adjacent_lane_available(model, direction, minimum_width_m))
+    if not bool(control.latActive and car_state.canValid and not car_state.canTimeout):
+      return False, False
+    lane = adjacent_lane_state(model, direction, minimum_width_m)
+    return lane == "ok", lane == "narrow"
   except (AttributeError, TypeError, ValueError, OverflowError):
-    return False
+    return False, False
+
+
+def auto_evidence(sm, model, direction: int, minimum_width_m: float, **kwargs) -> bool:
+  """Qualify only the just-filled model, with each clock in its own domain."""
+  return auto_evidence_detail(sm, model, direction, minimum_width_m, **kwargs)[0]

@@ -50,7 +50,7 @@ from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePolicy
 from openpilot.starpilot.lateral.auto_lane_change import (
-  ClockEpochGuard, auto_evidence, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
+  ClockEpochGuard, auto_evidence_detail, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
 )
 from openpilot.starpilot.lateral.blendful import Blendful, custom_model_driving
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
@@ -837,11 +837,12 @@ def main(demo=False):
       direction = -1 if car_state.leftBlinker and not car_state.rightBlinker else (1 if car_state.rightBlinker and not car_state.leftBlinker else 0)
       mono_now_ns, boot_now_ns, clock_skew_ns = paired_clocks_ns()
       runtime_lane_policy = refresh_lane_change_policy(lane_preferences, DH, car_state, mono_now_ns, auto_vehicle_capable)
-      auto_ready = (runtime_lane_policy.auto_lane_change and direction != 0 and
-                    lane_clock_guard.ready(sm, mono_now_ns, boot_now_ns, clock_skew_ns) and
-                    auto_evidence(sm, modelv2_send.modelV2, direction, runtime_lane_policy.minimum_lane_width_m,
-                                  now_mono_ns=mono_now_ns, now_boot_ns=boot_now_ns,
-                                  model_valid=bool(modelv2_send.valid), vehicle_capable=auto_vehicle_capable))
+      auto_ready, width_only_dip = False, False
+      if runtime_lane_policy.auto_lane_change and direction != 0 and lane_clock_guard.ready(sm, mono_now_ns, boot_now_ns, clock_skew_ns):
+        auto_ready, width_only_dip = auto_evidence_detail(
+          sm, modelv2_send.modelV2, direction, runtime_lane_policy.minimum_lane_width_m,
+          now_mono_ns=mono_now_ns, now_boot_ns=boot_now_ns,
+          model_valid=bool(modelv2_send.valid), vehicle_capable=auto_vehicle_capable)
       signal_turn = navigation_turn.signal_model.observe(
         sm, modelv2_send.modelV2, model_ns=int(modelv2_send.logMonoTime), now_ns=mono_now_ns, now_boot_ns=boot_now_ns,
         valid=bool(modelv2_send.valid), enabled=bool(turn_supported and navigation_turn.steering_capable and
@@ -849,7 +850,7 @@ def main(demo=False):
         clock_skew_ns=clock_skew_ns, lane_change_state=DH.lane_change_state)
       engaged = bool(sm['carControl'].latActive)
       DH.update(car_state, lane_change_available and sm['carControl'].latActive, lane_change_prob,
-                auto_evidence=auto_ready, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
+                auto_evidence=auto_ready, width_only_dip=width_only_dip, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
                   openpilot_longitudinal=bool(CP.openpilotLongitudinalControl), now_mono_ns=mono_now_ns),
                 navigation_turn=signal_turn or navigation_turn.forced_active,
                 route_turn=matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled))
