@@ -114,7 +114,8 @@ class LongitudinalPlanner:
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
 
-  def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None, now_ns: int | None = None, drive_id: int = 0):
+  def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None, now_ns: int | None = None, drive_id: int = 0,
+             wheel_coast=None):
     v_ego = sm['carState'].vEgo
     now_ns = time.monotonic_ns() if now_ns is None else now_ns
     faster_takeoffs = self.lead_takeoff_port.sample(self.CP, sm, now_ns) if self.lead_takeoff_port is not None else False
@@ -148,6 +149,24 @@ class LongitudinalPlanner:
       brake=bool(sm['carState'].brakePressed), force_decel=bool(sm['controlsState'].forceDecel))
     self.force_stop_plan = stop
     stop_forcing = bool(stop is not None and stop.forcing)
+    # ---- WHEEL COAST PORT (wheel_coast_port.py): wheel_coast is None unless the port is on, and then nothing below runs. The same
+    # CoastPlan the StarPilot planner takes: a speed ceiling lowers v_cruise, force_decel zeroes it, brake_floor sets the cruise
+    # acceleration floor (forceDecel's deeper floor still wins). ----
+    if wheel_coast is not None:
+      owner, wheel_params = wheel_coast
+      pulse_lead = any(lead.present and (v_ego - lead.vLead > 0.5 or lead.aLeadK < -0.4 or lead.dRel < max(18.0, 2.0 * v_ego))
+                       for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo))
+      coast_plan = owner.sample(wheel_params, self.CP, sm, now_ns=now_ns, target_mps=v_cruise, lead_relevant=bool(pulse_lead),
+                                stop_context=bool(sm['carState'].standstill or sm['controlsState'].forceDecel or stop_forcing or
+                                                  sm['modelV2'].action.shouldStop or not self.allow_throttle))
+      if coast_plan.speed_ceiling_mps is not None:
+        v_cruise = min(v_cruise, coast_plan.speed_ceiling_mps)
+      if coast_plan.force_decel:
+        v_cruise = 0.0
+      if coast_plan.brake_floor is not None:
+        a_cruise_min = coast_plan.brake_floor
+        if sm['controlsState'].forceDecel:
+          a_cruise_min = min(a_cruise_min, A_FORCE_DECEL_MIN)
     # plannerCruiseSpeed for ICBM: the minimum of every limiter that reaches v_cruise here: the driver set speed (vCruise),
     # the SLC/cruise ceiling (already folded in above), 0 on forceDecel, and Force Stop's profile speed while it forces a stop
     # (0 once it commits to should_stop). Limiters that only shape the MPC/e2e accel are NOT included: curve speed (e2e accel

@@ -135,18 +135,24 @@ class TestUpstreamConditional(unittest.TestCase):
 
   def test_safe_mode_retains_upstream_without_conditional_transport(self):
     results, statuses, plans, subscriptions = self.run_loop(safe=True)
-    self.assertFalse(results or statuses)
+    # slcState is now also published by the SLC port; what must stay false is any conditional proposal being accepted.
+    self.assertFalse(any(result.accepted or result.experimental for _, result in results))
+    self.assertFalse(any(str(plan.longitudinalPlanSource) == 'e2e' for plan in plans))
     self.assertNotIn('deviceState', subscriptions)
     self.assertEqual(len(plans), 100)
 
   def test_missing_live_clock_does_not_publish_conditional_proposals(self):
     results, statuses, plans, _ = self.run_loop(clocks=False)
-    self.assertFalse(results or statuses)
+    # slcState is now also published by the SLC port; what must stay false is any conditional proposal being accepted.
+    self.assertFalse(any(result.accepted or result.experimental for _, result in results))
+    self.assertFalse(any(str(plan.longitudinalPlanSource) == 'e2e' for plan in plans))
     self.assertEqual(len(plans), 100)
 
   def test_replay_never_invents_live_clock_permission(self):
     results, statuses, plans, _ = self.run_loop(replay=True)
-    self.assertFalse(results or statuses)
+    # slcState is now also published by the SLC port; what must stay false is any conditional proposal being accepted.
+    self.assertFalse(any(result.accepted or result.experimental for _, result in results))
+    self.assertFalse(any(str(plan.longitudinalPlanSource) == 'e2e' for plan in plans))
     self.assertEqual(len(plans), 100)
 
 

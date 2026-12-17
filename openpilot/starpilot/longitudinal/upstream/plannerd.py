@@ -8,15 +8,15 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ldw import LaneDepartureWarning
-from openpilot.selfdrive.controls.plannerd import current_manual_event, current_ui_manual_event
 from openpilot.starpilot.conditional_mode.planner_host import ConditionalPlannerHost
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.longitudinal.lead_takeoff_op import OpLeadTakeoff
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import TakeoffPreferences
-from openpilot.starpilot.longitudinal.upstream import force_stop_port
+from openpilot.starpilot.longitudinal.upstream import force_stop_port, slc_port, wheel_coast_port
 from openpilot.starpilot.longitudinal.upstream.mpc import get_T_FOLLOW
 from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner
+from openpilot.starpilot.speed_limits.event_queue import current_manual_event, current_ui_manual_event
 import openpilot.cereal.messaging as messaging
 
 
@@ -56,13 +56,20 @@ def main():
   if force_stop is not None:
     from openpilot.starpilot.longitudinal.enhanced_stop_braking import eligible as distance_braking_eligible
     force_stop_distance_braking = distance_braking_eligible(CP)
-  pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if conditional is not None else [])
+  # SLC PORT: None, and the planner stock, unless the car carries SLC transport (the saved SLC settings then decide, live).
+  slc = slc_port.create(params, CP, os.environ, icbm=icbm_planner)
+  cloudlog.info("plannerd slc port: %s", "on" if slc is not None else "off")
+  # WHEEL COAST PORT: None, and the planner stock, unless the car has openpilot long and wheel-button support (never on the ICBM planner).
+  wheel = wheel_coast_port.create(params, CP, icbm=icbm_planner)
+  cloudlog.info("plannerd wheel coast port: %s", "on" if wheel is not None else "off")
+  pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if conditional is not None or slc is not None else [])
                            + (['starpilotLongitudinalPlan'] if force_stop is not None or icbm_planner else []))  # ICBM reads plannerCruiseSpeed from it
   stop_inputs = [name for name in force_stop_port.SERVICES if name not in optional] if force_stop is not None else []
   # the takeoff port keys its state on the drive id, so it needs deviceState even with Conditional mode and Force Stop off
-  device_only = (['deviceState'] if (takeoff_preferences is not None or icbm_planner) and 'deviceState' not in optional + stop_inputs
-                 else [])  # icbm_planner: the companion's validity needs the drive id
-  unchecked = optional + stop_inputs + device_only
+  device_only = (['deviceState'] if (takeoff_preferences is not None or icbm_planner or slc is not None or wheel is not None) and
+                 'deviceState' not in optional + stop_inputs else [])  # icbm_planner: the companion's validity needs the drive id
+  slc_inputs = [name for name in slc.services() if name not in optional + stop_inputs + device_only] if slc is not None else []
+  unchecked = optional + stop_inputs + device_only + slc_inputs
   sm = messaging.SubMaster(native_inputs + unchecked, poll='modelV2',
                            ignore_alive=unchecked, ignore_valid=unchecked, ignore_avg_freq=unchecked)
   if icbm_planner:
@@ -74,6 +81,8 @@ def main():
 
   try:
     while True:
+      if slc is not None and 'REPLAY' not in os.environ:
+        slc.refresh(time.monotonic_ns())  # due saved-setting reads happen before the model frame, as in the StarPilot plannerd
       sm.update()
       if sm.updated['modelV2']:
         if downhill_available and time.monotonic_ns() >= downhill_next_ns:
@@ -88,7 +97,15 @@ def main():
         if force_stop is not None:
           stop_plan, stop_room = force_stop.sample(sm, clocks, port_drive_id, get_T_FOLLOW(sm['selfdriveState'].personality),
                                                    receive_clock=time.monotonic_ns, log=cloudlog.event)
-        longitudinal_planner.update(sm, stop_plan=stop_plan, stop_room=stop_room, now_ns=now_ns, drive_id=port_drive_id)
+        # ---- SLC PORT: the cruise ceiling (limit + offset) the StarPilot plannerd hands its planner; slc_status goes out as slcState ----
+        cruise_ceiling = slc_status = None
+        if slc is not None:
+          if replay:
+            slc.refresh(now_ns)
+          cruise_ceiling, slc_status = slc.sample(sm, now_ns, port_drive_id)
+        wheel_coast = wheel.sample(sm, now_ns, port_drive_id) if wheel is not None else None
+        longitudinal_planner.update(sm, cruise_ceiling=cruise_ceiling, stop_plan=stop_plan, stop_room=stop_room, now_ns=now_ns,
+                                    drive_id=port_drive_id, wheel_coast=wheel_coast)
         if conditional is not None and 'REPLAY' not in os.environ:
           clocks = paired_clocks_ns()
           if clocks is not None:
@@ -112,11 +129,12 @@ def main():
               drive_id=drive_id, native_plan_valid=bool(sm.all_checks(native_inputs)),
               manual_event=current_manual_event(pending_manual, now_ns, int(sm.logMonoTime['carState'])),
               ui_event=current_ui_manual_event(pending_ui, now_ns))
-            status = conditional.status.attach(None, proposal, snapshot, now_ns=now_ns, drive_id=drive_id,
-                                               model_ns=int(sm.logMonoTime['modelV2']), car_state_ns=int(sm.logMonoTime['carState']))
-            pm.send('slcState', status)
+            slc_status = conditional.status.attach(slc_status, proposal, snapshot, now_ns=now_ns, drive_id=drive_id,
+                                                   model_ns=int(sm.logMonoTime['modelV2']), car_state_ns=int(sm.logMonoTime['carState']))
             if drive_id > 0:
               drive_start_ns = drive_id
+        if slc_status is not None:
+          pm.send('slcState', slc_status)
         longitudinal_planner.publish(sm, pm, starpilot_plan=(port_drive_id, force_stop_distance_braking) if force_stop is not None or icbm_planner else None)
 
         ldw.update(sm.frame, sm['modelV2'], sm['carState'], sm['carControl'])
