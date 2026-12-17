@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from openpilot.common.params import Params
 from openpilot.starpilot.spot_monitor.inference import VASMInference, MODEL_SHA256
-from openpilot.starpilot.spot_monitor.policy import decode_annotation
+from openpilot.starpilot.spot_monitor.policy import WarningPolicy, decode_annotation
 from openpilot.starpilot.spot_monitor.preferences import Preferences, encode
 from openpilot.starpilot.spot_monitor.runtime import (VASMRuntime, cabin_client_factory, capture_regions, copy_cabin_crops, copy_cabin_nv12,
                                                       publish_observation, receive_cabin)
@@ -88,6 +88,7 @@ class Model(VASMInference):
 
 def warm_policy(runtime, now_ns):
   runtime._refresh_settings(now_ns)
+  runtime.policy = WarningPolicy(threshold=0.85, smooth_seconds=runtime.saved.preferences.smooth_seconds)
   for i in range(10):
     for side in runtime.saved.preferences.annotation.configured_sides:
       runtime.policy.update(side, [0.04, 0.96], now=now_ns / 1e9 - .5 + i * .05, dt=.05)
@@ -607,3 +608,30 @@ def test_waiting_for_a_frame_clears_on_the_next_tick_and_only_a_silent_camera_is
   messages.refresh()
   runtime.tick()  # disabled: an early return still clears the wait, so the loop goes back to its 50 ms tick
   assert not runtime.waiting_for_frame
+
+
+def test_dsp_policy_follows_saved_delay_and_keeps_fixed_trigger(tmp_path):
+  annotation = decode_annotation(b'{"version":1,"width":32,"height":32,"poly_left":[[0,0],[32,0],[32,32],[0,32]],"poly_right":[]}')
+  for n, delay in enumerate((0.1, 0.5)):
+    params = Params(str(tmp_path / f"params{n}"))
+    # confidence is run12's: a saved 0.95 must not move the DSP trigger or release
+    Path(params.get_param_path("VASMPreferences")).write_bytes(encode(Preferences(True, annotation, confidence=0.95, smooth_seconds=delay)))
+    clock = [1_000_000_000]
+    client = Client()
+    client.add(2_000_000_000, 0)
+    runtime = VASMRuntime(params, Messages(clock), lambda client=client: client, lambda _event: None,
+                          model_path=Path("/external/model.onnx"), mono_clock=lambda clock=clock: clock[0],
+                          pair_clock=lambda clock=clock: (clock[0], clock[0] + 1_000_000_000), model_factory=lambda _: Model())
+    runtime._refresh_settings(clock[0])
+    assert runtime.tick() is not None
+    assert runtime.policy.smooth_seconds == delay
+    assert runtime.policy.threshold == 0.85
+
+
+def test_dsp_delay_changes_when_a_warning_is_confirmed():
+  # 10 Hz frames at 0.98 from a cold policy: the EMA clears 0.85 on the 2nd frame, then the delay counts,
+  # so 0.1 s warns on frame 2, 0.2 s on frame 3, 0.3 s on frame 4 (1-based).
+  for delay, frames in ((0.1, 2), (0.2, 3), (0.3, 4)):
+    policy = WarningPolicy(threshold=0.85, smooth_seconds=delay)
+    shown = [policy.update("left", [0.02, 0.98], now=1.0 + i * 0.1, dt=0.1).display_right for i in range(4)]
+    assert shown.index(True) + 1 == frames

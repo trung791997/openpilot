@@ -29,6 +29,7 @@ SETTINGS_REFRESH_NS = 2_000_000_000
 SOURCE_TTL_NS = 500_000_000
 DEVICE_TTL_NS = 1_500_000_000  # hardwared publishes at 2 Hz; allow one missed sample.
 RESUME_SKEW_NS = 5_000_000
+DSP_THRESHOLD = 0.85  # ATM's tune-selected trigger; release is half of it
 BASE_INTERVAL_NS = 100_000_000  # 10 Hz
 START_SLACK_NS = 10_000_000  # the loop's 50 ms tick lands a little early or late; still one inference per interval
 FRAME_RETRY_SECONDS = 0.005  # due for a frame the camera has not delivered yet: look again soon, not a whole tick later
@@ -438,9 +439,12 @@ class VASMRuntime:
         self.sequence += 1
         self.emit(self._observation("stale", after[0], after[1], eof_boot_ns, frame_id, side))
         return None
-      # The saved confidence/smooth are the run12 model's (0.90 / 0.2 s, tuned on its scores); the DSP model's
-      # probabilities are not on that scale, so self.policy stays at ATM's WarningPolicy() defaults (0.85, 0.3 s,
-      # released below 0.425) whatever is saved. To honor the saved values here, rebuild the policy from them.
+      # The saved warning delay (smooth_seconds) is honored; the saved confidence is run12's (0.90, tuned on its scores)
+      # and is ignored: the DSP model's probabilities are not on that scale, so the trigger stays at ATM's 0.85
+      # (released below 0.425). Rebuilt only when the delay changes, as run12/runtime.py does.
+      delay = self.saved.preferences.smooth_seconds
+      if self.policy.smooth_seconds != delay:
+        self.policy = WarningPolicy(threshold=DSP_THRESHOLD, smooth_seconds=delay)
       if set(scores) != set(sides):
         raise ValueError("Incomplete DSP side scores")
       for camera_side in sides:
