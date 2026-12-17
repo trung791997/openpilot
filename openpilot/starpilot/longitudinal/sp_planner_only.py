@@ -25,7 +25,7 @@ SP_ONLY_KEYS = frozenset((
   "CustomPersonalities", PERSONALITY_PROFILES_PARAM,
   *(key for name in NAMES for key in SCALARS[name]),
   "LeadApproachBuffer",
-  "CurveSpeedController", "CurveSpeedControllerNoLead",
+  "CurveSpeedController", "CurveSpeedControllerNoLead", "CurveComfortFloor",
   "lane_change:close_gap", "lane_change:close_gap_seconds",
   "GreenLightAlert", "LeadDepartingAlert",
 ))

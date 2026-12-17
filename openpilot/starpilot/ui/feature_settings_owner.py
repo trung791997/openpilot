@@ -147,7 +147,7 @@ TORQUE_NUMBERS = LEGACY_KEYS
 LANE_LIVE_KEYS = frozenset(("LaneCentering", "LaneCenteringPauseOnSignal", "LaneCenterOffset",
                             "LaneCenteringE2EAuthority", "LaneCenteringStrength", "Blendful"))
 CURVE_KEYS = frozenset((CURVE_MASTER_KEY, CURVE_NO_LEAD_KEY))
-CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY}
+CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY, "CurveComfortFloor"}
 
 
 class FeatureSettingsOwner:
@@ -897,6 +897,8 @@ class FeatureSettingsOwner:
       return "0"
     if key in SLC_OFFSET_KEYS or key in ("ForceStopDistanceOffset", *ADVANCE_KEYS):
       return "0"
+    if key == "CurveComfortFloor":
+      return "1.2"
     value = self.params.get_default_value(key)
     return str(value) if value is not None else ""
 
@@ -1217,6 +1219,9 @@ class FeatureSettingsOwner:
                                  "Unavailable with the current vehicle or feature settings"))
       rows.append(self._bool_row(GENTLE_KEY, "Gentle Curve Slowdown", allowed,
                                  reason="Gently slows for curves in End to End when Curve Speed Controller has no speed target"))
+      floor_row = self._number_row("CurveComfortFloor", "Curve Minimum Cornering Force", allowed)
+      rows.append(replace(floor_row, reason=floor_row.reason or
+                          "Lowest sideways acceleration the curve controller plans for, in m/s². Higher = faster through curves. 1.2 is the default."))
       rows.append(self._bool_row("ShowCSCStatus", "Show Curve status", allowed,
                                  reason="Display preference only; it does not enable control"))
       rows.append(FeatureRow("", "Saved learning", "Valid" if learning.valid else "Unavailable",
