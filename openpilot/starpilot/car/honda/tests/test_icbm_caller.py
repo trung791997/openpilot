@@ -362,3 +362,98 @@ def test_lead_free_pulling_away_lead_with_launch_plan_near_ego():
   cs = _cs(cluster_kph=80.0, ceiling_kph=100.0)
   cs.vEgo = 14.0
   assert planner_target(sm, cs, 100.0, NOW)[2]["lead_free"] is False
+
+
+# ---- lead-free gate (time gap, closing, plan dip), raise limiter ----
+def _cs_ego(v_ego, cluster_kph=80.0, ceiling_kph=100.0):
+  cs = _cs(cluster_kph=cluster_kph, ceiling_kph=ceiling_kph)
+  cs.vEgo = v_ego
+  return cs
+
+
+def test_closing_lead_at_1p1s_gap_is_lead_aware_and_never_raises():
+  sm = _sm_lf(_lf_plan(speed_ms=24.0, a_target=0.2), _lead(d=24.2, v_rel=-0.8, v_lead=21.2, a=0.0))  # 22 m/s ego: gap 1.1 s, closing 0.8 m/s
+  t, _, dbg = planner_target(sm, _cs_ego(22.0), 100.0, NOW)
+  assert not dbg["lead_free"] and dbg["closing_no_raise"]
+  res = _run(_card(sm), lambda i: _cs_ego(22.0, cluster_kph=80.0), 400)
+  assert all(b != INCREASE for b, _ in res)  # never raised while closing, whatever the plan wants
+
+
+def test_opening_lead_at_1p6s_gap_allows_lead_free():
+  sm = _sm_lf(_lf_plan(), _lead(d=35.2, v_rel=1.0, v_lead=23.0))  # gap 1.6 s, opening
+  assert planner_target(sm, _cs_ego(22.0), 100.0, NOW)[2]["lead_free"]
+  sm = _sm_lf(_lf_plan(), _lead(d=35.2, v_rel=-0.6, v_lead=21.4))  # same gap but closing faster than 0.5 m/s: lead-aware
+  assert not planner_target(sm, _cs_ego(22.0), 100.0, NOW)[2]["lead_free"]
+  sm = _sm_lf(_lf_plan(), _lead(d=31.0, v_rel=1.0, v_lead=23.0))  # opening but only 1.4 s ahead: lead-aware
+  assert not planner_target(sm, _cs_ego(22.0), 100.0, NOW)[2]["lead_free"]
+
+
+def test_closing_never_raises_target_above_set_in_any_path(monkeypatch):
+  from openpilot.starpilot.car.honda import icbm_caller as ic
+  monkeypatch.setattr(ic, "update_launch_state", lambda *a, **k: (True, False))  # launch path wants 27 m/s
+  monkeypatch.setattr(ic, "update_gas_release_floor", lambda *a, **k: 0.0)
+  monkeypatch.setattr(ic, "want_gas_snap", lambda *a, **k: False)
+  cs = SimpleNamespace(vEgo=22.0, gasPressed=False, brakePressed=False, standstill=False, buttonEvents=[], cruiseState=SimpleNamespace(speedCluster=22.0))
+  dbg = {"launch_target_ms": 27.0, "lead_one": None, "closing": False, "lead_distance_m": 0.0, "lead_rel_speed_ms": -0.8,
+         "planner_term_ms": 30.0, "a_target": 1.0, "closing_no_raise": True}
+  got = ic._shape(ic._State(SimpleNamespace(brand="honda")), cs, SimpleNamespace(enabled=True), 26.0, True, dbg, 22.0, True, 30.0)
+  assert got == 22.0
+  got = ic._shape(ic._State(SimpleNamespace(brand="honda")), cs, SimpleNamespace(enabled=True), 15.0, True, dict(dbg, launch_target_ms=15.0), 22.0, True, 30.0)
+  assert got == 15.0  # a decrease is untouched
+
+
+ic_mod = icbm_caller
+
+
+def _limit_state():
+  return ic_mod._State(SimpleNamespace(brand="honda"))
+
+STEP = 1.0 * KPH  # metric card: one grid step is 1 km/h
+
+
+def test_raise_inside_one_step_deadband_is_held():
+  st = _limit_state()
+  set_ms = 80.0 * KPH
+  for target_kph in (80.0, 80.5, 80.99, 81.0):  # up to exactly one step above: deadband
+    assert ic_mod._limit_raise(st, target_kph * KPH, set_ms, True) == set_ms
+  assert ic_mod._limit_raise(st, 83.0 * KPH, set_ms, True) == set_ms + STEP  # more than one step: a single step up
+
+
+def test_raise_is_one_step_at_a_time_and_rate_limited():
+  st = _limit_state()
+  set_ms, target = 80.0 * KPH, 90.0 * KPH
+  assert ic_mod._limit_raise(st, target, set_ms, True) == set_ms + STEP
+  # the cluster has not moved yet: keep aiming at the step in flight
+  for _ in range(30):
+    assert ic_mod._limit_raise(st, target, set_ms, True) == set_ms + STEP
+  # cluster shows the step; the next raise waits for RAISE_MIN_INTERVAL_S since the first one began
+  set_ms += STEP
+  held = 0
+  while ic_mod._limit_raise(st, target, set_ms, True) == set_ms:
+    held += 1
+    assert held < 1000
+  assert (31 + held) * 0.01 >= ic_mod.RAISE_MIN_INTERVAL_S - 0.011
+  assert ic_mod._limit_raise(st, target, set_ms, True) <= set_ms + STEP + 1e-9  # again just one step
+
+
+def test_decrease_is_immediate_and_resets_the_raise_goal():
+  st = _limit_state()
+  set_ms = 80.0 * KPH
+  assert ic_mod._limit_raise(st, 90.0 * KPH, set_ms, True) == set_ms + STEP
+  assert ic_mod._limit_raise(st, 70.0 * KPH, set_ms, True) == 70.0 * KPH  # no deadband, no delay
+  assert ic_mod._limit_raise(st, 79.9 * KPH, set_ms, True) == 79.9 * KPH
+  assert st.raise_goal == 0.0
+
+
+def test_curve_dip_stays_plan_following_not_lead_free():
+  # cap 25, ego 22, lead steady at 22 and 3 s ahead, plan dips to 17 (a curve: nothing the lead explains): lead-aware, target follows the plan
+  sm = _sm_lf(_lf_plan(speed_ms=17.0, a_target=-0.5, source="cruise"), _lead(d=66.0, v_rel=0.0, v_lead=22.0))
+  t, _, dbg = planner_target(sm, _cs_ego(22.0), 100.0, NOW)
+  assert dbg["plan_dip"] and not dbg["lead_free"] and t < 20.0
+  # same lead, plan equal to the lead-following speed (about vEgo): no dip, lead-free keeps the cap
+  sm = _sm_lf(_lf_plan(speed_ms=21.5), _lead(d=66.0, v_rel=0.0, v_lead=22.0))
+  t, _, dbg = planner_target(sm, _cs_ego(22.0), 100.0, NOW)
+  assert not dbg["plan_dip"] and dbg["lead_free"] and t == 25.0
+  # a plan only slightly under the cap (within 2 mph) is not a dip
+  sm = _sm_lf(_lf_plan(speed_ms=21.5), _lead(d=66.0, v_rel=0.0, v_lead=22.0), cruise_cap_ms=22.4)
+  assert not planner_target(sm, _cs_ego(22.0), 100.0, NOW)[2]["plan_dip"]

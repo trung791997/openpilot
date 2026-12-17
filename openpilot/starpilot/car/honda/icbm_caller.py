@@ -9,6 +9,7 @@ import math
 from time import monotonic
 
 from opendbc.car.honda.values import HondaFlags
+from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_CTRL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.icbm import (Icbm, IncreaseBlock, close_lead_cap_ms, closing_target_in_path, gas_release_floor_expired,
@@ -22,6 +23,14 @@ MAX_AGE_NS = 150_000_000
 REQUIRED = ("longitudinalPlan", "selfdriveState")  # radarState and modelV2 are optional, as in the old pr10 card
 V_CRUISE_UNSET_KPH = 255
 LEAD_FREE_HOLD_S = 1.5  # after a frame that was lead-aware, stay lead-aware this long (replay: lead-free flipped ~20x per lead-minute without it)
+LEAD_FREE_MIN_GAP_S = 1.5  # lead-free only when the lead is at least this many seconds ahead (dRel / max(vEgo, 1)); closer, the lead-aware target stays
+LEAD_FREE_MIN_VREL_MS = -0.5  # lead-free only when the lead is not closing faster than this (m/s, vRel)
+CLOSING_NO_RAISE_VREL_MS = -0.5  # while leadOne closes faster than this (m/s), no path may raise the target above the set speed
+LEAD_FREE_CURVE_DIP_CAP_MS = 2.0 * CV.MPH_TO_MS  # a plan minimum more than this under plannerCruiseSpeed is a dip (curve, stop, slowdown) ...
+LEAD_FREE_CURVE_DIP_REF_MS = 1.0  # m/s; ... that stays lead-aware unless the lead or ego speed explains it (plan min within this of min(vLead, vEgo))
+RAISE_DEADBAND_STEPS = 1.0  # a raise needs the target more than this many grid steps above the set speed (up only, decreases are immediate)
+RAISE_MIN_INTERVAL_S = 1.0  # at most one raise step per this long (Icbm already waits 1.0 s after a decrease; a step lands 0.15-0.42 s after its press)
+RAISE_GOAL_TIMEOUT_S = 2.0  # a raise step whose press never showed on the cluster is dropped after this long, then re-evaluated
 
 
 def eligible(CP) -> bool:
@@ -91,9 +100,18 @@ def planner_target(sm, CS, ceiling_kph: float, now_ns: int | None = None, allow_
   # lead-free cap to carry curve/SLC/force-stop, a readable leadOne, no stop, and a plan that is not dropping well under the lead's
   # speed (that is a light or stop sign the lead is not part of). The reference is min(vLead, vEgo): a lead pulling away must not make
   # an ordinary launch plan (about vEgo+1) look like a stop.
-  lead_free = bool(allow_lead_free and lead_present and cap is not None and lead_one is not None and lead_one.present and not plan.shouldStop and
+  v_ego = float(CS.vEgo)
+  lead_ok = lead_one is not None and lead_one.present and math.isfinite(float(lead_one.dRel)) and math.isfinite(float(lead_one.vRel))
+  # Time gap and closing speed (leadOne): lead-free only for a lead that is at least LEAD_FREE_MIN_GAP_S ahead and not closing.
+  gap_ok = lead_ok and float(lead_one.dRel) / max(v_ego, 1.0) >= LEAD_FREE_MIN_GAP_S and float(lead_one.vRel) >= LEAD_FREE_MIN_VREL_MS
+  closing_no_raise = bool(lead_ok and lead_present and float(lead_one.vRel) < CLOSING_NO_RAISE_VREL_MS)
+  # Plan dip: the planner exposes no curve flag (curve speed only shapes the MPC accel, plannerCruiseSpeed carries SLC/stops), so a dip is a plan
+  # minimum clearly under plannerCruiseSpeed that the lead or ego speed does not account for (a lead-following plan sits near min(vLead, vEgo)).
+  plan_dip = bool(cap is not None and plan_speeds and lead_ok and min(plan_speeds) < cap - LEAD_FREE_CURVE_DIP_CAP_MS and
+                  min(plan_speeds) < min(float(lead_one.vLead), v_ego) - LEAD_FREE_CURVE_DIP_REF_MS)
+  lead_free = bool(allow_lead_free and lead_present and cap is not None and lead_ok and gap_ok and not plan_dip and not plan.shouldStop and
                    not lead_slowing_for_traffic(lead_one) and
-                   (not plan_speeds or min(plan_speeds) >= min(float(lead_one.vLead), float(CS.vEgo)) - LEAD_FREE_PLAN_BELOW_LEAD_MS))
+                   (not plan_speeds or min(plan_speeds) >= min(float(lead_one.vLead), v_ego) - LEAD_FREE_PLAN_BELOW_LEAD_MS))
   if lead_free:
     allow_plan_decrease = False
 
@@ -116,7 +134,8 @@ def planner_target(sm, CS, ceiling_kph: float, now_ns: int | None = None, allow_
   model_v_ego = float(model.velocity.x[0]) if model is not None and len(model.velocity.x) else None
   closing = closing_target_in_path((lead_one, lead_two), model.leadsV3 if model is not None else None, float(CS.vEgo), model_v_ego)
   debug = {"launch_target_ms": launch, "lead_one": lead_one, "closing": closing, "lead_distance_m": lead_distance_m,
-               "lead_rel_speed_ms": lead_rel_speed_ms, "planner_term_ms": planner_term, "a_target": a_target, "planner_cruise_ms": cap, "lead_free": lead_free}
+               "lead_rel_speed_ms": lead_rel_speed_ms, "planner_term_ms": planner_term, "a_target": a_target, "planner_cruise_ms": cap, "lead_free": lead_free,
+               "closing_no_raise": closing_no_raise, "plan_dip": plan_dip}
   return normal, lead_present, debug
 
 
@@ -128,6 +147,8 @@ class _State:
     self.gas_floor = self.gas_floor_age = 0.0
     self.error_count, self.error_log_t = 0, -1e9
     self.lead_aware_ns = -10**18
+    self.raise_idle = int(RAISE_MIN_INTERVAL_S / DT_CTRL)  # frames since the last raise step began
+    self.raise_goal, self.raise_age = 0.0, 0
 
 
 def _fresh(sm, now_ns, names=REQUIRED) -> bool:
@@ -175,7 +196,28 @@ def _shape(state, CS, CC, normal, lead_present, dbg, set_speed, is_metric, ceili
   # Defensive: nothing here may raise the set above the driver ceiling.
   target = min(IncreaseBlock.apply(target, set_speed, blocked), ceiling_ms)
   cap = dbg.get("planner_cruise_ms")
-  return target if cap is None else min(target, cap)
+  target = target if cap is None else min(target, cap)
+  if dbg.get("closing_no_raise", False) and set_speed > 0.0:  # a closing lead: no path (launch, floor, lead-free, plan) raises the set speed
+    target = min(target, set_speed)
+  return _limit_raise(state, target, set_speed, is_metric, free=state.launch_active or floor > 0.0)
+
+
+def _limit_raise(state, target, set_speed, is_metric, free=False):
+  """Up-only deadband and rate limit on set-speed raises; decreases and holds pass through untouched. free: launch / gas-release floor."""
+  state.raise_idle += 1
+  step = CV.KPH_TO_MS if is_metric else CV.MPH_TO_MS
+  if free or set_speed <= 0.0 or target <= set_speed:
+    state.raise_goal = 0.0
+    return target
+  if state.raise_goal > 0.0:  # a raise step is in flight: keep aiming at it until the cluster shows it (or it times out)
+    state.raise_age += 1
+    if set_speed < state.raise_goal - 0.5 * step and state.raise_age * DT_CTRL < RAISE_GOAL_TIMEOUT_S:
+      return min(target, state.raise_goal)
+    state.raise_goal = 0.0
+  if target - set_speed <= RAISE_DEADBAND_STEPS * step + 1e-6 or state.raise_idle * DT_CTRL < RAISE_MIN_INTERVAL_S:
+    return set_speed
+  state.raise_goal, state.raise_age, state.raise_idle = set_speed + step, 0, 0
+  return min(target, state.raise_goal)
 
 
 def update(card, CS, CC, now_ns):
