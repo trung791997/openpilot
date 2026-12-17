@@ -84,6 +84,34 @@ class UpstreamLaneGapTests(unittest.TestCase):
     self.assertTrue(upstream.mpc.params[0, 2] < 1e5)  # the lead's obstacle is still in the MPC
 
 
+class BoschAHumanPathTests(unittest.TestCase):
+  """Regression: the Bosch-A HumanFollowing block once REASSIGNED bosch_a_mpc, dropping the gap's follow_seconds on Bosch-A cars."""
+  def test_gap_follow_seconds_reaches_mpc_update_together_with_lead_paths(self):
+    cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
+    base = float(get_T_FOLLOW(messages()[0]['selfdriveState'].personality))
+    sentinel = object()
+    planner = UpstreamPlanner(cp, init_v=20.0)
+    planner.bosch_a_model_leads = object()  # the Bosch-A human path is active
+    planner.bosch_a_human = (
+      SimpleNamespace(upstream_lead_paths=lambda model, radar, x0: sentinel),
+      SimpleNamespace(get_max_accel=lambda v: 1.0, applies=lambda personality: False, cap=lambda *a: 1.0),
+      lambda sm, now, history: None,
+      lambda: 0)
+    calls = []
+    planner.mpc.update = lambda *args, **kwargs: calls.append(kwargs)  # record only; the sentinel lead_paths is not solvable
+    sm = live_frame()
+    for index in range(8):
+      now = stamp_frame(sm, index)
+      planner.update(sm, now_ns=now, lane_change_policy=POLICY)
+    self.assertEqual(len(calls), 8)
+    for kwargs in calls:
+      self.assertIs(kwargs['lead_paths'], sentinel)
+    self.assertNotIn('follow_seconds', calls[0])  # ramp starts at the base gap: nothing to send yet
+    self.assertTrue(any('follow_seconds' in kwargs for kwargs in calls))
+    self.assertLess(calls[-1]['follow_seconds'], base)
+    self.assertGreaterEqual(calls[-1]['follow_seconds'], 0.75)
+
+
 class PortSwitchTests(unittest.TestCase):
   def test_create_is_none_on_icbm_or_without_openpilot_long(self):
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
