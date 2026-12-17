@@ -685,3 +685,14 @@ def test_ceiling_mode_leaves_the_no_lead_path_unchanged(monkeypatch):
   on = trace()
   monkeypatch.setattr(ic_mod, "CEILING_MODE", False)
   assert on == trace()
+
+
+def test_ceiling_blocks_raises_at_vrel_minus_0p4_but_r5_path_does_not(monkeypatch):
+  def lead_fn(i):
+    return _lead(d=70.0, v_rel=-0.4, v_lead=21.6)  # gap 3.2 s, closing slower than r5's -0.5 hold
+
+  sm = _sm_lf(_lf_plan(a_target=-0.3, speed_ms=21.5), lead_fn(0))
+  _, log = _drive(sm, lead_fn, 70.0, 600)
+  assert all(b != INCREASE for b, _, _ in log)
+  monkeypatch.setattr(ic_mod, "CEILING_MODE", False)  # r5 behavior: the -0.5 hold does not apply at -0.4
+  assert ic_mod.CEILING_CLOSING_NO_RAISE_VREL_MS > ic_mod.CLOSING_NO_RAISE_VREL_MS

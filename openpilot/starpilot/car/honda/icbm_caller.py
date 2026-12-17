@@ -33,6 +33,7 @@ RAISE_MIN_INTERVAL_S = 1.0  # at most one raise step per this long (Icbm already
 CEILING_MODE = True  # behind a lead, stock ACC's radar follows the lead itself: ICBM sets a ceiling above it instead of tracking the plan
 CEILING_MARGIN_MPH = 3.0  # ceiling = round_up_to_grid(vLead + margin); replay-tuned within 2-5 mph
 CEILING_HOLD_S = 1.0  # the ceiling moves only when the new value differs by >= 1 grid step and has persisted this long
+CEILING_CLOSING_NO_RAISE_VREL_MS = -0.3  # ceiling mode only: a lead closing faster than this (m/s) blocks raises (r5 paths keep -0.5)
 CEILING_PLAN_DROP_MS = 2.0 * CV.MPH_TO_MS  # plan minimum this far under vLead (stop, curve, cut-in): drop at once to min(ceiling, plan target)
 RAISE_GOAL_TIMEOUT_S = 2.0  # a raise step whose press never showed on the cluster is dropped after this long, then re-evaluated
 
@@ -254,7 +255,9 @@ def _ceiling_target(state, r5_target, lead_v, plan_min, set_speed, is_metric, ce
   new = ceil_ms
   if plan_min is not None and plan_min < lead_v - CEILING_PLAN_DROP_MS:
     new = min(ceil_ms, r5_target)
-  if dbg.get("closing_no_raise", False) or dbg.get("gap_close", False):
+  lead_one = dbg.get("lead_one")
+  closing = lead_one is not None and float(lead_one.vRel) < CEILING_CLOSING_NO_RAISE_VREL_MS
+  if closing or dbg.get("closing_no_raise", False) or dbg.get("gap_close", False):
     new = min(new, set_speed)
   return new
 
