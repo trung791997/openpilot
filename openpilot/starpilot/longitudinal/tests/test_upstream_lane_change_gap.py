@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR
@@ -82,6 +83,49 @@ class UpstreamLaneGapTests(unittest.TestCase):
     upstream, _, _ = self.run_pair(POLICY, POLICY)
     self.assertLessEqual(float(upstream.mpc.params[0, 4]), self.base)
     self.assertTrue(upstream.mpc.params[0, 2] < 1e5)  # the lead's obstacle is still in the MPC
+
+
+class LaneGapLogTests(unittest.TestCase):
+  def setUp(self):
+    self.cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
+
+  def logged(self, planner, frames):
+    with mock.patch('openpilot.starpilot.longitudinal.upstream.planner.cloudlog.event') as event:
+      for gap, base in frames:
+        planner.log_lane_gap(gap, base, 20.0)
+    return event.call_args_list
+
+  def test_start_ramp_end_are_logged_once_each_and_repeats_are_silent(self):
+    calls = self.logged(UpstreamPlanner(self.cp, init_v=20.0), [
+      (None, 1.5), (None, 1.5),            # inactive: silent
+      (1.45, 1.5), (1.45, 1.5),            # start, then identical frame: silent
+      (1.42, 1.5),                         # 0.03 s change: silent
+      (1.38, 1.5), (1.38, 1.5),            # 0.07 s from the logged 1.45: ramp, then silent
+      (None, 1.5), (None, 1.5)])           # end, then silent
+    self.assertEqual([c.kwargs['state'] for c in calls], ['start', 'ramp', 'end'])
+    self.assertTrue(all(c.args == ('lane_change_gap',) for c in calls))
+    self.assertEqual([c.kwargs['follow_s'] for c in calls], [1.45, 1.38, 1.5])
+    for call in calls:
+      self.assertEqual(call.kwargs['base_follow_s'], 1.5)
+      self.assertEqual(call.kwargs['v_ego'], 20.0)
+
+  def test_update_logs_the_follow_time_used_by_the_mpc_and_stays_silent_when_off(self):
+    base = float(get_T_FOLLOW(messages()[0]['selfdriveState'].personality))
+    for policy, expect_gap in ((POLICY, True), (LaneChangePolicy(close_gap=False), False)):
+      planner, sm = UpstreamPlanner(self.cp, init_v=20.0), live_frame()
+      with mock.patch('openpilot.starpilot.longitudinal.upstream.planner.cloudlog.event') as event:
+        for index in range(8):
+          planner.update(sm, now_ns=stamp_frame(sm, index), lane_change_policy=policy)
+      states = [c.kwargs['state'] for c in event.call_args_list if c.args == ('lane_change_gap',)]
+      if not expect_gap:
+        self.assertEqual(states, [])
+        continue
+      self.assertEqual(states[0], 'start')
+      self.assertNotIn('end', states)
+      last = [c for c in event.call_args_list if c.args == ('lane_change_gap',)][-1]
+      self.assertEqual(last.kwargs['base_follow_s'], base)
+      self.assertLess(last.kwargs['follow_s'], base)
+      self.assertAlmostEqual(last.kwargs['follow_s'], float(planner.mpc.params[0, 4]), delta=0.05)
 
 
 class BoschAHumanPathTests(unittest.TestCase):
