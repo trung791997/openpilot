@@ -156,7 +156,7 @@ class TestSlcPort(unittest.TestCase):
 
 
 class TestPlannerdWiring(unittest.TestCase):
-  def run_main(self, slc, *, services=None):
+  def run_main(self, slc, *, services=None, wheel=None):
     calls = []
     cp = SimpleNamespace(brand='honda', openpilotLongitudinalControl=True)
 
@@ -184,7 +184,7 @@ class TestPlannerdWiring(unittest.TestCase):
 
     def planner(cp, *, developer_tuning, **kw):
       mock = MagicMock()
-      mock.update.side_effect = lambda *a, **k: calls.append(('update', k.get('cruise_ceiling')))
+      mock.update.side_effect = lambda *a, **k: calls.append(('update', k.get('cruise_ceiling'), k.get('wheel_coast')))
       return mock
 
     fake_params = MagicMock()
@@ -197,6 +197,7 @@ class TestPlannerdWiring(unittest.TestCase):
          patch.object(plannerd, 'LaneDepartureWarning', return_value=SimpleNamespace(update=lambda *a: None, left=False, right=False)), \
          patch.object(plannerd, 'read_surplus', create=True, return_value=0.), \
          patch.object(plannerd.slc_port, 'create', return_value=slc), \
+         patch.object(plannerd.wheel_coast_port, 'create', return_value=wheel), \
          patch.object(plannerd.messaging, 'PubMaster', side_effect=lambda s: calls.append(('publish', list(s))) or pub), \
          patch.object(plannerd.messaging, 'SubMaster', side_effect=lambda s, **kw: calls.append(('subscribe', list(s))) or sm):
       with self.assertRaises(InterruptedError):

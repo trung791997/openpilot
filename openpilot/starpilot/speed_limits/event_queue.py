@@ -2,6 +2,7 @@
 
 Moved verbatim from selfdrive/controls/plannerd.py so the upstream plannerd's SLC port can use it without importing the
 whole StarPilot planner stack. selfdrive.controls.plannerd re-exports both names."""
+from openpilot.starpilot.conditional_mode.ui_action import observation as ui_manual_observation
 from openpilot.starpilot.controllers.mode_actions import KINDS as CONTROLLER_MODE_KINDS
 from openpilot.starpilot.curve_speed.runtime import DriverEvent as CurveDriverEvent
 from openpilot.starpilot.speed_limits.planner_host import SLC_ACTIONS, action_from_message, cruise_event_from_message
@@ -39,3 +40,19 @@ def queue_ui_action(event, slc_actions, conditional_actions, mode_actions=None) 
     conditional_actions.append(event)
   elif kind in SLC_ACTIONS:
     slc_actions.append(action_from_message(event))
+
+
+def current_ui_manual_event(events, now_ns: int):
+  while events:
+    event = events.popleft()
+    if ui_manual_observation(event, now_ns) is not None:
+      return event
+  return None
+
+
+def current_manual_event(events, now_ns: int, car_state_ns: int):
+  while events and (not events[0].valid or now_ns > int(events[0].slcCruiseEvent.manualMode.validUntilMonoTime)):
+    events.popleft()
+  return (events.popleft() if events and
+          int(events[0].slcCruiseEvent.manualMode.observedMonoTime) <= now_ns and
+          int(events[0].slcCruiseEvent.manualMode.sourceCarStateMonoTime) <= car_state_ns else None)

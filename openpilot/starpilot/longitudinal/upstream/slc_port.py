@@ -6,7 +6,8 @@ slcState for the engage-at-limit set speed ("SLCOnEngage"), the confirmation pro
 plannerd had none of that, so on the OP planner nothing produced a ceiling or an slcState.
 
 This module hosts the same lifecycle for the OP plannerd, unchanged: the same SavedSlcLifecycle, the same event and
-action routing (queue_cruise_event, queue_ui_action, wheel/switchback kinds left to the StarPilot-only owners), and the
+action routing (queue_cruise_event, queue_ui_action; wheelAction goes to wheel_coast_port, switchbackMode stays with the
+StarPilot-only mode owner), and the
 same ceiling, which LongitudinalPlanner.update(cruise_ceiling=) qualifies with select_cruise_ceiling exactly as the
 StarPilot planner does (the OP planner already had that parameter). The planner math is untouched.
 
@@ -15,8 +16,8 @@ returns None, and plannerd stays exactly as before, unless the car can carry SLC
 transport the lifecycle has a runtime while SpeedLimitController (control) or ShowSpeedLimits (display) is saved on, and
 display-only is the default on a capable car: slcState is then published every model frame, with no ceiling unless control is
 on. Only when both are saved off (or the settings are unreadable) is there no runtime: no ceiling and no slcState.
-Not hosted here (StarPilot plannerd only): wheel-press coast, Curve, Traffic and mode owners; a wheel override is never
-blocked by one of them (wheel_override_blocked is False).
+Not hosted here (StarPilot plannerd only): Curve, Traffic and mode owners. wheel_override_blocked is False: the StarPilot
+plannerd derives it from the Enhanced Stop and Curve owners only, never from the wheel coast owner (see wheel_coast_port).
 """
 
 from collections import deque
@@ -28,7 +29,7 @@ from openpilot.starpilot.speed_limits.planner_host import SavedSlcLifecycle, rec
 
 # optional inputs: never gate planning (deviceState carries the drive id the lifecycle resets on)
 EXTRA_SERVICES = ('deviceState', 'starpilotNavigation')
-IGNORED_CRUISE_KINDS = ('wheelAction', 'switchbackMode')  # StarPilot plannerd routes these to its own owners
+IGNORED_CRUISE_KINDS = ('wheelAction', 'switchbackMode')  # wheelAction: wheel_coast_port owns it; switchbackMode: StarPilot-only mode owner
 
 
 class SlcPort:

@@ -8,15 +8,15 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ldw import LaneDepartureWarning
-from openpilot.selfdrive.controls.plannerd import current_manual_event, current_ui_manual_event
 from openpilot.starpilot.conditional_mode.planner_host import ConditionalPlannerHost
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.longitudinal.lead_takeoff_op import OpLeadTakeoff
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import TakeoffPreferences
-from openpilot.starpilot.longitudinal.upstream import force_stop_port, slc_port
+from openpilot.starpilot.longitudinal.upstream import force_stop_port, slc_port, wheel_coast_port
 from openpilot.starpilot.longitudinal.upstream.mpc import get_T_FOLLOW
 from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner
+from openpilot.starpilot.speed_limits.event_queue import current_manual_event, current_ui_manual_event
 import openpilot.cereal.messaging as messaging
 
 
@@ -59,11 +59,14 @@ def main():
   # SLC PORT: None, and the planner stock, unless the car carries SLC transport (the saved SLC settings then decide, live).
   slc = slc_port.create(params, CP, os.environ, icbm=icbm_planner)
   cloudlog.info("plannerd slc port: %s", "on" if slc is not None else "off")
+  # WHEEL COAST PORT: None, and the planner stock, unless the car has openpilot long and wheel-button support (never on the ICBM planner).
+  wheel = wheel_coast_port.create(params, CP, icbm=icbm_planner)
+  cloudlog.info("plannerd wheel coast port: %s", "on" if wheel is not None else "off")
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if conditional is not None or slc is not None else [])
                            + (['starpilotLongitudinalPlan'] if force_stop is not None or icbm_planner else []))  # ICBM reads plannerCruiseSpeed from it
   stop_inputs = [name for name in force_stop_port.SERVICES if name not in optional] if force_stop is not None else []
   # the takeoff port keys its state on the drive id, so it needs deviceState even with Conditional mode and Force Stop off
-  device_only = (['deviceState'] if (takeoff_preferences is not None or icbm_planner or slc is not None) and
+  device_only = (['deviceState'] if (takeoff_preferences is not None or icbm_planner or slc is not None or wheel is not None) and
                  'deviceState' not in optional + stop_inputs else [])  # icbm_planner: the companion's validity needs the drive id
   slc_inputs = [name for name in slc.services() if name not in optional + stop_inputs + device_only] if slc is not None else []
   unchecked = optional + stop_inputs + device_only + slc_inputs
@@ -100,8 +103,9 @@ def main():
           if replay:
             slc.refresh(now_ns)
           cruise_ceiling, slc_status = slc.sample(sm, now_ns, port_drive_id)
+        wheel_coast = wheel.sample(sm, now_ns, port_drive_id) if wheel is not None else None
         longitudinal_planner.update(sm, cruise_ceiling=cruise_ceiling, stop_plan=stop_plan, stop_room=stop_room, now_ns=now_ns,
-                                    drive_id=port_drive_id)
+                                    drive_id=port_drive_id, wheel_coast=wheel_coast)
         if conditional is not None and 'REPLAY' not in os.environ:
           clocks = paired_clocks_ns()
           if clocks is not None:
