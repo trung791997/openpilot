@@ -457,3 +457,12 @@ def test_curve_dip_stays_plan_following_not_lead_free():
   # a plan only slightly under the cap (within 2 mph) is not a dip
   sm = _sm_lf(_lf_plan(speed_ms=21.5), _lead(d=66.0, v_rel=0.0, v_lead=22.0), cruise_cap_ms=22.4)
   assert not planner_target(sm, _cs_ego(22.0), 100.0, NOW)[2]["plan_dip"]
+
+
+def test_raise_above_launch_or_gas_floor_level_is_still_rate_limited():
+  st = _limit_state()
+  set_ms, floor = 60.0 * KPH, 70.0 * KPH
+  got = ic_mod._limit_raise(st, 104.0 * KPH, set_ms, True, free=floor)  # lead-free wants 104 while a gas-release floor holds 70
+  assert got == floor  # the floor level is reachable at once, the part above it is one step at a time (max() keeps the floor)
+  got = ic_mod._limit_raise(st, 104.0 * KPH, 70.0 * KPH, True, free=floor)
+  assert got <= 70.0 * KPH + STEP + 1e-9

@@ -199,14 +199,22 @@ def _shape(state, CS, CC, normal, lead_present, dbg, set_speed, is_metric, ceili
   target = target if cap is None else min(target, cap)
   if dbg.get("closing_no_raise", False) and set_speed > 0.0:  # a closing lead: no path (launch, floor, lead-free, plan) raises the set speed
     target = min(target, set_speed)
-  return _limit_raise(state, target, set_speed, is_metric, free=state.launch_active or floor > 0.0)
+  free = min(launch, close_cap) if state.launch_active else min(floor, launch) if floor > 0.0 else 0.0  # launch / gas-release levels stay unlimited
+  return _limit_raise(state, target, set_speed, is_metric, free=free)
 
 
-def _limit_raise(state, target, set_speed, is_metric, free=False):
-  """Up-only deadband and rate limit on set-speed raises; decreases and holds pass through untouched. free: launch / gas-release floor."""
+def _limit_raise(state, target, set_speed, is_metric, free=0.0):
+  """Up-only deadband and rate limit on set-speed raises; decreases and holds pass through untouched.
+  free: the launch / gas-release level (m/s), which may still be reached at once; anything above it is rate limited."""
+  free_t = min(target, free)
+  limited = _limit_raise_core(state, target, set_speed, is_metric)
+  return max(limited, free_t)
+
+
+def _limit_raise_core(state, target, set_speed, is_metric):
   state.raise_idle += 1
   step = CV.KPH_TO_MS if is_metric else CV.MPH_TO_MS
-  if free or set_speed <= 0.0 or target <= set_speed:
+  if set_speed <= 0.0 or target <= set_speed:
     state.raise_goal = 0.0
     return target
   if state.raise_goal > 0.0:  # a raise step is in flight: keep aiming at it until the cluster shows it (or it times out)
