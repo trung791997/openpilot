@@ -161,7 +161,7 @@ class TestPlannerSelection(unittest.TestCase):
   def test_pinned_upstream_files_and_isolated_mpc_imports(self):
     upstream = Path(__file__).parents[1] / 'upstream'
     manifest = json.loads((upstream / 'provenance.json').read_bytes())
-    self.assertEqual(manifest['upstream_commit'], 'e716f0793bf0c0e1871463600e21f768555e3a42')
+    self.assertEqual(manifest['upstream_commit'], '521db4c825d37eb5f29acf955daa88da003e4433')
     for filename, entry in manifest['files'].items():
       self.assertEqual(hashlib.sha256((upstream / filename).read_bytes()).hexdigest(), entry['adapted_sha256'])
     planner = ast.parse((upstream / 'planner.py').read_text())
@@ -174,6 +174,7 @@ class TestPlannerSelection(unittest.TestCase):
       'openpilot.starpilot.longitudinal.upstream',  # force_stop_port (alpha, flag file)
       'openpilot.starpilot.longitudinal.lead_takeoff_op',  # Faster Lead Takeoff port
       'openpilot.starpilot.longitudinal.lane_change_gap',  # Close lane-change gap port
+      'openpilot.starpilot.longitudinal.downhill_coast',  # Coast Downhills
     })
 
 
