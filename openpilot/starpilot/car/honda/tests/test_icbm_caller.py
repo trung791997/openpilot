@@ -466,3 +466,77 @@ def test_raise_above_launch_or_gas_floor_level_is_still_rate_limited():
   assert got == floor  # the floor level is reachable at once, the part above it is one step at a time (max() keeps the floor)
   got = ic_mod._limit_raise(st, 104.0 * KPH, 70.0 * KPH, True, free=floor)
   assert got <= 70.0 * KPH + STEP + 1e-9
+
+
+# ---- round 3: limiter only with a lead, floor/launch capped behind a closing or close lead, stale goal cleared ----
+def _shape_floor(monkeypatch, dbg_extra, lead_present, set_kph=60.0, floor_kph=70.0, normal_kph=60.0, launch_active=False):
+  monkeypatch.setattr(ic_mod, "update_launch_state", lambda *a, **k: (launch_active, False))
+  monkeypatch.setattr(ic_mod, "update_gas_release_floor", lambda *a, **k: floor_kph * KPH)
+  monkeypatch.setattr(ic_mod, "want_gas_snap", lambda *a, **k: False)
+  monkeypatch.setattr(ic_mod, "gas_release_floor_expired", lambda *a, **k: False)
+  cs = SimpleNamespace(vEgo=set_kph * KPH, gasPressed=False, brakePressed=False, standstill=False, buttonEvents=[],
+                       cruiseState=SimpleNamespace(speedCluster=set_kph * KPH))
+  dbg = {"launch_target_ms": 104.0 * KPH, "lead_one": None, "closing": False, "lead_distance_m": 0.0, "lead_rel_speed_ms": 0.0,
+         "planner_term_ms": 100.0, "a_target": 1.0, "closing_no_raise": False, "gap_close": False}
+  dbg.update(dbg_extra)
+  return ic_mod._shape(_limit_state(), cs, SimpleNamespace(enabled=True), normal_kph * KPH, lead_present, dbg, set_kph * KPH, True, 110.0 * KPH)
+
+
+def test_no_lead_raise_is_not_rate_limited():
+  st = _limit_state()
+  set_ms = 80.0 * KPH
+  for _ in range(5):  # no deadband, no rate limit, no step cap: the plan target passes at once
+    assert ic_mod._limit_raise(st, 90.0 * KPH, set_ms, True, limit=False) == 90.0 * KPH
+  assert ic_mod._limit_raise(st, 80.5 * KPH, set_ms, True, limit=False) == 80.5 * KPH
+  assert ic_mod._limit_raise(st, 90.0 * KPH, set_ms, True, limit=True) == set_ms + STEP  # with a lead the same raise is one step
+
+
+def test_lead_present_raise_is_limited_through_shape(monkeypatch):
+  monkeypatch.setattr(ic_mod, "update_launch_state", lambda *a, **k: (False, False))
+  monkeypatch.setattr(ic_mod, "update_gas_release_floor", lambda *a, **k: 0.0)
+  monkeypatch.setattr(ic_mod, "want_gas_snap", lambda *a, **k: False)
+  cs = SimpleNamespace(vEgo=22.0, gasPressed=False, brakePressed=False, standstill=False, buttonEvents=[], cruiseState=SimpleNamespace(speedCluster=80.0 * KPH))
+  dbg = {"launch_target_ms": 90.0 * KPH, "lead_one": None, "closing": False, "lead_distance_m": 0.0, "lead_rel_speed_ms": 0.0,
+         "planner_term_ms": 100.0, "a_target": 1.0}
+  for lead, want in ((True, 80.0 * KPH + STEP), (False, 90.0 * KPH)):
+    got = ic_mod._shape(_limit_state(), cs, SimpleNamespace(enabled=True), 90.0 * KPH, lead, dbg, 80.0 * KPH, True, 110.0 * KPH)
+    assert abs(got - want) < 1e-9
+
+
+def test_lead_acquisition_and_loss_leave_no_stale_goal_or_jump():
+  st = _limit_state()
+  set_ms = 80.0 * KPH
+  assert ic_mod._limit_raise(st, 90.0 * KPH, set_ms, True, limit=True) == set_ms + STEP  # raise in flight behind a lead
+  assert st.raise_goal > 0.0
+  assert ic_mod._limit_raise(st, 90.0 * KPH, set_ms, True, limit=False) == 90.0 * KPH  # lead lost: plan at full speed, goal dropped
+  assert st.raise_goal == 0.0
+  # a lead appears mid-raise (set 85 on the way to 90): the first limited raise is one step from the current set, not a jump
+  got = ic_mod._limit_raise(st, 90.0 * KPH, 85.0 * KPH, True, limit=True)
+  assert got <= 85.0 * KPH + STEP + 1e-9
+
+
+def test_gas_release_behind_closing_or_close_lead_does_not_raise(monkeypatch):
+  for extra in ({"closing_no_raise": True}, {"gap_close": True}):
+    got = _shape_floor(monkeypatch, extra, True)
+    assert got <= 60.0 * KPH + 1e-9, extra  # floor 70 would raise, capped at the set speed
+    got = _shape_floor(monkeypatch, extra, True, launch_active=True)  # launch level (104) capped the same way
+    assert got <= 60.0 * KPH + 1e-9, extra
+
+
+def test_gas_release_without_lead_or_with_open_lead_still_restores_floor(monkeypatch):
+  assert abs(_shape_floor(monkeypatch, {}, False) - 70.0 * KPH) < 1e-9  # no lead
+  assert abs(_shape_floor(monkeypatch, {}, True) - 70.0 * KPH) < 1e-9  # lead present, not closing, gap >= 1.5 s
+  assert _shape_floor(monkeypatch, {}, True, launch_active=True) > 70.0 * KPH  # launch level not capped when the lead is open
+
+
+def test_raise_goal_cleared_when_the_cluster_steps_down():
+  st = _limit_state()
+  set_ms = 80.0 * KPH
+  assert ic_mod._limit_raise(st, 90.0 * KPH, set_ms, True) == set_ms + STEP
+  assert st.raise_goal > 0.0
+  # the dash drops (driver press) while the target is still above it: the in-flight goal is stale and is dropped, not chased
+  got = ic_mod._limit_raise(st, 90.0 * KPH, 75.0 * KPH, True)
+  assert st.raise_goal == 0.0  # the old goal (81) is gone; the next raise is rate limited from the new set speed, not chased
+  assert got == 75.0 * KPH
+  assert ic_mod._limit_raise(st, 70.0 * KPH, 75.0 * KPH, True) == 70.0 * KPH
+  assert st.raise_goal == 0.0
