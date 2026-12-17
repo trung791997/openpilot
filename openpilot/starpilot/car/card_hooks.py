@@ -49,10 +49,10 @@ def init_late(card):
   from opendbc.car.honda.meps.fault_text import FaultTextPublisher
   from opendbc.car.honda.meps.modified_eps import modified_eps
   from openpilot.selfdrive.car.cruise import read_engage_at_set_speed, read_engage_speed_mph, read_set_speed_assist
-  from openpilot.starpilot.car.honda import icbm_caller
+  from openpilot.starpilot.car.honda.icbm_planner import icbm_active
   from openpilot.starpilot.longitudinal.planner_selection import read_selection
   card.honda_eps_fault_text = FaultTextPublisher() if modified_eps(card.CP) else None  # names the EPS interlock fault
-  card.icbm_on = card.icbm_requested and icbm_caller.eligible(card.CP)
+  card.icbm_on = icbm_active(card.CP, card.icbm_requested)  # the planner switch uses the same predicate (passive/dashcamOnly/notCar are off)
   card.engage_at_set_speed = read_engage_at_set_speed(card.params)
   card.set_speed_assist = read_set_speed_assist(card.params)
   card.engage_speed_mph = read_engage_speed_mph(card.params)

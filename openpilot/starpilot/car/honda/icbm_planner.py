@@ -6,11 +6,16 @@ from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.starpilot.car.honda.icbm_caller import eligible, requested
 
 
-def icbm_planner_active(CP, params) -> bool:
+def icbm_active(CP, is_requested) -> bool:
+  """The one ICBM predicate (card, plannerd, planner selection, UI): requested, eligible, and a car that actually drives."""
   try:
-    return bool(requested(params) and eligible(CP) and not CP.passive and not CP.dashcamOnly and not CP.notCar)
+    return bool(is_requested and eligible(CP) and not CP.passive and not CP.dashcamOnly and not CP.notCar)
   except (AttributeError, TypeError):
     return False
+
+
+def icbm_planner_active(CP, params) -> bool:
+  return icbm_active(CP, requested(params))
 
 
 def planner_cp(CP):

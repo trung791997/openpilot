@@ -84,7 +84,10 @@ def planner_target(sm, CS, ceiling_kph: float, now_ns: int | None = None, allow_
   lead_one, lead_two = (radar.leadOne, getattr(radar, "leadTwo", None)) if radar is not None else (None, None)
   plan = sm["longitudinalPlan"]
   plan_speeds = [float(v) for v in plan.speeds if math.isfinite(float(v))]
-  lead_present = bool(plan.hasLead)
+  lead_ok = lead_one is not None and lead_one.present and math.isfinite(float(lead_one.dRel)) and math.isfinite(float(lead_one.vRel))
+  # The plan's hasLead trails radarState by a planner cycle, so on the frame a lead appears the plan still says "no lead" and the no-lead target
+  # (above the set speed) would be sent. leadOne is what the gap and closing terms below already read, so it also decides lead presence here.
+  lead_present = bool(plan.hasLead) or bool(lead_ok)
   # Stock-ACC plans are not cruise-capped (free flow ramps up), so only a lead, a stop or a non-cruise source may lower the target.
   allow_plan_decrease = bool(lead_present or plan.shouldStop or str(plan.longitudinalPlanSource) != "cruise")
   if lead_present and plan_speeds:
@@ -101,11 +104,10 @@ def planner_target(sm, CS, ceiling_kph: float, now_ns: int | None = None, allow_
   # speed (that is a light or stop sign the lead is not part of). The reference is min(vLead, vEgo): a lead pulling away must not make
   # an ordinary launch plan (about vEgo+1) look like a stop.
   v_ego = float(CS.vEgo)
-  lead_ok = lead_one is not None and lead_one.present and math.isfinite(float(lead_one.dRel)) and math.isfinite(float(lead_one.vRel))
   # Time gap and closing speed (leadOne): lead-free only for a lead that is at least LEAD_FREE_MIN_GAP_S ahead and not closing.
   gap_ok = lead_ok and float(lead_one.dRel) / max(v_ego, 1.0) >= LEAD_FREE_MIN_GAP_S and float(lead_one.vRel) >= LEAD_FREE_MIN_VREL_MS
   closing_no_raise = bool(lead_ok and lead_present and float(lead_one.vRel) < CLOSING_NO_RAISE_VREL_MS)
-  gap_close = bool(lead_ok and lead_present and float(lead_one.dRel) / max(v_ego, 1.0) < LEAD_FREE_MIN_GAP_S)  # also caps the launch / gas-release levels
+  gap_close = bool(lead_ok and lead_present and float(lead_one.dRel) / max(v_ego, 1.0) < LEAD_FREE_MIN_GAP_S)
   # Plan dip: the planner exposes no curve flag (curve speed only shapes the MPC accel, plannerCruiseSpeed carries SLC/stops), so a dip is a plan
   # minimum clearly under plannerCruiseSpeed that the lead or ego speed does not account for (a lead-following plan sits near min(vLead, vEgo)).
   plan_dip = bool(cap is not None and plan_speeds and lead_ok and min(plan_speeds) < cap - LEAD_FREE_CURVE_DIP_CAP_MS and
@@ -189,6 +191,8 @@ def _shape(state, CS, CC, normal, lead_present, dbg, set_speed, is_metric, ceili
   hold_set = set_speed > 0.0 and (dbg.get("closing_no_raise", False) or dbg.get("gap_close", False))
   boost = min(floor, launch, set_speed) if hold_set else min(floor, launch)
   launch_level = min(launch, close_cap, set_speed) if hold_set else min(launch, close_cap)
+  if lead_present:  # behind any lead the planner's lead-aware target is the ceiling: a gas-release floor or launch may not set above it
+    boost, launch_level = min(boost, normal), min(launch_level, normal)
   if state.launch_active:
     target = launch_level
   elif floor > 0.0:

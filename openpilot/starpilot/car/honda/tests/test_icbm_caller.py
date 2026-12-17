@@ -523,10 +523,56 @@ def test_gas_release_behind_closing_or_close_lead_does_not_raise(monkeypatch):
     assert got <= 60.0 * KPH + 1e-9, extra
 
 
-def test_gas_release_without_lead_or_with_open_lead_still_restores_floor(monkeypatch):
-  assert abs(_shape_floor(monkeypatch, {}, False) - 70.0 * KPH) < 1e-9  # no lead
-  assert abs(_shape_floor(monkeypatch, {}, True) - 70.0 * KPH) < 1e-9  # lead present, not closing, gap >= 1.5 s
-  assert _shape_floor(monkeypatch, {}, True, launch_active=True) > 70.0 * KPH  # launch level not capped when the lead is open
+def test_gas_release_without_lead_still_restores_floor(monkeypatch):
+  assert abs(_shape_floor(monkeypatch, {}, False) - 70.0 * KPH) < 1e-9  # no lead: the floor is kept as before
+  assert _shape_floor(monkeypatch, {}, False, launch_active=True) > 70.0 * KPH  # launch level not capped
+
+
+def test_gas_release_and_launch_behind_any_lead_are_capped_at_the_plan_target(monkeypatch):
+  # 182 at 626-628 s: a far, non-closing lead (59 m) and a gas-release floor of 69 over a 55 set: the planner follows 55, so nothing above it
+  got = _shape_floor(monkeypatch, {}, True, set_kph=55.0, floor_kph=69.0, normal_kph=55.0)
+  assert got <= 55.0 * KPH + 1e-9
+  got = _shape_floor(monkeypatch, {}, True, launch_active=True, set_kph=55.0, normal_kph=55.0)  # launch level 104 capped the same way
+  assert got <= 55.0 * KPH + 1e-9
+  # a plan target above the set speed is still the ceiling: the floor (70) never goes above it, and the rate limiter applies above the set
+  got = _shape_floor(monkeypatch, {}, True, set_kph=55.0, floor_kph=70.0, normal_kph=58.0)
+  assert got <= 58.0 * KPH + 1e-9
+  assert abs(_shape_floor(monkeypatch, {}, False, set_kph=55.0, floor_kph=70.0, normal_kph=58.0) - 70.0 * KPH) < 1e-9  # no lead: unchanged
+
+
+# ---- round 5: lead on its first frame, adaptive raise limiter ----
+def _acq_sm(v_rel, d):
+  # radarState leadOne is present but the plan's hasLead is still False (it trails radarState by a planner cycle)
+  plan = _plan(24.0, has_lead=False, source="cruise", a_target=0.5)
+  sm = _sm_lf(plan, _lead(d=d, v_rel=v_rel, v_lead=22.0 + v_rel))
+  return sm
+
+
+def test_lead_seen_in_radarstate_counts_on_its_first_frame_even_if_the_plan_has_no_lead():
+  # 183 at 345.3 s: lead at 140 m closing 2 m/s; 183 at 360.99 s: lead at 89 m closing 0.9 m/s. Plan hasLead is still False on that frame.
+  for d, v_rel in ((140.0, -2.0), (89.0, -0.9)):
+    sm = _acq_sm(v_rel, d)
+    t, lead_present, dbg = planner_target(sm, _cs_ego(22.0), 100.0, NOW)
+    assert lead_present and dbg["closing_no_raise"], (d, v_rel)
+    card = _card(sm)
+    res = _run(card, lambda i: _cs_ego(22.0, cluster_kph=60.0), 400)  # plan target would be well above the 60 set speed
+    assert all(b != INCREASE for b, _ in res), (d, v_rel)  # never raised on the first or any later closing-lead frame
+    assert max(v for _, v in res) <= 60.0 + 1e-6  # icbm_v_target is in cluster units (km/h here)
+
+
+def test_first_lead_frame_is_rate_limited_not_a_jump():
+  # non-closing lead whose hasLead is still False: the limiter is already on, so the raise is at most one step above the set speed
+  sm = _acq_sm(0.0, 40.0)
+  t, lead_present, _ = planner_target(sm, _cs_ego(22.0), 100.0, NOW)
+  assert lead_present
+  st = _limit_state()
+  got = ic_mod._limit_raise(st, 90.0 * KPH, 60.0 * KPH, True, limit=lead_present)
+  assert got <= 60.0 * KPH + STEP + 1e-9
+
+
+def test_no_lead_in_radarstate_and_plan_means_no_lead():
+  sm = FakeSM(_plan(24.0, has_lead=False))
+  assert planner_target(sm, _cs_ego(22.0), 100.0, NOW)[1] is False
 
 
 def test_raise_goal_cleared_when_the_cluster_steps_down():

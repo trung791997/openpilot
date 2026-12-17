@@ -84,6 +84,22 @@ class TestIcbmForcesStarpilot(unittest.TestCase):
         init_late(card)
         self.assertEqual(card.stock_planner, stock, (icbm, saved))
 
+  def test_card_and_planner_switch_share_one_predicate(self):
+    from openpilot.starpilot.car.card_hooks import init_late
+    from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+    for flag in (None, 'passive', 'dashcamOnly', 'notCar'):
+      with tempfile.TemporaryDirectory() as root:
+        params = IcbmParams(root, True)
+        Path(params.get_param_path(KEY)).write_bytes(b'0')
+        cp = honda_bosch_stock_acc()
+        if flag:
+          setattr(cp, flag, True)
+        card = SimpleNamespace(params=params, CP=cp, icbm_requested=True)
+        init_late(card)
+        self.assertEqual(card.icbm_on, icbm_planner_active(cp, params), flag)
+        self.assertEqual(card.icbm_on, flag is None, flag)
+        self.assertEqual(card.stock_planner, flag is not None, flag)  # passive-type car: ICBM off, saved Off applies
+
 
 class TestPlannerSelection(unittest.TestCase):
   def setUp(self):
