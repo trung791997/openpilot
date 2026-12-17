@@ -333,8 +333,11 @@ class LongitudinalMpc:
 
     return radar_xv
 
-  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard, *, acceleration_max=None, lead_paths=None):
+  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard, *, acceleration_max=None, lead_paths=None, follow_seconds=None):
     t_follow = get_T_FOLLOW(personality)
+    # LANE-CHANGE GAP PORT (lane_change_gap_port.py): a shorter follow time inside the native range, never longer than the personality's
+    if follow_seconds is not None and math.isfinite(follow_seconds) and 0.5 <= follow_seconds < t_follow:
+      t_follow = float(follow_seconds)
 
     # BOSCH-A ADAPTATION: upstream indexes modelV2.leadsV3[0/1] directly (modeld always inits 3); a short list (replay, a
     # test message) falls back to the radar-only trajectory here instead of raising IndexError inside plannerd.

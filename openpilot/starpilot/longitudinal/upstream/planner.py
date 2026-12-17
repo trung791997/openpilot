@@ -12,7 +12,8 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
-from openpilot.starpilot.longitudinal.upstream.mpc import LongitudinalMpc, LongitudinalPlanSource
+from openpilot.starpilot.longitudinal.upstream.mpc import LongitudinalMpc, LongitudinalPlanSource, get_T_FOLLOW
+from openpilot.starpilot.longitudinal.lane_change_gap import LaneChangeGap, project as project_lane_gap
 from openpilot.starpilot.longitudinal.upstream.mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, should_stop
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
@@ -62,6 +63,7 @@ class LongitudinalPlanner:
     self.accel_ceiling = min(ACCEL_MAX, tuning.get("max_accel", ACCEL_MAX))
     self.lead_takeoff_port = lead_takeoff  # Faster Lead Takeoff port (lead_takeoff_op.py); None keeps the stock path
     self.mpc = LongitudinalMpc(dt=dt)
+    self.lane_change_gap = LaneChangeGap()  # LANE-CHANGE GAP PORT; steps only with a policy from lane_change_gap_port
     # ---- BOSCH-A HOOK 1/3 (owner toggles; not in upstream 521db4c8) ----
     # Same two features, same car gates and same order relative to the MPC and the final clip as StarPilot's
     # selfdrive/controls/lib/longitudinal_planner.py. There are no toggles (owner 2026-11-13): on a verified Bosch-A Honda
@@ -114,7 +116,7 @@ class LongitudinalPlanner:
     self.j_desired_trajectory = np.zeros(CONTROL_N)
 
   def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None, now_ns: int | None = None, drive_id: int = 0,
-             wheel_coast=None):
+             wheel_coast=None, lane_change_policy=None):
     v_ego = sm['carState'].vEgo
     now_ns = time.monotonic_ns() if now_ns is None else now_ns
     faster_takeoffs = self.lead_takeoff_port.sample(self.CP, sm, now_ns) if self.lead_takeoff_port is not None else False
@@ -200,6 +202,16 @@ class LongitudinalPlanner:
     # mpc.update call). Empty (stock call) unless the car passes human_following.enabled_for. When lead_paths are
     # supplied they replace upstream's model/radar fused lead trajectories (mpc.update, lead_paths kwarg). ----
     bosch_a_mpc = {}
+    # ---- LANE-CHANGE GAP PORT (lane_change_gap_port.py): lane_change_policy is None unless the saved Close lane-change gap is on and
+    # the port is hosted; then the same LaneChangeGap the StarPilot planner runs (same ramp, abort and freshness gates) returns a
+    # shorter follow time for the MPC, or None. radarState (XCP-assisted when radard pairs a target) is read by project(). ----
+    gap_follow = self.lane_change_gap.step(
+      lane_change_policy, project_lane_gap(sm, now_ns) if lane_change_policy is not None else None,
+      base_follow=get_T_FOLLOW(personality),
+      long_active=bool(self.CP.openpilotLongitudinalControl and sm['carControl'].longActive and not reset_state and
+                       sm['selfdriveState'].enabled))
+    if gap_follow is not None:
+      bosch_a_mpc['follow_seconds'] = gap_follow
     if self.bosch_a_model_leads is not None:
       human_following, human_acceleration, qualified_model_leads, clock_ns = self.bosch_a_human
       human_accel_base = ACCEL_MAX if sm['selfdriveState'].experimentalMode else human_acceleration.get_max_accel(v_ego)
