@@ -298,6 +298,10 @@ final class Feed {
             logged = true;
           } finally {
             dead[0] = true;
+            if (Perf.aaVideoCapMs != 0) {  // the AA process is gone: back to normal
+              Perf.aaVideoCapMs = 0;
+              Xlog.log("aaroad: aa video focus=-1 -> map cap normal");
+            }
             if (aaLink == r) aaLink = null;
             try {
               r.sock.close();
@@ -419,6 +423,8 @@ final class Feed {
     }
   }
 
+  private static final int AA_VIDEO_CAP_MS = 100;  // 10 fps while AA video is projected (test build)
+
   private static void handleBytes(byte[] buf, int n) {
     try {
       JSONObject m = new JSONObject(new String(buf, 0, n, "UTF-8"));
@@ -450,6 +456,14 @@ final class Feed {
   private static void handle(JSONObject m) throws Exception {
     if (m.optInt("v") != 1) return;
     String t = m.optString("t");
+    if (t.equals("aavideo")) {  // from the AA process, not the comma: must not count as the comma being there
+      int f = m.optInt("f", -1), cap = f == 1 ? AA_VIDEO_CAP_MS : 0;
+      if (cap != Perf.aaVideoCapMs) {
+        Perf.aaVideoCapMs = cap;
+        Xlog.log("aaroad: aa video focus=" + f + " -> map cap " + (cap == 0 ? "normal" : cap + " ms"));
+      }
+      return;
+    }
     long now = SystemClock.uptimeMillis();
     // Any datagram says the comma is there, not only its beacon: the beacon is a broadcast, and a head unit's Wi-Fi
     // drops broadcasts first, so a few lost beacons used to pause the hellos and with them the comma's whole feed

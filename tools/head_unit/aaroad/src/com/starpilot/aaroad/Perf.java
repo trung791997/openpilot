@@ -10,6 +10,10 @@ final class Perf {
   // SLOW_ENTER_MS on average the cap drops from FAST_MS to SLOW_MS (about 24 fps); it returns once WINDOWS_BACK
   // windows in a row (3 s) average under FAST_BACK_MS. Late frames never run back to back: the next one is due at
   // start + cap, or MIN_GAP_MS after now if that has already passed, so the UI thread gets some CPU.
+  // Test build: while Android Auto video is on the HU screen the map is capped at this interval (ms), 0 = no extra cap.
+  // Set by Feed from the AA process's aavideo message; read by the GL thread.
+  static volatile int aaVideoCapMs;
+
   static final class Pace {
     static final long FAST_MS = 33, SLOW_MS = 42, WINDOW_MS = 1000, MIN_GAP_MS = 4;
     static final double SLOW_ENTER_MS = 30, FAST_BACK_MS = 22;
@@ -54,7 +58,7 @@ final class Perf {
 
     // The time the next frame is due, after one that started at startMs and ended at nowMs.
     long next(long startMs, long nowMs) {
-      return Math.max(startMs + frameMs, nowMs + MIN_GAP_MS);
+      return Math.max(startMs + Math.max(frameMs, aaVideoCapMs), nowMs + MIN_GAP_MS);
     }
 
     // The loop went idle or the surface changed: the window starts over, the cap stays.

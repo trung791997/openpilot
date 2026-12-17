@@ -22,6 +22,9 @@ final class VendorTunnel {
   private static final byte[] READY_MSG = "{\"v\":1,\"t\":\"ready\"}".getBytes();
 
   private static boolean started;
+  // GAL's video focus mode (1 = AA projected on the HU screen, 2 = not, -1 = no GAL), sent to the map as a JSON
+  // datagram on this same socket: the map is already its client, so no new channel is needed.
+  private static volatile int aaVideoFocus = -1;
   private static volatile Object activeChannel;
   private static final Object CLIENT_LOCK = new Object();
   private static LocalSocket currentClient;
@@ -97,6 +100,23 @@ final class VendorTunnel {
     }
   }
 
+  static boolean aaSessionLive() {
+    return aaVideoFocus != -1;
+  }
+
+  static void publishAaVideo(int focus) {
+    aaVideoFocus = focus;
+    forwardAaVideo();
+  }
+
+  private static void forwardAaVideo() {
+    try {
+      byte[] m = ("{\"v\":1,\"t\":\"aavideo\",\"f\":" + aaVideoFocus + "}").getBytes();
+      forwardToMeter(m, 0, m.length);
+    } catch (Throwable ignored) {
+    }
+  }
+
   private static void sendToComma(byte[] data, int off, int len) {
     Object ch = activeChannel;
     if (ch == null || len <= 0) return;
@@ -129,6 +149,7 @@ final class VendorTunnel {
       clientOut = new DataOutputStream(client.getOutputStream());
     }
     Xlog.log("aaroad: aa vendor tunnel carrying feed for meter");
+    if (aaVideoFocus != -1) forwardAaVideo();  // a map that connects mid-video learns it at once
     if (activeChannel != null) sendToComma(READY_MSG, 0, READY_MSG.length);
     try {
       DataInputStream in = new DataInputStream(client.getInputStream());

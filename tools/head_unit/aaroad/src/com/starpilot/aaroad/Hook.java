@@ -57,11 +57,21 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
       }
       return;
     }
+    try {
+      Tile.install(lpparam.packageName, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("aaroad: smartphone tile hook failed: " + t);
+    }
     if (!PKG.equals(lpparam.packageName)) return;
     try {
       VendorTunnel.install(lpparam.packageName, lpparam.processName, lpparam.classLoader);
     } catch (Throwable t) {
       Xlog.log("aaroad: aa vendor tunnel hook failed: " + t);
+    }
+    try {
+      Waa.install(lpparam.packageName, lpparam.processName, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("aaroad: waa hook failed: " + t);
     }
     final Class<?> nfm;
     try {
