@@ -347,3 +347,18 @@ def test_lead_free_requires_planner_cap_and_readable_lead():
   assert not _target(sm)[2]["lead_free"]
   sm = _sm_lf(_lf_plan(source="e2e", speed_ms=21.0), _lead(v_lead=22.0))  # e2e plan tracking the lead: lead-free
   assert _target(sm)[2]["lead_free"]
+
+
+def test_lead_free_pulling_away_lead_with_launch_plan_near_ego():
+  # a lead 8 m/s faster than ego: the launch plan is about vEgo+1, far under vLead-2, which used to read as "slowing for a stop"
+  def run(v_lead):
+    sm = _sm_lf(_lf_plan(speed_ms=15.0), _lead(v_rel=v_lead - 14.0, v_lead=v_lead))
+    cs = _cs(cluster_kph=80.0, ceiling_kph=100.0)
+    cs.vEgo = 14.0
+    return planner_target(sm, cs, 100.0, NOW)[2]["lead_free"]
+  assert run(22.0) is True
+  # a lead that is slow (vLead 14 about vEgo) with a plan far below it is still a stop: not lead-free
+  sm = _sm_lf(_lf_plan(speed_ms=9.0), _lead(v_rel=0.0, v_lead=14.0))
+  cs = _cs(cluster_kph=80.0, ceiling_kph=100.0)
+  cs.vEgo = 14.0
+  assert planner_target(sm, cs, 100.0, NOW)[2]["lead_free"] is False

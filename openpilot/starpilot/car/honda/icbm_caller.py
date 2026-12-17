@@ -89,10 +89,11 @@ def planner_target(sm, CS, ceiling_kph: float, now_ns: int | None = None, allow_
   cap = planner_cruise_cap(sm, now_ns)
   # Lead-free: a steady or speeding-up lead no longer lowers the set speed (stock ACC keeps the gap). Needs the planner's
   # lead-free cap to carry curve/SLC/force-stop, a readable leadOne, no stop, and a plan that is not dropping well under the lead's
-  # speed (that is a light or stop sign the lead is not part of).
+  # speed (that is a light or stop sign the lead is not part of). The reference is min(vLead, vEgo): a lead pulling away must not make
+  # an ordinary launch plan (about vEgo+1) look like a stop.
   lead_free = bool(allow_lead_free and lead_present and cap is not None and lead_one is not None and lead_one.present and not plan.shouldStop and
                    not lead_slowing_for_traffic(lead_one) and
-                   (not plan_speeds or min(plan_speeds) >= float(lead_one.vLead) - LEAD_FREE_PLAN_BELOW_LEAD_MS))
+                   (not plan_speeds or min(plan_speeds) >= min(float(lead_one.vLead), float(CS.vEgo)) - LEAD_FREE_PLAN_BELOW_LEAD_MS))
   if lead_free:
     allow_plan_decrease = False
 
