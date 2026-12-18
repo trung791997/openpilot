@@ -182,6 +182,7 @@ final class Feed {
   static volatile boolean metric;
   static volatile double turnMeters = -1, limitMs = -1, remainingSec = -1, remainingMeters = -1;
   static volatile Route route;
+  static volatile Nav aaNav;         // the AA app's own next turn (aanav datagram); MapView shows it when nav is not fresh
   static volatile Nav nav;           // null while the comma is not guiding
   static volatile String road = "";  // the road the car is on, from the comma's route step; "" = not known
   // its route number(s) as Mapbox gives them ("US 75", "US 75; TX 289"), for the street tag's badge; "" = none, or a
@@ -213,6 +214,27 @@ final class Feed {
   private interface Link {
     int receive(byte[] buf) throws Exception;  // blocks; 0 on timeout
     void send(byte[] data) throws Exception;   // to the comma that beaconed last
+  }
+
+  // aanav/aavideo come from the AA app. The whole (small) datagram is searched: API 17's JSONObject may not keep
+  // insertion order, so "t" can sit after the nav object (2026-12-17 car test: nav2 held aaActive() true this way).
+  private static boolean isLocalAa(byte[] buf, int n) {
+    if (n > 4096) return false;
+    String s = new String(buf, 0, n);
+    return s.contains("\"t\":\"aanav\"") || s.contains("\"t\":\"aavideo\"");
+  }
+
+  private static long aaNavKillAt;
+  private static boolean aaNavKilled;
+
+  // /data/local/tmp/waa_no_aanav present: aanav datagrams are ignored. Looked up at most every 2 s; absent = on.
+  private static boolean aaNavOff() {
+    long now = SystemClock.uptimeMillis();
+    if (now - aaNavKillAt >= 2000) {
+      aaNavKillAt = now;
+      aaNavKilled = new java.io.File("/data/local/tmp/waa_no_aanav").exists();
+    }
+    return aaNavKilled;
   }
 
   private static boolean aaActive() {
@@ -290,7 +312,9 @@ final class Feed {
             while (true) {
               int n = r.receive(buf);
               if (n <= 0) continue;
-              aaSeenAt = SystemClock.uptimeMillis();
+              // aanav comes from the AA app, not the comma: they must not keep aaActive() true (it mutes the UDP
+              // hello at the hello thread, so the comma drops this peer after 5 s)
+              if (!isLocalAa(buf, n)) aaSeenAt = SystemClock.uptimeMillis();
               handleBytes(buf, n);
             }
           } catch (Throwable e) {
@@ -462,6 +486,10 @@ final class Feed {
         Perf.aaVideoCapMs = cap;
         Xlog.log("aaroad: aa video focus=" + f + " -> map cap " + (cap == 0 ? "normal" : cap + " ms"));
       }
+      return;
+    }
+    if (t.equals("aanav")) {  // from the AA process too: not the comma
+      aaNav = m.optInt("on", 0) == 1 && !aaNavOff() ? Nav.of(m.optJSONObject("nav"), SystemClock.uptimeMillis()) : null;
       return;
     }
     long now = SystemClock.uptimeMillis();

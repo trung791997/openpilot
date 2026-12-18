@@ -87,7 +87,7 @@ final class VendorTunnel {
     Xlog.log("aaroad: hooked " + CHANNEL_CLASS);
   }
 
-  private static void forwardToMeter(byte[] data, int off, int len) {
+  static void forwardToMeter(byte[] data, int off, int len) {
     synchronized (CLIENT_LOCK) {
       if (clientOut == null) return;
       try {

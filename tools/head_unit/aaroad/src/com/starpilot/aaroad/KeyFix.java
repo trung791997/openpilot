@@ -146,7 +146,7 @@ final class KeyFix {
   }
 
   // True when /proc/net/tcp or tcp6 has an ESTABLISHED (st 01) entry whose local port is 5288 (0x14A8).
-  private static boolean bridgeLive() {
+  static boolean bridgeLive() {
     return established("/proc/net/tcp") || established("/proc/net/tcp6");
   }
 

@@ -3322,7 +3322,7 @@ final class MapView extends View {
   // Everything the cards show, as they would draw it now.
   private String cardKey(long now, boolean free) {
     StringBuilder k = new StringBuilder(160).append(free);
-    Feed.Nav nav = free ? null : turnNav(now);
+    Feed.Nav nav = cardNav(now, free);
     if (nav != null) {
       double m = turnLeft(nav, now);
       k.append('|').append(nav.type).append('|').append(nav.modifier).append('|').append(Turn.text(nav.text));
@@ -3358,7 +3358,7 @@ final class MapView extends View {
     // StarPilot Auto car screen draws), not Honda Hack's panel: that came through Android Auto's throttled next-turn
     // path and lagged or froze (Peter 2026-10-31: the dash said "0.2 mi US 75 South" while the car screen said
     // "Exit 6 Walnut Hill Lane 1.9 mi"). Gone when the comma has not said for NAV_STALE_MS.
-    Feed.Nav nav = free ? null : turnNav(now);
+    Feed.Nav nav = cardNav(now, free);
     double meters = nav != null ? turnLeft(nav, now) : -1;
     String d = meters >= 0 ? Turn.distance(meters, Feed.metric) : null;
     // a roundabout gets its own picture, with the exit's number and angle (RoundaboutIcon), not the stock PNG
@@ -3521,6 +3521,16 @@ final class MapView extends View {
   // old turn was the fault this replaced.
   private static Feed.Nav turnNav(long now) {
     Feed.Nav n = Feed.nav;
+    if (n != null && now - n.at <= NAV_STALE_MS) return n;
+    n = Feed.aaNav;  // the AA app's next turn, only when the comma has none (TURN_CARDS_DESIGN.md section 3)
+    return n != null && now - n.at <= NAV_STALE_MS ? n : null;
+  }
+
+  // The turn card's maneuver. With no comma route (free) the card still shows the AA app's own next turn: the AA
+  // route never reaches the comma, so without this the card stayed empty (2026-12-17 car test, nav2.1).
+  private static Feed.Nav cardNav(long now, boolean free) {
+    if (!free) return turnNav(now);
+    Feed.Nav n = Feed.aaNav;
     return n != null && now - n.at <= NAV_STALE_MS ? n : null;
   }
 

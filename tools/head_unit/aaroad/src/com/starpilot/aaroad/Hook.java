@@ -62,10 +62,21 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
     } catch (Throwable t) {
       Xlog.log("waa: keyfix hook failed: " + t);
     }
+    // ClusterAa is not installed (nav1 car test 2026-12-17: faking the AA-connected state brought up a blank stock turn popup)
     try {
       Tile.install(lpparam.packageName, lpparam.classLoader);
     } catch (Throwable t) {
       Xlog.log("aaroad: smartphone tile hook failed: " + t);
+    }
+    try {
+      PcQuiet.install(lpparam.packageName, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("waa: pcquiet install failed: " + t);
+    }
+    try {
+      AlQuiet.install(lpparam.packageName, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("waa: alquiet install failed: " + t);
     }
     if (!PKG.equals(lpparam.packageName)) return;
     try {
@@ -82,6 +93,11 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
       Switch.install(lpparam.packageName, lpparam.processName, lpparam.classLoader);
     } catch (Throwable t) {
       Xlog.log("waa: switch hook failed: " + t);
+    }
+    try {
+      VidProbe.install(lpparam.packageName, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("waa: vidprobe hook failed: " + t);
     }
     final Class<?> nfm;
     try {
@@ -187,6 +203,11 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
       } catch (Throwable t) {
         Xlog.log("aaroad: panel hook failed: " + t);
       }
+    }
+    try {
+      AaNav.install(nfm);
+    } catch (Throwable t) {
+      Xlog.log("waa: aanav hook failed: " + t);
     }
     Xlog.log("aaroad: hooked " + NFM);
   }
