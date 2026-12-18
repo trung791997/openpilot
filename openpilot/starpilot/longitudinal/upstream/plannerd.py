@@ -48,6 +48,10 @@ def main():
   conditional = ConditionalPlannerHost(params) if feature_enabled(params, CP, 'conditional', os.environ) else None
   native_inputs = ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState']
   optional = ['deviceState', 'longitudinalPlan', 'starpilotRadarState', 'starpilotNavigation'] if conditional is not None else []
+  # Set Speed Assist lead launch (zoompilot port) reads the XCP pairing from starpilotRadarState; unchecked, like Conditional's.
+  from openpilot.starpilot.longitudinal.set_speed_assist.controller import saved_on as set_speed_assist_saved_on
+  if 'starpilotRadarState' not in optional and set_speed_assist_saved_on(params):
+    optional = optional + ['starpilotRadarState']
   # FORCE STOP PORT (alpha): None, and the planner stock, unless the Force Stop setting is on at start.
   force_stop = force_stop_port.create(params, CP, icbm_planner=icbm_planner)
   cloudlog.info("plannerd force stop port: %s", "on" if force_stop is not None else "off")

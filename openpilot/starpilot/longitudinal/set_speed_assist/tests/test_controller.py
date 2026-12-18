@@ -15,14 +15,14 @@ from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL as DT
 from openpilot.starpilot.longitudinal.set_speed_assist import approach
 from openpilot.starpilot.longitudinal.set_speed_assist import controller as c
-from openpilot.starpilot.longitudinal.set_speed_assist.controller import Inhibit, SetSpeedAssistController, op_long_cruise_jerk
+from openpilot.starpilot.longitudinal.set_speed_assist.controller import (Inhibit, SetSpeedAssistController, lead_launch, op_long_cruise_jerk,
+                                                                          xcp_confirmed_a_lead)
 from openpilot.starpilot.longitudinal.set_speed_assist.tests.helpers import ENGAGED, T_IDXS, FakeParams, build_sm, near, plan_ramp
 
 V_EGO = 20.
 STANDARD = log.LongitudinalPersonality.standard
 A_CRUISE = 0.5  # the planner's cruise candidate
-RISE = op_long_cruise_jerk(V_EGO)
-SETTLE_FRAMES = round(2. / (min(c.REENGAGE_JERK, op_long_cruise_jerk(40.)) * DT)) + 10  # a 2 m/s^2 gap
+SETTLE_FRAMES = round(2. / (c.RISE_JERK * DT)) + 10  # a 2 m/s^2 gap
 FAR = 40.  # m/s under the target: the root is past every ceiling
 
 
@@ -70,20 +70,40 @@ class TestController(unittest.TestCase):
         self.assertEqual((ctl.inhibit, ctl.lift), (Inhibit.inactive, 0.))
 
   def test_lifts_from_the_first_frame_on_the_jerk_budget(self):
-    # the gap holds still, so the lift moves only with its authority, at the re-engage budget
+    # the first frame starts at the model's; then the candidate rises at RISE_JERK, however far the floor is
     ctl = new_controller()
-    lifts = [run(ctl, 1, build_sm(V_EGO), a_cruise=1.5) for _ in range(SETTLE_FRAMES)]
-    self.assertAlmostEqual(lifts[0], c.REENGAGE_JERK * DT, places=9)
-    self.assertLessEqual(max(np.diff([0.] + lifts)), c.REENGAGE_JERK * DT + 1e-9)
-    self.assertAlmostEqual(lifts[-1], 1.5, places=6)
+    cands = [run(ctl, 1, build_sm(V_EGO), a_cruise=1.5) for _ in range(SETTLE_FRAMES)]
+    self.assertEqual(cands[0], 0.)
+    self.assertAlmostEqual(cands[1], c.RISE_JERK * DT, places=9)
+    self.assertLessEqual(max(np.diff(cands)), c.RISE_JERK * DT + 1e-9)
+    self.assertAlmostEqual(cands[-1], 1.5, places=6)
     self.assertEqual(ctl.inhibit, Inhibit.none)
 
-  def test_lift_never_rises_past_the_cruise_jerk(self):
-    # a small gap re-engages faster, but the lift still rises no faster than the cruise candidate
+  def test_candidate_rise_never_exceeds_the_jerk(self):
+    # whatever raises the candidate (engaging, a floor that jumps, the fade or the gain coming back) it rises at most
+    # RISE_JERK; only the model's own rise passes through
     ctl = new_controller()
-    lifts = [run(ctl, 1, build_sm(V_EGO), a_cruise=0.1) for _ in range(SETTLE_FRAMES)]
-    self.assertLessEqual(max(np.diff([0.] + lifts)), RISE * DT + 1e-9)
-    self.assertAlmostEqual(lifts[-1], 0.1, places=6)
+    cands = []
+    for i in range(600):
+      a_cruise = 0.2 if i < 100 else 1.5 if i < 300 else 0.4  # the floor steps up, then down
+      bend = bend_ahead(2.0) if 150 <= i < 200 else None  # a bend comes and goes
+      cands.append(run(ctl, 1, build_sm(V_EGO, yaw_rate=0. if bend is None else bend), a_cruise=a_cruise))
+    self.assertLessEqual(max(np.diff(cands)), c.RISE_JERK * DT + 1e-9)
+    self.assertGreater(max(np.diff(cands)), 0.9 * c.RISE_JERK * DT)  # and it does rise at that rate
+    # the model's own rise is never held back: it passes through on top of the jerk, and the candidate stays above it
+    ctl = self.settled()
+    prev, a_prev = run(ctl, 1, build_sm(V_EGO), a_model=0.), 0.
+    for a_model in np.linspace(0., 1.2, 60):
+      out = run(ctl, 1, build_sm(V_EGO), a_model=float(a_model))
+      self.assertLessEqual(out - prev, c.RISE_JERK * DT + max(0., a_model - a_prev) + 1e-9)
+      self.assertGreaterEqual(out, a_model)
+      prev, a_prev = out, a_model
+
+  def test_small_gap_rises_no_faster_than_the_jerk(self):
+    ctl = new_controller()
+    cands = [run(ctl, 1, build_sm(V_EGO), a_cruise=0.1) for _ in range(SETTLE_FRAMES)]
+    self.assertLessEqual(max(np.diff(cands)), c.RISE_JERK * DT + 1e-9)
+    self.assertAlmostEqual(cands[-1], 0.1, places=6)
 
   def test_floor_is_the_cruise_candidate(self):
     # with the model holding, the e2e candidate meets chill mode's acceleration and goes no higher
@@ -116,7 +136,7 @@ class TestController(unittest.TestCase):
   def test_never_lowers_the_model(self):
     # over the set speed, braking or a bend ahead: the e2e candidate is the model's or above
     for sm, a_model, a_cruise in [(build_sm(V_EGO), 0.2, -0.5), (build_sm(V_EGO), -1.5, A_CRUISE),
-                                  (build_sm(V_EGO, yaw_rate=bend_ahead(2.5)), 0., A_CRUISE)]:
+                                  (build_sm(V_EGO, yaw_rate=bend_ahead(1.5 * c.FADE_LAT_BP[1])), 0., A_CRUISE)]:
       ctl = self.settled()
       for _ in range(200):
         self.assertGreaterEqual(run(ctl, 1, sm, a_model=a_model, a_cruise=a_cruise), a_model)
@@ -216,7 +236,8 @@ class TestController(unittest.TestCase):
     self.assertLessEqual(max(np.abs(np.diff(fades))), 0.05 + 1e-9)  # 1 m of 100 per step
 
   def test_a_bend_ahead_fades_the_lift(self):
-    for lat, fade in ((1.0, 1.), (1.85, 0.5), (2.5, 0.)):
+    lo, hi = c.FADE_LAT_BP
+    for lat, fade in ((0.5 * lo, 1.), ((lo + hi) / 2, 0.5), (1.5 * hi, 0.)):
       with self.subTest(lat=lat):
         ctl = new_controller()
         run(ctl, SETTLE_FRAMES, build_sm(V_EGO, yaw_rate=bend_ahead(lat)))
@@ -231,14 +252,14 @@ class TestController(unittest.TestCase):
         ctl = self.settled(a_cruise=a_cruise)
         lifts = [ctl.lift]
         for i in range(200):
-          lat = 2.025 if i % 2 else 1.675
+          lat = c.FADE_LAT_BP[0] + (0.75 if i % 2 else 0.25) * (c.FADE_LAT_BP[1] - c.FADE_LAT_BP[0])
           lifts.append(run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(lat)), a_cruise=a_cruise))
         self.assertLessEqual(max(np.abs(np.diff(lifts))), c.FADE_JERK * DT + 1e-9)
         self.assertTrue(0.25 * a_cruise - 1e-9 <= ctl.lift <= 0.75 * a_cruise + 1e-9)  # inside the flicker's fades
 
   def test_bend_ahead_eases_the_lift_off_on_the_jerk_budget(self):
     ctl = self.settled(a_cruise=1.5)
-    lifts = [run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(2.5)), a_cruise=1.5) for _ in range(SETTLE_FRAMES)]
+    lifts = [run(ctl, 1, build_sm(V_EGO, yaw_rate=bend_ahead(1.5 * c.FADE_LAT_BP[1])), a_cruise=1.5) for _ in range(SETTLE_FRAMES)]
     self.assertAlmostEqual(lifts[0], 1.5 - c.FADE_JERK * DT, places=6)
     self.assertEqual(lifts[-1], 0.)
 
@@ -263,6 +284,192 @@ class TestController(unittest.TestCase):
 
     self.assertEqual(run(ctl, 1, build_sm(float('nan')), a_model=0.05), 0.05)
     self.assertEqual(ctl.inhibit, Inhibit.invalid)
+
+
+# --- lead launch: a lead the Bosch-A XCP radar and the model both see driving off, below walking pace
+V_LOW = 3.  # m/s, under MIN_SPEED
+TRACK = 7
+LAUNCHING = {'vLead': V_LOW + 1.5, 'aLeadK': 0., 'modelProb': 0.9, 'radar': True, 'radarTrackId': TRACK}  # leadOne fields; XCP agrees below
+XCP_OK = (True, 0.05, TRACK)  # starpilotRadarState.xcpLeadAccel.leadOne: valid, aLeadXcp, the track it belongs to
+LEAD = (V_LOW + 9., 1.5)  # dRel (6 m beyond 1 s of travel), vRel
+
+
+def launch_sm(v=V_LOW, lead=LEAD, fields=None, xcp=XCP_OK, **kwargs):
+  if lead is None:
+    return build_sm(v, xcp=xcp, **kwargs)
+  return build_sm(v, lead=lead, lead_fields={**LAUNCHING, 'vLead': v + lead[1], **(fields or {})}, xcp=xcp, **kwargs)
+
+
+def lead_of(sm):
+  return sm['radarState'].leadOne
+
+
+class TestLeadLaunch(unittest.TestCase):
+  def launch(self, v=V_LOW, lead=LEAD, fields=None, a_xcp=XCP_OK[1]):
+    return lead_launch(lead_of(launch_sm(v, lead, fields)), v, a_xcp)
+
+  def test_confirmed_lead_pulling_away_launches(self):
+    self.assertEqual(self.launch(), 1.)
+
+  def test_not_confirmed_is_zero(self):
+    # radar=True is only "from the camera object list" on this car: without the XCP confirmation there is no launch
+    self.assertEqual(self.launch(a_xcp=None), 0.)
+    self.assertEqual(self.launch(fields={'radar': True}, a_xcp=None), 0.)
+
+  def test_model_must_see_it_too(self):
+    self.assertEqual(self.launch(fields={'modelProb': 0.49}), 0.)
+    self.assertEqual(self.launch(fields={'modelProb': c.LAUNCH_PROB}), 1.)
+
+  def test_a_braking_lead_does_not_launch(self):
+    self.assertEqual(self.launch(fields={'aLeadK': c.LAUNCH_A_LEAD_BP[0]}), 0.)
+    # the radar's own acceleration counts too: aLeadK reading steady does not outvote XCP seeing it slow
+    self.assertEqual(self.launch(a_xcp=c.LAUNCH_A_LEAD_BP[0]), 0.)
+    self.assertAlmostEqual(self.launch(a_xcp=-0.15), 0.5, places=6)
+    self.assertEqual(self.launch(a_xcp=0.5), 1.)  # a faster radar read never lowers an aLeadK that says slowing
+    self.assertEqual(self.launch(fields={'aLeadK': -0.3}, a_xcp=0.5), 0.)
+
+  def test_a_short_gap_does_not_launch(self):
+    lo, hi = c.LAUNCH_GAP_BP
+    for gap, expected in ((lo - 1., 0.), (lo, 0.), ((lo + hi) / 2, 0.5), (hi, 1.)):
+      with self.subTest(gap=gap):
+        self.assertAlmostEqual(self.launch(lead=(V_LOW + gap, 1.5)), expected, places=6)
+
+  def test_must_be_under_way_and_pulling_away(self):
+    self.assertEqual(self.launch(fields={'vLead': c.LAUNCH_V_LEAD_BP[0]}), 0.)
+    self.assertAlmostEqual(self.launch(lead=(LEAD[0], c.LAUNCH_V_REL_BP[0]), fields={'vLead': 3.}), 0., places=6)
+    self.assertEqual(self.launch(lead=(LEAD[0], -0.5), fields={'vLead': 3.}), 0.)
+
+  def test_bad_numbers_do_not_launch(self):
+    self.assertEqual(self.launch(fields={'aLeadK': float('nan')}), 0.)
+    self.assertEqual(self.launch(a_xcp=None), 0.)
+    sm = build_sm(V_LOW)  # no lead
+    self.assertEqual(lead_launch(lead_of(sm), V_LOW, XCP_OK[1]), 0.)
+
+
+class TestXcpConfirmation(unittest.TestCase):
+  def confirmed(self, sm):
+    return xcp_confirmed_a_lead(sm, lead_of(sm))
+
+  def test_valid_slot_for_this_track_confirms(self):
+    self.assertEqual(self.confirmed(launch_sm(xcp=(True, 0.25, TRACK))), np.float32(0.25))
+
+  def test_everything_else_does_not(self):
+    self.assertIsNone(self.confirmed(launch_sm(xcp=(False, 0.05, TRACK))))      # not valid: gated, stale or unpaired
+    self.assertIsNone(self.confirmed(launch_sm(xcp=(True, 0.05, TRACK + 1))))   # another radar track
+    self.assertIsNone(self.confirmed(launch_sm(xcp=None)))                      # service not published / not subscribed
+    self.assertIsNone(self.confirmed(launch_sm(fields={'radar': False})))        # a vision lead
+    self.assertIsNone(self.confirmed(launch_sm(xcp=(True, float('nan'), TRACK))))
+    self.assertIsNone(self.confirmed({**launch_sm(), 'starpilotRadarState': None}))
+    sm = build_sm(V_LOW)  # no lead at all
+    self.assertIsNone(xcp_confirmed_a_lead({**sm, 'starpilotRadarState': launch_sm()['starpilotRadarState']}, lead_of(sm)))
+
+  def test_a_dead_service_does_not_confirm(self):
+    class Alive(dict):
+      alive = {'starpilotRadarState': False}
+    sm = Alive(launch_sm())
+    self.assertIsNone(self.confirmed(sm))
+    sm.alive = {'starpilotRadarState': True}
+    self.assertIsNotNone(self.confirmed(sm))
+
+
+class TestLaunchInTheController(unittest.TestCase):
+  def launching(self, **kwargs):
+    ctl = new_controller()
+    sm = launch_sm(**kwargs.pop('sm', {}))
+    run(ctl, kwargs.pop('n', 1), sm, a_cruise=1.5, lead_gate=kwargs.pop('lead_gate', True), **kwargs)
+    return ctl, sm
+
+  def test_launch_brings_the_lift_in_below_walking_pace(self):
+    ctl, _ = self.launching(n=60)
+    self.assertEqual(ctl.launch, 1.)
+    self.assertEqual(ctl.gain, 1.)
+    self.assertGreater(ctl.lift, 0.)
+    # without the lead the same speed stays the model's
+    ctl = new_controller()
+    run(ctl, 60, build_sm(V_LOW), a_cruise=1.5, lead_gate=True)
+    self.assertEqual((ctl.launch, ctl.gain, ctl.lift), (0., 0., 0.))
+
+  def test_no_launch_without_the_xcp_confirmation(self):
+    # the lead's `radar` flag alone, a stale or invalid slot, or another track's
+    for xcp in (None, (False, 0.05, TRACK), (True, 0.05, TRACK + 1)):
+      with self.subTest(xcp=xcp):
+        ctl, _ = self.launching(n=60, sm={'xcp': xcp})
+        self.assertEqual((ctl.launch, ctl.gain, ctl.lift), (0., 0., 0.))
+
+  def test_launch_is_for_the_honda_gate_only(self):
+    ctl, _ = self.launching(n=60, lead_gate=False)
+    self.assertEqual((ctl.launch, ctl.lift), (0., 0.))
+
+  def test_launch_fades_with_speed_and_ends_at_speed(self):
+    mid = (c.MIN_SPEED + c.FULL_SPEED) / 2
+    ctl, _ = self.launching(sm={'v': mid})
+    self.assertAlmostEqual(ctl.launch, 0.5, places=6)
+    self.assertAlmostEqual(ctl.gain, 1., places=6)  # 0.5 from the speed, 0.5 from the launch
+    ctl, _ = self.launching(sm={'v': c.FULL_SPEED})
+    self.assertEqual((ctl.launch, ctl.gain), (0., 1.))
+
+  def test_held_by_a_stop_request_and_by_a_blinker(self):
+    for kwargs in ({'should_stop': True}, {'left_blinker': True}, {'right_blinker': True}):
+      with self.subTest(kwargs):
+        ctl, _ = self.launching(n=60, sm=kwargs)
+        self.assertEqual((ctl.launch, ctl.gain, ctl.lift), (0., 0., 0.))
+    ctl, _ = self.launching(n=60)
+    self.assertGreater(ctl.lift, 0.)
+    run(ctl, 1, launch_sm(should_stop=True), a_cruise=1.5, lead_gate=True)  # the model asks for a stop: out in one frame
+    self.assertEqual((ctl.launch, ctl.lift), (0., 0.))
+
+  def test_launch_rises_on_the_launch_jerk(self):
+    ctl = new_controller()
+    sm = launch_sm()
+    cands = [run(ctl, 1, sm, a_cruise=1.5, lead_gate=True) for _ in range(200)]
+    steps = np.diff(cands)
+    self.assertLessEqual(max(steps), c.LAUNCH_RISE_JERK * DT + 1e-9)
+    self.assertAlmostEqual(max(steps), c.LAUNCH_RISE_JERK * DT, places=9)  # faster than RISE_JERK
+    self.assertGreater(c.LAUNCH_RISE_JERK, c.RISE_JERK)
+    # half a launch rises at the mean of the two jerks
+    ctl = new_controller()
+    sm = launch_sm(fields={'aLeadK': -0.15}, xcp=(True, -0.15, TRACK))
+    cands = [run(ctl, 1, sm, a_cruise=1.5, lead_gate=True) for _ in range(100)]
+    self.assertAlmostEqual(ctl.launch, 0.5, places=6)
+    self.assertAlmostEqual(max(np.diff(cands)), (c.RISE_JERK + c.LAUNCH_RISE_JERK) / 2 * DT, places=9)
+
+  def test_the_model_braking_drops_the_lift_in_one_frame(self):
+    for kwargs in ({}, {'sm': {'v': V_EGO, 'lead': None, 'xcp': None}}):  # in a launch, and at speed
+      with self.subTest(kwargs):
+        ctl = new_controller()
+        sm = launch_sm(**kwargs.get('sm', {}))
+        run(ctl, 250, sm, a_cruise=1.5, lead_gate=True)
+        self.assertGreater(ctl.lift, 0.5)
+        self.assertEqual(run(ctl, 1, sm, a_model=-0.5, a_cruise=1.5, lead_gate=True), -0.5)
+        self.assertEqual(ctl.lift, 0.)
+
+  def test_lead_slowing_still_zeroes_the_lift_in_a_launch(self):
+    gated = {'lead_gate': True, 'a_cruise': 1.5}
+    # (a) leadOne starts braking: no launch, the lift is gone in one frame
+    ctl = new_controller()
+    run(ctl, 250, launch_sm(), **gated)
+    self.assertGreater(ctl.lift, 0.5)
+    run(ctl, 1, launch_sm(fields={'aLeadK': -1.}, xcp=(True, -1., TRACK)), **gated)
+    self.assertEqual((ctl.launch, ctl.lift), (0., 0.))
+    # (b) the launch lead still looks fine but leadTwo is slowing inside the headway: lead_slowing says no
+    two = {'dRel': 10., 'vRel': -1.5, 'aLeadK': 0.}
+    ctl = new_controller()
+    run(ctl, 250, launch_sm(), **gated)
+    self.assertGreater(ctl.lift, 0.5)
+    run(ctl, 1, launch_sm(lead_two=two), **gated)
+    self.assertEqual((ctl.launch, ctl.lift), (0., 0.))
+    self.assertLess(ctl.lead_scale, 1.)
+    # (c) and a launch never starts under it
+    ctl = new_controller()
+    out = [run(ctl, 1, launch_sm(lead_two=two), **gated) for _ in range(200)]
+    self.assertEqual((ctl.launch, ctl.lift, max(out)), (0., 0., 0.))
+    self.assertEqual(ctl.lead_scale, 0.)
+
+  def test_launch_lift_does_not_pass_the_floor(self):
+    # the floor is chill's answer (lead MPC and cruise): a lead that drives off is never chased past it
+    ctl = new_controller()
+    out = run(ctl, 400, launch_sm(), a_model=0.1, a_cruise=0.6, lead_gate=True)
+    self.assertAlmostEqual(out, 0.6, places=6)
 
 
 class TestParamRead(unittest.TestCase):

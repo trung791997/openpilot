@@ -334,7 +334,9 @@ def starpilot_main():
   native_plan_checks = list(NATIVE_PLAN_INPUTS)
   subscribed_services = list(NATIVE_PLAN_INPUTS)
   subscribed_services.append('deviceState')
-  if conditional_host is not None:
+  # Set Speed Assist lead launch (zoompilot port) reads the XCP pairing from starpilotRadarState; unchecked, like Conditional's.
+  from openpilot.starpilot.longitudinal.set_speed_assist.controller import saved_on as set_speed_assist_saved_on
+  if conditional_host is not None or set_speed_assist_saved_on(params):
     subscribed_services.append('starpilotRadarState')
   optional_slc = slc_lifecycle.source_services() if slc_available else []
   from openpilot.starpilot.car.tesla.follow_dial import capable as follow_dial_capable
@@ -347,7 +349,7 @@ def starpilot_main():
   # radarTracks: raw track lateral positions for the Bosch-A turn-off let-off confirm (bosch_a_turnoff.py). Optional:
   # missing or stale tracks only keep the base let-off, so they never gate planning.
   subscribed_services.append('radarTracks')
-  optional_conditional = ['starpilotNavigation', 'radarTracks'] + (['starpilotRadarState'] if conditional_host is not None else []) + optional_slc
+  optional_conditional = ['starpilotNavigation', 'radarTracks'] + (['starpilotRadarState'] if 'starpilotRadarState' in subscribed_services else []) + optional_slc
   if downhill_available:
     subscribed_services.append('deviceMotion')
     optional_conditional.append('deviceMotion')
