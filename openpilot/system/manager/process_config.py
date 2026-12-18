@@ -164,11 +164,6 @@ def vasm_monitor(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and bool(model_path) and os.path.isabs(model_path) and os.path.isfile(model_path) and vasm_enabled(params, development=True)
 
 
-def vasm_or_vision_slc(started: bool, params: Params, CP: car.CarParams) -> bool:
-  # The speed-limit sign reader runs as a thread of the V-ASM process: one Python with numpy+cv2 instead of two
-  # saves about 30 MB on the comma. Either feature keeps the process up; each idles when its own toggle is off.
-  return (not PC and vasm_monitor(started, params, CP)) or vision_slc_development(started, params, CP)
-
 def sensord_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started or sentry_motion(started, params, CP)
 
@@ -240,7 +235,10 @@ procs = [
   PythonProcess("sensord", "openpilot.system.sensord.sensord", sensord_run, enabled=not PC, restart_on_exit=True),
   PythonProcess("honda_coast_prelearn", "openpilot.starpilot.car.honda.coast_prelearn", coast_prelearn, enabled=COMMA_HARDWARE),
   PythonProcess("sentry_motion", "openpilot.starpilot.sentry_mode.runtime", sentry_motion, enabled=not PC),
-  PythonProcess("vasm_monitor", "openpilot.starpilot.spot_monitor.runtime", vasm_or_vision_slc),
+  # The sign reader is its own process again: ATM's producer (merged 205e972552) has main() only, so the in-process
+  # thread in spot_monitor/runtime.py stays dormant. Costs ~30 MB more than sharing V-ASM's Python.
+  PythonProcess("vision_slc", "openpilot.starpilot.speed_limits.vision.producer", vision_slc_development),
+  PythonProcess("vasm_monitor", "openpilot.starpilot.spot_monitor.runtime", vasm_monitor, enabled=not PC),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_on_exit=True),
   PythonProcess("navigationd", "openpilot.starpilot.navigation.runtime", always_run),
   PythonProcess("navtilesd", "openpilot.starpilot.navigation.navtilesd", always_run, enabled=platform.system() == "Linux"),
