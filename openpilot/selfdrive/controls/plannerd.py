@@ -23,7 +23,7 @@ from openpilot.starpilot.longitudinal.lead_takeoff_preferences import TakeoffPre
 from openpilot.starpilot.longitudinal.encouragement import NudgePreferences
 from openpilot.starpilot.longitudinal.enhanced_stop_runtime import EnhancedStopRuntime
 from openpilot.starpilot.longitudinal.stop_resume import collect_resume
-from openpilot.starpilot.longitudinal.lead_approach_runtime import LeadApproachPreferences
+from openpilot.starpilot.longitudinal.lead_approach_runtime import LeadApproachPreferences, lead_approach_for_frame  # noqa: F401  (re-exported)
 from openpilot.starpilot.curve_speed.host import CurveHost
 from openpilot.starpilot.curve_speed.runtime import DriverEvent as CurveDriverEvent
 from openpilot.starpilot.curve_speed.preferences import PreferenceHost as CurvePreferenceHost
@@ -210,21 +210,6 @@ def apply_conditional_stop_hold(host, planner, sm, CP, now_ns: int, drive_id: in
   planner.output_should_stop = True
   planner.output_a_target = min(planner.output_a_target, 0.)
   return True
-
-
-def lead_approach_for_frame(preferences: LeadApproachPreferences | None, sm, CP, now_ns: int) -> LeadApproachKey | None:
-  if preferences is None:
-    return None
-  try:
-    device = sm['deviceState']
-    stamp = sm.logMonoTime['deviceState']
-    if (sm.valid['deviceState'] is not True or sm.alive['deviceState'] is not True or device.started is not True or
-        not 0 < device.startedMonoTime <= stamp <= now_ns or
-        now_ns - stamp > int(2e9 / SERVICE_LIST['deviceState'].frequency)):
-      return None
-    return preferences.sample(CP, now_ns, int(device.startedMonoTime))
-  except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
-    return None
 
 
 def update_curve_frame(planner: LongitudinalPlanner, sm, CP, now_ns: int, *, host: CurveHost | None = None,

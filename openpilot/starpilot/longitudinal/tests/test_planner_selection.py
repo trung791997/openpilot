@@ -174,6 +174,7 @@ class TestPlannerSelection(unittest.TestCase):
       'openpilot.starpilot.longitudinal.upstream',  # force_stop_port (alpha, flag file)
       'openpilot.starpilot.longitudinal.lead_takeoff_op',  # Faster Lead Takeoff port
       'openpilot.starpilot.longitudinal.lane_change_gap',  # Close lane-change gap port
+      'openpilot.starpilot.longitudinal.lead_approach',  # Approaching lead buffer port
       'openpilot.starpilot.longitudinal.downhill_coast',  # Coast Downhills
     })
 

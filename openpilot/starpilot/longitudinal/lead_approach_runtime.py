@@ -2,6 +2,7 @@
 
 import hashlib
 
+from openpilot.cereal.services import SERVICE_LIST
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproachKey
 from openpilot.starpilot.saved_source import read_saved
 
@@ -73,3 +74,18 @@ class LeadApproachPreferences:
         self.key = None
         self.last_success_ns = -1
     return self.key if self.last_success_ns > 0 and now_ns - self.last_success_ns <= self.MAX_AGE_NS else None
+
+
+def lead_approach_for_frame(preferences: LeadApproachPreferences | None, sm, CP, now_ns: int) -> LeadApproachKey | None:
+  if preferences is None:
+    return None
+  try:
+    device = sm['deviceState']
+    stamp = sm.logMonoTime['deviceState']
+    if (sm.valid['deviceState'] is not True or sm.alive['deviceState'] is not True or device.started is not True or
+        not 0 < device.startedMonoTime <= stamp <= now_ns or
+        now_ns - stamp > int(2e9 / SERVICE_LIST['deviceState'].frequency)):
+      return None
+    return preferences.sample(CP, now_ns, int(device.startedMonoTime))
+  except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+    return None

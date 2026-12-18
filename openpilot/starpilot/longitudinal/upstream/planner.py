@@ -14,6 +14,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.starpilot.longitudinal.upstream.mpc import LongitudinalMpc, LongitudinalPlanSource, get_T_FOLLOW
 from openpilot.starpilot.longitudinal.lane_change_gap import LaneChangeGap, project as project_lane_gap
+from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
 from openpilot.starpilot.longitudinal.upstream.mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, should_stop
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
@@ -70,6 +71,7 @@ class LongitudinalPlanner:
     self.mpc = LongitudinalMpc(dt=dt)
     self.lane_gap_logged_follow = None  # last follow time written to the cloudlog by log_lane_gap(); None = gap not active
     self.lane_change_gap = LaneChangeGap()  # LANE-CHANGE GAP PORT; steps only with a policy from lane_change_gap_port
+    self.lead_approach = LeadApproach(dt, getattr(CP, 'longitudinalActuatorDelay', 0.0))  # LEAD-APPROACH PORT; steps only with a key from lead_approach_port
     # ---- BOSCH-A HOOK 1/3 (owner toggles; not in upstream 521db4c8) ----
     # Same two features, same car gates and same order relative to the MPC and the final clip as StarPilot's
     # selfdrive/controls/lib/longitudinal_planner.py. There are no toggles (owner 2026-11-13): on a verified Bosch-A Honda
@@ -138,7 +140,8 @@ class LongitudinalPlanner:
                    base_follow_s=float(base_follow), v_ego=float(v_ego))
 
   def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None, now_ns: int | None = None, drive_id: int = 0,
-             wheel_coast=None, lane_change_policy=None):
+             wheel_coast=None, lane_change_policy=None,
+             lead_approach_key: LeadApproachKey | None = None):
     v_ego = sm['carState'].vEgo
     now_ns = time.monotonic_ns() if now_ns is None else now_ns
     faster_takeoffs = self.lead_takeoff_port.sample(self.CP, sm, now_ns) if self.lead_takeoff_port is not None else False
@@ -224,17 +227,27 @@ class LongitudinalPlanner:
     # mpc.update call). Empty (stock call) unless the car passes human_following.enabled_for. When lead_paths are
     # supplied they replace upstream's model/radar fused lead trajectories (mpc.update, lead_paths kwarg). ----
     bosch_a_mpc = {}
+    # ---- LEAD-APPROACH PORT (lead_approach_port.py): lead_approach_key is None unless the saved Approaching lead buffer is on and the
+    # port is hosted; then the same LeadApproach the StarPilot planner runs (same rates and gates; blocked while reset_state) returns a
+    # slightly longer follow time for the MPC, or None. Approach has priority over the lane-change gap, and while it is active the gap
+    # is not long_active (so its ramp resets), exactly as in the StarPilot planner. ----
+    base_follow = get_T_FOLLOW(personality)
+    approach_follow = self.lead_approach.step(
+      lead_approach_key, project_approach(sm, self.CP, now_ns, lead_approach_key) if lead_approach_key is not None else None,
+      base_follow, blocked=bool(reset_state))
+    # ---- end LEAD-APPROACH PORT ----
     # ---- LANE-CHANGE GAP PORT (lane_change_gap_port.py): lane_change_policy is None unless the saved Close lane-change gap is on and
     # the port is hosted; then the same LaneChangeGap the StarPilot planner runs (same ramp, abort and freshness gates) returns a
     # shorter follow time for the MPC, or None. radarState (XCP-assisted when radard pairs a target) is read by project(). ----
     gap_follow = self.lane_change_gap.step(
       lane_change_policy, project_lane_gap(sm, now_ns) if lane_change_policy is not None else None,
-      base_follow=get_T_FOLLOW(personality),
+      base_follow=base_follow,
       long_active=bool(self.CP.openpilotLongitudinalControl and sm['carControl'].longActive and not reset_state and
-                       sm['selfdriveState'].enabled))
-    self.log_lane_gap(gap_follow, get_T_FOLLOW(personality), v_ego)
-    if gap_follow is not None:
-      bosch_a_mpc['follow_seconds'] = gap_follow
+                       sm['selfdriveState'].enabled and approach_follow is None))
+    self.log_lane_gap(gap_follow, base_follow, v_ego)
+    follow = approach_follow if approach_follow is not None else gap_follow
+    if follow is not None:
+      bosch_a_mpc['follow_seconds'] = follow
     if self.bosch_a_model_leads is not None:
       human_following, human_acceleration, qualified_model_leads, clock_ns = self.bosch_a_human
       # Not part of commaai 1.0 (fork-only): kept on its chill base under Autospeed, so the HumanAcceleration cap still applies.

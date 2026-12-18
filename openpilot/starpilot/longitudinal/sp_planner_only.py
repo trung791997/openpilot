@@ -18,7 +18,8 @@ PARTIAL_NOTE = "Partly works without the StarPilot planner"
 # ForceStops, SetSpeedAssist, CoastDownhills and DownhillSpeedSurplus are deliberately absent: they apply to both planners
 # (upstream/plannerd.py force_stop_port, set_speed_assist hook and downhill_coast.read_surplus). lane_change:close_gap and
 # lane_change:close_gap_seconds are absent too: upstream/lane_change_gap_port.py runs them on the upstream planner (not under ICBM,
-# which always plans with the StarPilot planner).
+# which always plans with the StarPilot planner). LeadApproachBuffer is absent as well: upstream/lead_approach_port.py runs the same
+# LeadApproach on the upstream planner (also not under ICBM).
 SP_ONLY_KEYS = frozenset((
   "ConvergeToSetSpeed",
   "RelaxedPersonalityBoost", "StandardPersonalityBoost", "AggressivePersonalityBoost", "TrafficPersonalityBoost",
@@ -26,7 +27,6 @@ SP_ONLY_KEYS = frozenset((
   "GentleCurveSlowdown",
   "CustomPersonalities", PERSONALITY_PROFILES_PARAM,
   *(key for name in NAMES for key in SCALARS[name]),
-  "LeadApproachBuffer",
   "CurveSpeedController", "CurveSpeedControllerNoLead", "CurveComfortFloor",
   "GreenLightAlert", "LeadDepartingAlert",
 ))

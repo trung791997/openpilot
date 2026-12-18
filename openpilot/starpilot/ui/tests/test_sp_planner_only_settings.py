@@ -50,13 +50,13 @@ class TestSpPlannerOnlySettings(unittest.TestCase):
 
   def test_post_pass_greys_sp_only_rows_only(self):
     state = FeatureSettingsState('profiles', 'Long Planner', '',
-                                 (row('LeadApproachBuffer'), row('ForceStops'), row('SetSpeedAssist'),
+                                 (row('GentleCurveSlowdown'), row('ForceStops'), row('SetSpeedAssist'),
                                   row('FasterLeadTakeoff', reason='Improves launches.'), row('')), parked=True)
     self.assertEqual(sp_planner_notes(state.rows, True), state.rows)  # StarPilot planner: unchanged
     self.path.write_bytes(b'0')
     out = {r.key: r for r in sp_planner_notes(state.rows, starpilot_planner_selected(self.params))}
-    self.assertFalse(out['LeadApproachBuffer'].available)
-    self.assertEqual(out['LeadApproachBuffer'].reason, NOTE)
+    self.assertFalse(out['GentleCurveSlowdown'].available)
+    self.assertEqual(out['GentleCurveSlowdown'].reason, NOTE)
     self.assertTrue(out['ForceStops'].available)
     self.assertEqual(out['ForceStops'].reason, '')
     self.assertTrue(out['SetSpeedAssist'].available)
@@ -96,13 +96,14 @@ class TestSpPlannerOnlySettings(unittest.TestCase):
     self.assertIn('FasterLeadTakeoff', SP_PARTIAL_KEYS)
     self.assertNotIn('FasterLeadTakeoff', SP_ONLY_KEYS)
     for key in ('ConvergeToSetSpeed', 'GentleCurveSlowdown', 'CustomPersonalities', 'LongitudinalPersonalityProfiles',
-                'LeadApproachBuffer', 'CurveSpeedController', 'CurveSpeedControllerNoLead', 'CurveComfortFloor',
+                'CurveSpeedController', 'CurveSpeedControllerNoLead', 'CurveComfortFloor',
                 'GreenLightAlert', 'LeadDepartingAlert', 'AggressivePersonalityBoost', 'TrafficPersonalityBoost',
                 'RelaxedPersonalityBoostStrength', 'AggressivePersonalityBoostStrength', 'StandardFollow',
                 'RelaxedJerkSpeedDecrease', 'AggressiveJerkDanger'):
       self.assertIn(key, SP_ONLY_KEYS)
     for key in ('ForceStops', 'SetSpeedAssist', 'UseStarPilotLongitudinalPlanner', 'TrafficFollow', 'CoastDownhills',
-                'DownhillSpeedSurplus', 'PulseGlideSpeedDelta', 'lane_change:close_gap', 'lane_change:close_gap_seconds'):
+                'DownhillSpeedSurplus', 'PulseGlideSpeedDelta', 'lane_change:close_gap', 'lane_change:close_gap_seconds',
+                'LeadApproachBuffer'):
       self.assertNotIn(key, SP_ONLY_KEYS)
 
 
