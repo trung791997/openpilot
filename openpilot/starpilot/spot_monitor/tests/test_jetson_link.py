@@ -135,3 +135,20 @@ def test_report_writes_counters_and_round_trips(mount, tmp_path, monkeypatch):
   assert report['link']['answered'] == 1 and report['round_trips']['n'] == 1
   link._maybe_report()   # not due again for TIMING_SECONDS
   assert json.loads(path.read_text())['t'] == report['t']
+
+
+def test_poll_opens_the_link_so_it_can_become_ready_without_any_request(mount):
+  threading.Thread(target=_server, args=(mount, _hello()), kwargs={"answer": False}, daemon=True).start()
+  link = J.JetsonLink(SHA, mount=str(mount))
+  assert not link.ready()
+  link.poll()
+  deadline = time.monotonic() + 2
+  while not link.ready() and time.monotonic() < deadline:
+    time.sleep(0.01)
+  assert link.ready() and link.stats['sent'] == 0
+
+
+def test_poll_on_an_absent_interface_does_nothing(tmp_path):
+  link = J.JetsonLink(SHA, mount=str(tmp_path / "nope"))
+  link.poll()
+  assert not link.ready()

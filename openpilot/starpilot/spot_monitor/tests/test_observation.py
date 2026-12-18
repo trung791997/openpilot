@@ -6,6 +6,7 @@ import unittest
 from openpilot.cereal import log
 from openpilot.starpilot.spot_monitor.inference import MODEL_SHA256
 from openpilot.starpilot.spot_monitor.observation import ObservationReader
+from openpilot.starpilot.spot_monitor.run12.inference import known_models as run12_known_models
 
 
 SESSION = "a" * 32
@@ -20,7 +21,7 @@ FROZEN_CURVATURE_EVENT = bytes.fromhex(
 
 
 def packet(*, session=SESSION, sequence=1, frame_id=0, observed=1000*M,
-           eof=900*M, side_eof=None, side_frame_id=0, valid=True):
+           eof=900*M, side_eof=None, side_frame_id=0, valid=True, sha=MODEL_SHA256):
   msg = log.Event.new_message()
   msg.init("spotMonitorState")
   msg.valid = valid
@@ -29,7 +30,7 @@ def packet(*, session=SESSION, sequence=1, frame_id=0, observed=1000*M,
   obs.version = 1
   obs.producerSessionId = session
   obs.sequence = sequence
-  obs.modelSha256 = MODEL_SHA256
+  obs.modelSha256 = sha
   obs.settingsFingerprint = FINGERPRINT
   obs.observedMonoTime = observed
   obs.observedBootTime = observed
@@ -63,6 +64,12 @@ class ObservationWireTest(unittest.TestCase):
       self.assertFalse(ObservationReader().read(event, now_mono_ns=1100*M,
                                                 now_boot_ns=1100*M,
                                                 settings_fingerprint=FINGERPRINT).display_left.warning)
+
+  def test_both_backends_identities_are_admitted_and_nothing_else(self):
+    # V-ASM switches backend while driving: the DSP model's sha and each run12 asset's sha are both published.
+    for sha in (MODEL_SHA256, *run12_known_models()):
+      self.assertTrue(read(ObservationReader(), packet(sha=sha)).display_left.warning, sha)
+    self.assertFalse(read(ObservationReader(), packet(sha="0" * 64)).display_left.warning)
 
   def test_serialized_warning_expires_even_when_cached_event_is_reused(self):
     reader = ObservationReader()

@@ -1,4 +1,9 @@
-"""Exact-asset CPU V-ASM inference from an explicit local NV12 frame."""
+"""run12 V-ASM scoring, on the Jetson only.
+
+The comma never runs a V-ASM network on its CPU: this module has no network, no OpenCV DNN and no ONNX runtime.
+It verifies the exact run12 asset's identity (the Jetson serves the same bytes; its hello carries the sha256 prefix),
+prepares the masked 352x352 RGB crop with plain OpenCV image ops, and asks the Jetson (jetson_link.JetsonLink) for the
+scores. No answer means no score (None); the caller decides what that means, and it is never a local inference."""
 
 import hashlib
 import os
@@ -32,7 +37,7 @@ def known_models() -> dict[str, int]:
 
 
 def default_model_path() -> Path:
-  """Prefer the run12 fine-tune when it is installed; otherwise the stock asset. STARPILOT_VASM_MODEL_PATH overrides."""
+  """Prefer the run12 fine-tune when it is installed; otherwise the stock asset."""
   return FT_MODEL_PATH if FT_MODEL_PATH.is_file() else STOCK_MODEL_PATH
 
 
@@ -54,6 +59,7 @@ def _verified_model_bytes(path: Path) -> tuple[bytes, str]:
 
 
 def prepare_nv12(frame: np.ndarray, *, width: int, height: int, annotation: Annotation, side: str, cv2_module) -> np.ndarray:
+  """The side's masked, letterboxed 352x352x3 uint8 RGB crop: exactly what the Jetson's request carries."""
   crop = crop_for_side(annotation, side, width, height)
   if crop is None or type(frame) is not np.ndarray or frame.dtype != np.uint8 or frame.ndim != 2 or \
      frame.shape[0] != height * 3 // 2 or frame.shape[1] < width:
@@ -73,70 +79,62 @@ def prepare_nv12(frame: np.ndarray, *, width: int, height: int, annotation: Anno
     raise ValueError("Invalid resized crop")
   square = np.zeros((MODEL_INPUT_SIZE, MODEL_INPUT_SIZE, 3), dtype=np.uint8)
   square[crop.pad_top:crop.pad_top + crop.model_height, crop.pad_left:crop.pad_left + crop.model_width] = resized
-  return np.expand_dims(np.transpose(square.astype(np.float32) / 255.0, (2, 0, 1)), 0)
+  return square
 
 
-class VASMInference:
-  def __init__(self, model_path: Path, *, cv2_module=None):
+class Run12Jetson:
+  """run12 on the Jetson over jetson_link. Never builds or runs a network on this device."""
+
+  def __init__(self, model_path: Path, *, cv2_module=None, link_factory=None):
     self.model_path = model_path
     self.cv2 = cv2_module
-    self.net = None
+    self.link_factory = link_factory
+    self.link = None
     self.loaded_sha256: str | None = None
-    # Jetson over the gadget's V-ASM interface, when the gadget has one; bound
-    # to the model sha this process verified (jetson_link.JetsonLink)
-    self.jetson = None
     self.last_error = ""
 
   def load(self) -> bool:
-    self.net = None
+    """Verify the run12 asset's identity and bind the link to it. Reads the bytes only to hash them."""
+    self.link = None
     self.loaded_sha256 = None
     try:
-      raw, digest = _verified_model_bytes(self.model_path)
+      _, digest = _verified_model_bytes(self.model_path)
       if self.cv2 is None:
-        import cv2  # optional runtime dependency; no model load on import
+        import cv2  # image ops only (cvtColor, fillPoly, resize); the dnn module is never touched
         self.cv2 = cv2
       self.cv2.setNumThreads(1)
-      # Select OpenCV's in-memory buffer overload explicitly; passing Python
-      # bytes directly can crash in the native binding.
-      net = self.cv2.dnn.readNetFromONNX(np.frombuffer(raw, dtype=np.uint8))
-      net.setPreferableBackend(self.cv2.dnn.DNN_BACKEND_OPENCV)
-      net.setPreferableTarget(self.cv2.dnn.DNN_TARGET_CPU)
-      self.net = net
+      factory = self.link_factory
+      if factory is None:
+        from openpilot.starpilot.spot_monitor.jetson_link import JetsonLink as factory
+      self.link = factory(digest)
       self.loaded_sha256 = digest
-      from openpilot.starpilot.spot_monitor.jetson_link import JetsonLink
-      link = JetsonLink(digest)
-      self.jetson = link if link.available() else None
       self.last_error = ""
       return True
-    except Exception as error:  # OpenCV raises its own extension exception type.
-      self.last_error = f"V-ASM model unavailable: {error}"
+    except Exception as error:
+      self.last_error = f"V-ASM run12 unavailable: {error}"
       return False
 
+  def poll(self) -> None:
+    """Keep the link opening and reporting even while nothing is being asked of it."""
+    if self.link is not None:
+      self.link.poll()
+
+  def ready(self) -> bool:
+    return self.link is not None and bool(self.link.ready())
+
   def infer_nv12(self, frame: np.ndarray, *, width: int, height: int, annotation: Annotation, side: str) -> float | None:
-    if self.net is None:
+    """The side's car confidence from the Jetson, or None (not ready, no answer in time, bad frame or bad scores)."""
+    if self.link is None:
       return None
     try:
-      # The network was constructed from verified bytes, not a pathname.
-      # Later file changes cannot alter this loaded network; reloading
-      # requires a new exact-hash verification in load().
-      blob = prepare_nv12(frame, width=width, height=height, annotation=annotation, side=side, cv2_module=self.cv2)
-      remote = None
-      if self.jetson is not None:
-        # blob is uint8/255 in float32, so rint(*255) gives the crop back exactly
-        crop = np.rint(blob[0].transpose(1, 2, 0) * 255.0).astype(np.uint8)
-        remote = self.jetson.infer(1 if side == "right" else 0, crop)
-      if remote is not None:
-        output = np.asarray([remote], dtype=np.float32)
-      else:
-        self.net.setInput(blob)
-        output = np.asarray(self.net.forward())
-      if output.shape != (1, 3) or not np.isfinite(output).all():
-        raise ValueError("Unexpected tri-class V-ASM output")
-      scores = output[0].tolist()
-      if any(not 0.0 <= score <= 1.0 for score in scores):
+      crop = prepare_nv12(frame, width=width, height=height, annotation=annotation, side=side, cv2_module=self.cv2)
+      remote = self.link.infer(1 if side == "right" else 0, crop)
+      if remote is None:
+        return None
+      scores = np.asarray(remote, dtype=np.float32)
+      if scores.shape != (3,) or not np.isfinite(scores).all() or ((scores < 0.0) | (scores > 1.0)).any():
         raise ValueError("Invalid V-ASM class scores")
-      return class_one_confidence(scores)
-    except Exception as error:  # OpenCV raises its own extension exception type.
-      self.net = None
-      self.last_error = f"V-ASM inference unavailable: {error}"
+      return class_one_confidence(scores.tolist())
+    except Exception as error:
+      self.last_error = f"V-ASM run12 inference unavailable: {error}"
       return None

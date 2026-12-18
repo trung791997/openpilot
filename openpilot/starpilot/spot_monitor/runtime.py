@@ -18,9 +18,14 @@ from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.feature_runtime import requested as feature_requested
 from openpilot.starpilot.speed_limits.vision.observation import clock_pair_ns
+from openpilot.starpilot.spot_monitor.backend import BackendSelector, CarryOver, DspLoader
 from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH, VASMInference
+from openpilot.starpilot.spot_monitor.jetson_link import JETSON_INTERVAL_NS
 from openpilot.starpilot.spot_monitor.policy import Annotation, WarningPolicy, WarningState, crop_for_side
 from openpilot.starpilot.spot_monitor.preferences import SavedPreferences, read_preferences
+from openpilot.starpilot.spot_monitor.radar_pass_hold import RadarPassHold
+from openpilot.starpilot.spot_monitor.run12 import inference as run12_inference
+from openpilot.starpilot.spot_monitor.run12.policy import WarningPolicy as Run12Policy
 from openpilot.starpilot.vision_cpu import LITTLE_CORES, VASM_WITH_VISION
 
 
@@ -36,6 +41,7 @@ FRAME_RETRY_SECONDS = 0.005  # due for a frame the camera has not delivered yet:
 BACKOFF_START_NS = SOURCE_TTL_NS * 4 // 5
 MAX_BACKOFF_FACTOR = 4
 MODEL_RETRY_NS = 5_000_000_000
+JETSON_RETRY_NS = 30_000_000_000  # run12's asset or OpenCV missing is not going to fix itself in seconds
 DIAGNOSTIC_INTERVAL_NS = 30_000_000_000
 HEALTH_INTERVAL_NS = 60_000_000_000
 MAX_BUFFER_BYTES = 32 * 1024 * 1024
@@ -198,23 +204,47 @@ def cabin_client_factory(client_type: Any, stream_type: Any) -> Any:
   return client_type("camerad", stream_type.VISION_STREAM_CABIN, True)
 
 
+def default_jetson_factory() -> "run12_inference.Run12Jetson | None":
+  """run12 on the Jetson: its asset's identity verified and the link bound to it, or None if that is not possible."""
+  scorer = run12_inference.Run12Jetson(run12_inference.DEFAULT_MODEL_PATH)
+  if scorer.load():
+    return scorer
+  cloudlog.warning("V-ASM run12 (Jetson) unavailable: %s", scorer.last_error)
+  return None
+
+
 class VASMRuntime:
+  """One V-ASM producer with an automatic backend: run12 on the Jetson while its link is ready, else the DSP model.
+
+  The comma CPU never runs a V-ASM model. Each backend has its own warning policy; one RadarPassHold serves both."""
+
   def __init__(self, params: Params, messages: Any, client_factory: Callable[[], Any], emit: Callable[[Observation], None],
                *, model_path: Path | None = None, mono_clock: Callable[[], int] = time.monotonic_ns,
                pair_clock: Callable[[], tuple[int, int] | None] = clock_pair_ns,
-               model_factory: Callable[[Path], VASMInference] = VASMInference):
+               model_factory: Callable[[Path], VASMInference] = VASMInference,
+               jetson_factory: Callable[[], Any] = default_jetson_factory, dsp_threaded: bool = True):
     self.params, self.messages = params, messages
     self.client_factory, self.emit = client_factory, emit
-    self.model_path = model_path
+    self.model_path = model_path  # the DSP model; run12's asset is the Jetson scorer's own
     self.mono_clock, self.pair_clock, self.model_factory = mono_clock, pair_clock, model_factory
+    self.jetson_factory = jetson_factory
+    self.jetson: Any = None  # run12 Jetson scorer (ready/poll/infer_nv12/loaded_sha256), once built
+    self.jetson_retry_ns = 0
+    self.loader = DspLoader(model_factory, model_path, clock=mono_clock, threaded=dsp_threaded)
+    self._reported_load_failures = 0
+    self.selector = BackendSelector()
+    self.carry = CarryOver()
+    self.camera_display: tuple[bool, bool, float, float] | None = None  # the last published camera-only verdict
     self.session = uuid.uuid4().hex
     self.sequence = 0
     self.saved = SavedPreferences(None, True, True)
     self.settings_read_ns = -SETTINGS_REFRESH_NS
     self.inference_cores = LITTLE_CORES
     self.model: VASMInference | None = None
-    self.last_model_attempt_ns = -MODEL_RETRY_NS
-    self.policy = WarningPolicy()
+    self.policy = WarningPolicy()  # DSP: ATM's trigger/release
+    self.run12_policy = Run12Policy()  # run12: the saved confidence and delay
+    self.radar_pass_hold = RadarPassHold()  # D-118/D-121, toggle VASMRadarAssist; both backends (see tick())
+    self.next_side = "left"  # run12 checks one side per inference
     self.client = None
     self.last_pair_offset_ns: int | None = None
     self.last_frame_id = -1
@@ -233,6 +263,11 @@ class VASMRuntime:
     self.status = "disabled"
     self.last_diagnostic_ns: int | None = None
 
+  @property
+  def backend(self) -> str | None:
+    """"dsp" or "run12"; None until the first active tick has chosen."""
+    return self.selector.backend
+
   def _diagnostic(self, now_ns: int, status: str, reason: str, **details) -> bool:
     # One shared budget also bounds noisy fail/recover cycles. Successful
     # inference gets only a minute summary; observations already carry scores.
@@ -244,7 +279,7 @@ class VASMRuntime:
                    settings_fingerprint=self.saved.fingerprint, cores=list(self.inference_cores), **details)
     return True
 
-  def _reset(self, status: str, now_ns: int, *, reason: str = "", **details) -> None:
+  def _reset(self, status: str, now_ns: int, *, reason: str = "", keep_pass_hold: bool = False, **details) -> None:
     if reason:
       self._diagnostic(now_ns, status, reason, **details)
     changed = status != self.status or self.last_frame_id >= 0
@@ -253,6 +288,13 @@ class VASMRuntime:
       if pair is not None:
         self.camera_after_boot_ns = max(self.camera_after_boot_ns, pair[1])
     self.policy.reset()
+    self.run12_policy.reset()
+    self.carry.clear()
+    self.camera_display = None
+    # A dropped/duplicate frame keeps a running pass hold, and so does having no camera decision while the backend
+    # is held or loading; losing drive authority or the settings does not.
+    if status != "stale" and not keep_pass_hold:
+      self.radar_pass_hold.reset()
     self.client = None
     self.session = uuid.uuid4().hex if changed else self.session
     if changed:
@@ -274,9 +316,9 @@ class VASMRuntime:
 
   def _observation(self, status: str, now_ns: int, boot_ns: int, eof_boot_ns: int, frame_id: int, side: str,
                    state: WarningState | None = None) -> Observation:
+    source = self.jetson if self.backend == "run12" else self.model
     return Observation(self.session, self.sequence, status, self.saved.fingerprint,
-                       self.model.loaded_sha256 if self.model is not None and
-                       self.model.loaded_sha256 is not None else "", now_ns, boot_ns, eof_boot_ns, frame_id, side,
+                       getattr(source, "loaded_sha256", None) or "", now_ns, boot_ns, eof_boot_ns, frame_id, side,
                        bool(state.display_left) if state else False, bool(state.display_right) if state else False,
                        float(state.display_left_confidence) if state else 0.0,
                        float(state.display_right_confidence) if state else 0.0,
@@ -313,13 +355,10 @@ class VASMRuntime:
       set_core_affinity(list(self.inference_cores))
     except OSError:
       pass
+    self.radar_pass_hold.refresh(self.params)
     saved = read_preferences(self.params)
     if saved != self.saved:
-      self.saved = saved
-      if self.model is not None:
-        self.model.close()
-      self.model = None
-      self.last_model_attempt_ns = -MODEL_RETRY_NS
+      self.saved = saved  # the loaded DSP model does not depend on the settings and stays loaded
       self._reset("disabled", now_ns)
 
   def tick(self) -> Observation | None:
@@ -335,6 +374,7 @@ class VASMRuntime:
                   configured=self.saved.preferences.annotation is not None, model_path=str(self.model_path))
       return None
     try:
+      self._prepare_backends(now_ns)
       if not self._fresh_authority(now_ns):
         self._reset("unavailable", now_ns, reason="vehicle_or_device_state",
                     started=bool(self.messages["deviceState"].started),
@@ -342,20 +382,19 @@ class VASMRuntime:
                     car_age_ms=(now_ns - self.messages.logMonoTime["carState"]) / 1e6,
                     device_age_ms=(now_ns - self.messages.logMonoTime["deviceState"]) / 1e6)
         return None
-      if self.model is None:
-        if now_ns - self.last_model_attempt_ns < MODEL_RETRY_NS:
-          return None
-        self.last_model_attempt_ns = now_ns
-        self.model = self.model_factory(self.model_path)
-        if not self.model.load():
-          self._diagnostic(now_ns, "unavailable", "model_load", detail=self.model.last_error)
-          self.model = None
-          self._reset("unavailable", now_ns)
-          return None
-        self.messages.update(0)
-        if not self._fresh_authority(self.mono_clock()) or not self._settings_current():
-          self._reset("unavailable", self.mono_clock(), reason="state_or_settings_after_model_load")
-          return None
+      # PASS HOLD hook 1/2 (radar_pass_hold.py): advance the radar hold every tick (also while no inference is due or no
+      # camera decision exists), fed the camera's own car-frame verdict (camera-left is the car's right). Inert without
+      # VASMRadarAssist or radar leadLeft/leadRight. The same hold serves both backends.
+      policy = self.run12_policy if self.backend == "run12" else self.policy
+      self.radar_pass_hold.step(self.messages, now_ns / 1e9,
+                                {"left": policy.active["right"], "right": policy.active["left"]})
+      backend = self._choose_backend(now_ns)
+      if backend is None:  # the Jetson dropped out: no camera decision (and never a CPU inference) until the hold ends
+        self._reset("unavailable", now_ns, keep_pass_hold=True)
+        return None
+      if backend == "dsp" and self.model is None:  # still loading, or backing off after a failed load
+        self._reset("unavailable", now_ns, keep_pass_hold=True)
+        return None
       if self.client is None:
         self.client = self.client_factory()
       if not self.client.is_connected():
@@ -364,10 +403,11 @@ class VASMRuntime:
         self.client.connect(False)
         return None
       # One inference per camera frame, start to start; a slow one (past BACKOFF_START_NS) also waits after it ends.
-      interval_ns = _post_completion_interval_ns(BASE_INTERVAL_NS, self.last_inference_duration_ns)
-      if self.last_started_ns and now_ns - self.last_started_ns < BASE_INTERVAL_NS - START_SLACK_NS:
+      base_interval_ns = BASE_INTERVAL_NS if backend == "dsp" else JETSON_INTERVAL_NS
+      interval_ns = _post_completion_interval_ns(base_interval_ns, self.last_inference_duration_ns)
+      if self.last_started_ns and now_ns - self.last_started_ns < base_interval_ns - START_SLACK_NS:
         return None
-      if interval_ns > BASE_INTERVAL_NS and self.last_processed_ns and now_ns - self.last_processed_ns < interval_ns:
+      if interval_ns > base_interval_ns and self.last_processed_ns and now_ns - self.last_processed_ns < interval_ns:
         return None
       try:
         frame = receive_cabin(self.client)
@@ -403,21 +443,38 @@ class VASMRuntime:
       self.last_started_ns = now_ns
       annotation = self.saved.preferences.annotation
       width, height = frame.width, frame.height
-      # Fresh and due: copy just the crops, then release the camera buffer before the DSP runs.
-      crops = copy_cabin_crops(frame, capture_regions(annotation, width, height), self._crops)
-      del frame
-      sides = self.saved.preferences.annotation.configured_sides
-      side = sides[0]  # Event discriminator; each side retains its own source fields.
+      sides = annotation.configured_sides
       source_mono_ns = eof_boot_ns - offset_ns
-      inference_started_ns = self.mono_clock()
-      scores = self.model.infer_crops(crops, width=width, height=height, annotation=annotation)
+      if backend == "dsp":
+        side = sides[0]  # Event discriminator; each side retains its own source fields.
+        # Fresh and due: copy just the crops, then release the camera buffer before the DSP runs.
+        crops = copy_cabin_crops(frame, capture_regions(annotation, width, height), self._crops)
+        del frame
+        inference_started_ns = self.mono_clock()
+        scores = self.model.infer_crops(crops, width=width, height=height, annotation=annotation)
+        failed = scores is None
+      else:
+        side = self.next_side if self.next_side in sides else sides[0]  # run12 checks one side per inference
+        image = np.concatenate((frame.y, frame.uv), axis=0)
+        del frame
+        previous_side_ns = self.last_side_mono_ns[side]
+        dt = (source_mono_ns - previous_side_ns) / 1e9 if previous_side_ns else interval_ns / 1e9
+        inference_started_ns = self.mono_clock()
+        score = self.jetson.infer_nv12(image, width=width, height=height, annotation=annotation, side=side)
+        failed = score is None
       inference_duration_ns = self.mono_clock() - inference_started_ns
-      if scores is None:
+      if failed and backend == "dsp":
         self._diagnostic(self.mono_clock(), "stale", "inference", detail=self.model.last_error, side=side)
         self.model.close()
         self.model = None
-        self.last_model_attempt_ns = self.mono_clock()
+        self.loader.dropped()
         self._reset("stale", now_ns)
+        return None
+      if failed:
+        # The Jetson did not answer (timeout, busy, yielding): no decision from this frame. Never a local inference;
+        # the hold/switch rule in _choose_backend decides what a Jetson that stays away means.
+        self._diagnostic(self.mono_clock(), "stale", "jetson_no_answer", detail=getattr(self.jetson, "last_error", ""),
+                         side=side)
         return None
       self.messages.update(0)
       saved_current = self._settings_current()
@@ -431,6 +488,8 @@ class VASMRuntime:
         return None
       self.last_processed_ns = after[0]
       self.last_inference_duration_ns = inference_duration_ns
+      if backend == "run12":
+        self.next_side = sides[(sides.index(side) + 1) % len(sides)]
       if after[1] - eof_boot_ns > SOURCE_TTL_NS:
         self._diagnostic(after[0], "stale", "camera_expired_after_inference",
                          frame_age_ms=(after[1] - eof_boot_ns) / 1e6,
@@ -439,22 +498,37 @@ class VASMRuntime:
         self.sequence += 1
         self.emit(self._observation("stale", after[0], after[1], eof_boot_ns, frame_id, side))
         return None
-      # The saved warning delay (smooth_seconds) is honored; the saved confidence is run12's (0.90, tuned on its scores)
-      # and is ignored: the DSP model's probabilities are not on that scale, so the trigger stays at ATM's 0.85
-      # (released below 0.425). Rebuilt only when the delay changes, as run12/runtime.py does.
-      delay = self.saved.preferences.smooth_seconds
-      if self.policy.smooth_seconds != delay:
-        self.policy = WarningPolicy(threshold=DSP_THRESHOLD, smooth_seconds=delay)
-      if set(scores) != set(sides):
-        raise ValueError("Incomplete DSP side scores")
-      for camera_side in sides:
-        score = scores[camera_side]
-        previous_side_ns = self.last_side_mono_ns[camera_side]
-        dt = (source_mono_ns - previous_side_ns) / 1e9 if previous_side_ns else 0.05
-        self.policy.update(camera_side, [1.0 - score, score], now=source_mono_ns / 1e9, dt=dt)
-        self.last_side_mono_ns[camera_side] = source_mono_ns
-        self.side_frame_id[camera_side], self.side_eof_boot_ns[camera_side] = frame_id, eof_boot_ns
-      state = self.policy.state(source_mono_ns / 1e9)
+      if backend == "dsp":
+        # The saved warning delay (smooth_seconds) is honored; the saved confidence is run12's (0.90, tuned on its
+        # scores) and is ignored: the DSP model's probabilities are not on that scale, so the trigger stays at ATM's
+        # 0.85 (released below 0.425). Rebuilt only when the delay changes.
+        delay = self.saved.preferences.smooth_seconds
+        if self.policy.smooth_seconds != delay:
+          self.policy = WarningPolicy(threshold=DSP_THRESHOLD, smooth_seconds=delay)
+        if set(scores) != set(sides):
+          raise ValueError("Incomplete DSP side scores")
+        for camera_side in sides:
+          camera_score = scores[camera_side]
+          previous_side_ns = self.last_side_mono_ns[camera_side]
+          dt = (source_mono_ns - previous_side_ns) / 1e9 if previous_side_ns else 0.05
+          self.policy.update(camera_side, [1.0 - camera_score, camera_score], now=source_mono_ns / 1e9, dt=dt)
+          self.last_side_mono_ns[camera_side] = source_mono_ns
+          self.side_frame_id[camera_side], self.side_eof_boot_ns[camera_side] = frame_id, eof_boot_ns
+        state = self.policy.state(source_mono_ns / 1e9)
+      else:
+        if self.run12_policy.threshold != self.saved.preferences.confidence or \
+           self.run12_policy.smooth_seconds != self.saved.preferences.smooth_seconds:
+          self.run12_policy = Run12Policy(threshold=self.saved.preferences.confidence,
+                                          smooth_seconds=self.saved.preferences.smooth_seconds)
+        self.run12_policy.update(side, [1.0 - score, score, 0.0], now=source_mono_ns / 1e9, dt=dt)
+        self.last_side_mono_ns[side] = source_mono_ns
+        self.side_frame_id[side], self.side_eof_boot_ns[side] = frame_id, eof_boot_ns
+        state = self.run12_policy.state(source_mono_ns / 1e9)
+      self.camera_display = (bool(state.display_left), bool(state.display_right),
+                             float(state.display_left_confidence), float(state.display_right_confidence))
+      state = self.carry.apply(state, after[0])
+      # PASS HOLD hook 2/2: OR the radar holds into the published sides (adds "occupied" only; cadence stays camera's).
+      state = self.radar_pass_hold.apply(state)
       self.status = "valid"
       self.sequence += 1
       observation = self._observation("valid", after[0], after[1], eof_boot_ns, frame_id, side, state)
@@ -462,18 +536,58 @@ class VASMRuntime:
       results_per_s = ((self.sequence - self._health_sequence) / ((after[0] - self._health_ns) / 1e9)
                        if self._health_ns and after[0] > self._health_ns else None)
       if self._diagnostic(after[0], "valid", "inference_ok", frame_id=frame_id, results_per_s=results_per_s,
-                       frame_age_ms=(after[1] - eof_boot_ns) / 1e6, inference_ms=(after[0] - pair[0]) / 1e6,
-                       interval_ms=interval_ns / 1e6, left_confidence=state.display_left_confidence,
-                       right_confidence=state.display_right_confidence,
-                       backend="snpe_dsp", batch=2):
+                          frame_age_ms=(after[1] - eof_boot_ns) / 1e6, inference_ms=(after[0] - pair[0]) / 1e6,
+                          interval_ms=interval_ns / 1e6, left_confidence=state.display_left_confidence,
+                          right_confidence=state.display_right_confidence,
+                          backend="snpe_dsp" if backend == "dsp" else "jetson_run12",
+                          batch=2 if backend == "dsp" else 1):
         self._health_sequence, self._health_ns = self.sequence, after[0]
       return observation
     except Exception as error:
       self._reset("unavailable", now_ns, reason="exception", detail=str(error), error=True)
       return None
 
+  def _prepare_backends(self, now_ns: int) -> None:
+    """Keep both backends coming up in the background whichever one is active, so a switch is instant."""
+    if self.model is None:
+      self.loader.want()
+      self.model = self.loader.take()
+      if self.model is None and self.loader.failures != self._reported_load_failures:
+        self._reported_load_failures = self.loader.failures
+        self._diagnostic(now_ns, "unavailable", "model_load", detail=self.loader.last_error)
+    if self.jetson is None and now_ns >= self.jetson_retry_ns:
+      self.jetson_retry_ns = now_ns + JETSON_RETRY_NS
+      self.jetson = self.jetson_factory()
+    if self.jetson is not None:
+      self.jetson.poll()  # the link only opens (and learns the Jetson's hello) when something polls or asks it
+
+  def _choose_backend(self, now_ns: int) -> str | None:
+    up = self.jetson is not None and bool(self.jetson.ready())
+    previous = self.selector.backend
+    backend, changed = self.selector.choose(now_ns, up)
+    if changed is not None:
+      self._switch(previous, backend, now_ns, changed)
+    return backend
+
+  def _switch(self, previous: str | None, backend: str, now_ns: int, reason: str) -> None:
+    """Make backend the active one: its policy starts clean, and a warning that was active at this instant stays
+    asserted (carry) until the new backend asserts that side itself or CARRY_NS passes. Nothing else is asserted."""
+    shown = self.camera_display
+    self.carry.clear()
+    if previous is not None and self.status == "valid" and shown is not None:
+      self.carry.start(now_ns, {"left": (shown[0], shown[2]), "right": (shown[1], shown[3])})
+    if previous is not None:  # the first choice is not a switch: its policy is already clean
+      (self.run12_policy if backend == "run12" else self.policy).reset()
+    self.camera_display = None
+    # The new backend's own cadence and per-side timing; the session, sequence, last frame and per-side source stamps
+    # carry on, so readers see one continuous stream and the carried side keeps a valid source.
+    self.last_started_ns = self.last_processed_ns = self.last_inference_duration_ns = 0
+    self.last_side_mono_ns = {"left": 0, "right": 0}
+    cloudlog.event("vasm.backend", backend=backend, previous=previous, reason=reason, carried=sorted(self.carry.sides))
+
   def close(self) -> None:
     self._reset("disabled", self.mono_clock())
+    self.loader.close()  # also closes a load that finishes after this
     if self.model is not None:
       self.model.close()
       self.model = None
@@ -497,20 +611,9 @@ def _vision_slc(stop: threading.Event) -> None:
     cloudlog.exception("vision SLC thread stopped")
 
 
-def _run12_selected() -> bool:
-  try:
-    return Params().get_bool("SpotMonitorRun12")
-  except Exception:  # a params library built before the key existed: stay on the DSP model
-    return False
-
-
 def main() -> None:
-  # SpotMonitorRun12 selects bob's run12 model (CPU, Jetson offload, radar pass hold) instead of ATM's DSP model
-  # (vasm.dlc via SNPE). Read once per process start: the manager restarts this process every drive.
-  if _run12_selected():
-    from openpilot.starpilot.spot_monitor.run12.runtime import main as run12_main
-    run12_main()
-    return
+  # The backend is automatic (SpotMonitorRun12 is ignored): run12 on the Jetson while its link is ready, else ATM's DSP
+  # model (vasm.dlc via SNPE); never a model on the comma CPU. See VASMRuntime.
   os.nice(max(0, 10 - os.getpriority(os.PRIO_PROCESS, 0)))
   from openpilot.cereal import messaging
   from openpilot.cereal.visionipc import VisionStreamType
@@ -522,7 +625,12 @@ def main() -> None:
     signal.signal(number, lambda _signal, _frame: stop.set())
   path = os.getenv("STARPILOT_VASM_MODEL_PATH", str(DEFAULT_MODEL_PATH))
   model_path = Path(path) if path and Path(path).is_absolute() else None
-  messages = messaging.SubMaster(["deviceState", "carState"])
+  messages = messaging.SubMaster(
+    ["deviceState", "carState", "starpilotRadarState", "xcpRadar"],  # the last two feed the radar pass hold
+    ignore_alive=["xcpRadar"],
+    ignore_avg_freq=["xcpRadar"],
+    ignore_valid=["xcpRadar"],
+  )
   pm = messaging.PubMaster(["spotMonitorState"])
   runtime = VASMRuntime(Params(), messages,
                         lambda: cabin_client_factory(VisionIpcClient, VisionStreamType),

@@ -250,7 +250,7 @@ DESCRIPTIONS = {
   'pip:mask:editor': 'Edits the source-image crop for the vehicle left and right camera views.',
   'pip:reset': 'Restores the default source-image camera crops.',
   'vasm:enabled': 'Shows a warning when a vehicle is detected in the selected window areas.',
-  'vasm:confidence': 'Run12 model only (Settings key SpotMonitorRun12). The DSP model ignores this: fixed trigger 0.85, released below 0.425.',
+  'vasm:confidence': 'Applies to the Jetson (Run12) model only. The model is chosen automatically: Run12 on the Jetson while it is connected and ready, otherwise the on-device DSP model, which ignores this (fixed trigger 0.85, released below 0.425). The old SpotMonitorRun12 key is unused.',
   'vasm:smooth': 'How long a car must stay detected before the warning shows. Both models use it (DSP: time above its 0.85 trigger; Run12: smoothing).',
   'vasm:annotation': 'Annotate the window areas where the camera should look for vehicles.',
   'vasm:reset': 'Turns off visual spot monitoring and clears the selected window areas.',

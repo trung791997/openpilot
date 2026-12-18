@@ -9,8 +9,16 @@ from openpilot.common.params import Params
 from openpilot.starpilot.spot_monitor.inference import VASMInference, MODEL_SHA256
 from openpilot.starpilot.spot_monitor.policy import WarningPolicy, decode_annotation
 from openpilot.starpilot.spot_monitor.preferences import Preferences, encode
-from openpilot.starpilot.spot_monitor.runtime import (VASMRuntime, cabin_client_factory, capture_regions, copy_cabin_crops, copy_cabin_nv12,
+from openpilot.starpilot.spot_monitor import runtime as runtime_module
+from openpilot.starpilot.spot_monitor.runtime import (cabin_client_factory, capture_regions, copy_cabin_crops, copy_cabin_nv12,
                                                       publish_observation, receive_cabin)
+
+
+def VASMRuntime(*args, **kwargs):
+  """These tests drive the DSP backend alone and synchronously: no Jetson, and the model loads inside tick()."""
+  kwargs.setdefault("jetson_factory", lambda: None)
+  kwargs.setdefault("dsp_threaded", False)
+  return runtime_module.VASMRuntime(*args, **kwargs)
 
 
 class State:
@@ -333,8 +341,8 @@ def test_model_load_failure_retries_only_after_bounded_backoff(tmp_path):
                         pair_clock=lambda: (clock[0], clock[0] + 1_000_000_000), model_factory=lambda _: BadModel())
   with patch("openpilot.starpilot.spot_monitor.runtime.cloudlog.event") as log:
     assert runtime.tick() is None
-    assert log.call_args.kwargs["reason"] == "model_load"
-    assert log.call_args.kwargs["detail"] == "unsupported model fixture"
+    failure = [call for call in log.call_args_list if call.kwargs.get("reason") == "model_load"]
+    assert len(failure) == 1 and failure[0].kwargs["detail"] == "unsupported model fixture"
   clock[0] += 4_000_000_000
   messages.refresh()
   assert runtime.tick() is None
@@ -358,7 +366,7 @@ def test_source_timestamp_advancing_during_post_inference_update_is_checked_with
     def update(self, timeout):
       super().update(timeout)
       self.calls += 1
-      if self.calls == 3:  # final update after inference receives a newer state
+      if self.calls == 2:  # final update after inference receives a newer state (the model loads off the tick)
         clock[0] += 100_000_000
         self.refresh()
 

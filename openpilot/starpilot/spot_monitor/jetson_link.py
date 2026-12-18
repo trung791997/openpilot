@@ -2,7 +2,7 @@
 
 Only when the gadget was built with ffs.vasm (/data/jetlink-vasm, jetlink-root.sh)
 and a Jetson's tools/jetson_vasm/vasm_usb_server.py is answering. Any doubt and
-infer() returns None, and the caller runs its own CPU model as before:
+infer() returns None, which the caller treats as "no answer" (V-ASM never falls back to a CPU model):
   - no hello from the Jetson in HELLO_FRESH_S, or the hello names another model
     than the one this process verified (first 4 bytes of the ONNX sha256),
   - no answer within REPLY_TIMEOUT_S,
@@ -114,11 +114,17 @@ class JetsonLink:
   def available(self) -> bool:
     return os.path.exists(os.path.join(self.mount, 'ep0'))
 
+  def poll(self) -> None:
+    """Open the endpoints (throttled by REOPEN_S) and report stats, without sending anything. infer() does the same,
+    but a caller waiting for the Jetson to become ready has no request to send yet."""
+    self._ensure_open()
+    self._maybe_report()
+
   def ready(self) -> bool:
     return self.hello_matches and time.monotonic() - self.last_hello < HELLO_FRESH_S and not self._writing.is_set()
 
   def infer(self, side: int, crop_u8: np.ndarray) -> list[float] | None:
-    """Class scores [3] from the Jetson, or None for the caller to run its own."""
+    """Class scores [3] from the Jetson, or None (no answer)."""
     self._ensure_open()
     self._maybe_report()
     if not self.ready():

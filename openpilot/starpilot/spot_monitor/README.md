@@ -64,8 +64,22 @@ python -m openpilot.starpilot.spot_monitor.build_dsp_runner \
 The helper uses pinned SNPE 1.61 headers from Git, or an explicit `--headers`
 include directory, and updates the runtime integrity manifest after building.
 
-## Backend selection (bob-unify-car)
-The default is ATM's DSP model above. `SpotMonitorRun12 = 1` (BOOL, default 0) switches the next process start to the
-run12 model in `run12/` (OpenCV CPU or Jetson V-ASM offload, radar pass hold; `jetson_link.py`, `radar_pass_hold.py`
-and `xcp_side_sightings.py` stay at this level). The saved confidence and smooth values belong to run12; the DSP path
-ignores them. `observation.py` accepts either model's hash.
+## Backend selection (automatic)
+`runtime.py` picks the backend itself; no param decides it (`SpotMonitorRun12` is still registered but unused).
+
+- **Jetson ready** (`jetson_link.JetsonLink.ready()`): run12 (`run12/`) runs on the Jetson. The comma only prepares the
+  masked 352x352 crop (`run12/inference.py`, plain OpenCV image ops) and sends it; it never runs a V-ASM network on its
+  CPU, and there is no OpenCV DNN / ONNX path anywhere.
+- **Otherwise**: the DSP model above.
+- **Switching**: start on the DSP model unless the Jetson is ready at startup. A ready Jetson takes over on the first
+  ready tick. A Jetson that stops being ready is given up only after 2.0 s of not being ready; during that hold V-ASM
+  publishes "no camera decision" (an invalid envelope), never a CPU inference. The DSP model is loaded in the
+  background at startup (`backend.DspLoader`) and stays loaded, so the switch is instant; a failed load is retried with
+  backoff (5, 10, 20, 40, 60 s) and its worker processes are terminated; `close()` also closes a load that finishes late.
+- **Policies**: each backend keeps its own. run12 uses `run12/policy.py` with the saved confidence and delay; the DSP
+  model keeps trigger 0.85 / release 0.425 with the saved delay. A switch resets the new backend's policy. A warning
+  that was active at the switch instant stays asserted until the new backend asserts that side itself or 1.0 s passes
+  (`backend.CarryOver`); nothing that was not active is asserted.
+- **Radar pass hold** (`radar_pass_hold.py`, toggle `VASMRadarAssist`) applies on both backends: stepped every tick,
+  including the gaps between inferences and the Jetson hold, and ORed into the published sides.
+- `observation.py` accepts the DSP model's hash and each run12 asset's hash.

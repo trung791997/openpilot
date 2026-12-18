@@ -1,10 +1,8 @@
-"""Exact-asset CPU wrapper with deterministic NV12/mask and fake-network tests."""
+"""run12 on the Jetson only: exact-asset identity, the masked crop, and the link's answers; no network anywhere."""
 
 import hashlib
 import os
 from pathlib import Path
-import subprocess
-import sys
 
 import numpy as np
 import pytest
@@ -13,48 +11,36 @@ from openpilot.starpilot.spot_monitor.run12 import inference
 from openpilot.starpilot.spot_monitor.run12.policy import decode_annotation
 
 
-class FakeNet:
-  def __init__(self):
-    self.blob = None
-    self.output = np.array([[0.05, 0.95, 0.0]], dtype=np.float32)
-    self.backend = None
-    self.target = None
+class FakeLink:
+  def __init__(self, digest):
+    self.digest = digest
+    self.is_ready = True
+    self.answer: list[float] | None = [0.05, 0.95, 0.0]
+    self.requests: list[tuple[int, np.ndarray]] = []
+    self.polls = 0
 
-  def setPreferableBackend(self, backend):
-    self.backend = backend
+  def poll(self):
+    self.polls += 1
 
-  def setPreferableTarget(self, target):
-    self.target = target
+  def ready(self):
+    return self.is_ready
 
-  def setInput(self, blob):
-    self.blob = blob
-
-  def forward(self):
-    return self.output
-
-
-class FakeDnn:
-  DNN_BACKEND_OPENCV = 7
-  DNN_TARGET_CPU = 8
-
-  def __init__(self, net):
-    self.net = net
-    self.loaded = None
-
-  def readNetFromONNX(self, raw):
-    assert isinstance(raw, np.ndarray) and raw.dtype == np.uint8 and raw.ndim == 1
-    self.loaded = raw
-    return self.net
+  def infer(self, side, crop):
+    self.requests.append((side, crop))
+    return self.answer
 
 
 class FakeCV2:
   COLOR_YUV2RGB_NV12 = 1
   INTER_LINEAR = 2
 
-  def __init__(self, net):
-    self.dnn = FakeDnn(net)
+  def __init__(self):
     self.mask: np.ndarray | None = None
     self.threads = None
+
+  @property
+  def dnn(self):
+    raise AssertionError("run12 must never touch OpenCV's dnn: no network runs on the comma")
 
   def setNumThreads(self, count):
     self.threads = count
@@ -101,101 +87,114 @@ def tiny_model(tmp_path: Path, monkeypatch):
   return path
 
 
-def test_exact_asset_cpu_mask_crop_class_one_and_loaded_bytes_pinned(tiny_model, monkeypatch):
-  net = FakeNet()
-  cv2 = FakeCV2(net)
-  model = inference.VASMInference(tiny_model, cv2_module=cv2)
+ANNOTATION = decode_annotation(b'{"version":1,"width":32,"height":32,"poly_left":[[4,4],[20,4],[4,20]],"poly_right":[]}')
+BOTH = decode_annotation(b'{"version":1,"width":32,"height":32,"poly_left":[[4,4],[20,4],[4,20]],"poly_right":[[10,10],[28,10],[28,28]]}')
+
+
+def scorer(path, cv2=None, links=None):
+  links = [] if links is None else links
+
+  def factory(digest):
+    links.append(FakeLink(digest))
+    return links[-1]
+
+  return inference.Run12Jetson(path, cv2_module=cv2 or FakeCV2(), link_factory=factory), links
+
+
+def test_exact_asset_identity_binds_the_link_and_the_crop_goes_to_the_jetson(tiny_model):
+  cv2 = FakeCV2()
+  model, links = scorer(tiny_model, cv2)
   assert model.load()
   assert cv2.threads == 1
-  assert model.loaded_sha256 == inference.MODEL_SHA256
-  assert cv2.dnn.loaded is not None
-  assert cv2.dnn.loaded.tobytes() == tiny_model.read_bytes()
-  assert (net.backend, net.target) == (cv2.dnn.DNN_BACKEND_OPENCV, cv2.dnn.DNN_TARGET_CPU)
-  annotation = decode_annotation(b'{"version":1,"width":32,"height":32,"poly_left":[[4,4],[20,4],[4,20]],"poly_right":[]}')
+  assert model.loaded_sha256 == inference.MODEL_SHA256 and links[0].digest == inference.MODEL_SHA256
   frame = np.full((48, 32), 128, dtype=np.uint8)
   frame[:32, :] = 255
-  assert model.infer_nv12(frame, width=32, height=32, annotation=annotation, side="left") == pytest.approx(0.95)
-  assert cv2.mask is not None
-  assert cv2.mask[2, 2] == 255
-  assert cv2.mask[-2, -2] == 0
-  assert net.blob is not None
-  assert net.blob.shape == (1, 3, 352, 352)
-  assert net.blob is not None
-  assert net.blob.dtype == np.float32
-  assert net.blob.max() == 1.0 and net.blob.min() == 0.0
-  tiny_model.write_bytes(b"small tampered ONNX fixture")
-  def fail_reopen(_):
-    raise AssertionError("infer reopened model source")
+  assert model.infer_nv12(frame, width=32, height=32, annotation=BOTH, side="left") == pytest.approx(0.95)
+  assert model.infer_nv12(frame, width=32, height=32, annotation=BOTH, side="right") == pytest.approx(0.95)
+  assert [side for side, _ in links[0].requests] == [0, 1]  # the Jetson's side index: 0 = camera-left
+  crop = links[0].requests[0][1]
+  assert crop.shape == (352, 352, 3) and crop.dtype == np.uint8  # exactly the request the Jetson expects
+  assert cv2.mask is not None and cv2.mask.any()
+  assert crop.max() == 255 and crop.min() == 0  # masked pixels are black, the polygon's are not
 
-  monkeypatch.setattr(inference, "_verified_model_bytes", fail_reopen)
-  assert model.infer_nv12(frame, width=32, height=32, annotation=annotation, side="left") == pytest.approx(0.95)
-  assert model.loaded_sha256 == inference.MODEL_SHA256
+
+def test_not_ready_or_no_answer_or_bad_scores_is_no_score_never_a_local_run(tiny_model):
+  model, links = scorer(tiny_model)
+  assert model.load()
+  frame = np.full((48, 32), 128, dtype=np.uint8)
+  link = links[0]
+  link.answer = None  # not ready, timed out or yielding: the link says so with None
+  assert model.infer_nv12(frame, width=32, height=32, annotation=ANNOTATION, side="left") is None
+  for bad in ([float("nan"), 0.5, 0.0], [0.1, 1.5, 0.0], [0.1, 0.5]):
+    link.answer = bad
+    assert model.infer_nv12(frame, width=32, height=32, annotation=ANNOTATION, side="left") is None
+    assert "unavailable" in model.last_error
+  link.answer = [0.0, 0.5, 0.0]
+  assert model.infer_nv12(frame, width=32, height=32, annotation=ANNOTATION, side="left") == pytest.approx(0.5)  # recovers
+
+
+def test_ready_and_poll_follow_the_link(tiny_model):
+  model, links = scorer(tiny_model)
+  assert not model.ready()
+  model.poll()  # before load there is no link: nothing to poll
+  assert model.load()
+  links[0].is_ready = False
+  assert not model.ready()
+  links[0].is_ready = True
+  model.poll()
+  assert model.ready() and links[0].polls == 1
 
 
 def test_changed_source_rejected_on_explicit_reload(tiny_model):
-  model = inference.VASMInference(tiny_model, cv2_module=FakeCV2(FakeNet()))
+  model, _ = scorer(tiny_model)
   assert model.load()
   tiny_model.write_bytes(b"small tampered ONNX fixture")
   assert not model.load()
-  assert model.net is None and model.loaded_sha256 is None
+  assert model.link is None and model.loaded_sha256 is None and not model.ready()
 
 
-def test_bundled_model_loads_and_infers_with_real_opencv():
-  pytest.importorskip("cv2")
-  # Isolate the native binding: a regression here can segfault rather than
-  # raise a Python exception, which the fake network cannot reproduce.
-  result = subprocess.run([sys.executable, "-c", """
-import numpy as np
-from openpilot.starpilot.spot_monitor.run12.inference import DEFAULT_MODEL_PATH, MODEL_SHA256, VASMInference
-from openpilot.starpilot.spot_monitor.run12.policy import decode_annotation
-model = VASMInference(DEFAULT_MODEL_PATH)
-assert model.load(), model.last_error
-assert model.loaded_sha256 == MODEL_SHA256
-annotation = decode_annotation(b'{"version":1,"width":32,"height":32,"poly_left":[[0,0],[32,0],[32,32],[0,32]],"poly_right":[]}')
-score = model.infer_nv12(np.full((48, 32), 128, dtype=np.uint8), width=32, height=32,
-                         annotation=annotation, side="left")
-assert score is not None, model.last_error
-assert 0 <= score <= 1
-"""], capture_output=True, text=True, timeout=30)
-  assert result.returncode == 0, f"OpenCV exited {result.returncode}: {result.stdout}{result.stderr}"
-
-
-def test_asset_missing_wrong_size_symlink_and_bad_output_fail_unavailable(tiny_model, tmp_path):
-  cv2 = FakeCV2(FakeNet())
-  missing = inference.VASMInference(tmp_path / "missing.onnx", cv2_module=cv2)
-  assert not missing.load()
+def test_asset_missing_wrong_size_symlink_fail_unavailable(tiny_model, tmp_path):
+  assert not scorer(tmp_path / "missing.onnx")[0].load()
   alias = tmp_path / "alias.onnx"
   alias.symlink_to(tiny_model)
-  assert not inference.VASMInference(alias, cv2_module=cv2).load()
+  assert not scorer(alias)[0].load()
   tiny_model.write_bytes(b"wrong")
-  assert not inference.VASMInference(tiny_model, cv2_module=cv2).load()
-  tiny_model.write_bytes(b"small reviewed ONNX fixture")
-  model = inference.VASMInference(tiny_model, cv2_module=cv2)
-  assert model.load()
-  frame = np.zeros((48, 32), dtype=np.uint8)
-  annotation = decode_annotation(b'{"version":1,"width":32,"height":32,"poly_left":[[4,4],[20,4],[4,20]],"poly_right":[]}')
-  cv2.dnn.net.output = np.array([[float("nan"), 0.95, 0.0]], dtype=np.float32)
-  assert model.infer_nv12(frame, width=32, height=32, annotation=annotation, side="left") is None
-  assert model.net is None
+  assert not scorer(tiny_model)[0].load()
 
 
 def test_fifo_asset_refused_without_waiting_for_writer(tmp_path):
   fifo = tmp_path / "model.fifo"
   os.mkfifo(fifo)
-  assert not inference.VASMInference(fifo, cv2_module=FakeCV2(FakeNet())).load()
+  assert not scorer(fifo)[0].load()
 
 
-def test_wrong_frame_and_unconfigured_side_fail_without_model_output(tiny_model):
-  net = FakeNet()
-  model = inference.VASMInference(tiny_model, cv2_module=FakeCV2(net))
+def test_wrong_frame_and_unconfigured_side_give_no_score_and_no_request(tiny_model):
+  model, links = scorer(tiny_model)
   assert model.load()
-  annotation = decode_annotation(b'{"version":1,"width":32,"height":32,"poly_left":[[4,4],[20,4],[4,20]],"poly_right":[]}')
   assert model.infer_nv12(np.zeros((32, 32), dtype=np.uint8), width=32, height=32,
-                          annotation=annotation, side="left") is None
-  assert net.blob is None
+                          annotation=ANNOTATION, side="left") is None
+  assert model.infer_nv12(np.zeros((48, 32), dtype=np.uint8), width=32, height=32,
+                          annotation=ANNOTATION, side="right") is None  # no right polygon
+  assert links[0].requests == []
 
 
-def test_run12_asset_is_the_default_and_loads_under_its_own_identity():
+def test_nothing_is_asked_of_an_unloaded_scorer(tiny_model):
+  model, _ = scorer(tiny_model)
+  assert model.infer_nv12(np.zeros((48, 32), dtype=np.uint8), width=32, height=32, annotation=ANNOTATION, side="left") is None
+
+
+def test_there_is_no_cpu_network_anywhere_in_spot_monitor():
+  assert not hasattr(inference, "VASMInference")
+  root = Path(inference.__file__).resolve().parents[1]
+  for path in root.rglob("*.py"):
+    if "tests" in path.parts:
+      continue
+    text = path.read_text()
+    assert "readNetFromONNX" not in text and "DNN_TARGET_CPU" not in text, path
+  assert not (root / "run12" / "runtime.py").exists()
+
+
+def test_run12_asset_is_the_default_and_has_its_own_identity():
   ft = inference.FT_MODEL_PATH
   assert ft.is_file()
   raw = ft.read_bytes()
@@ -203,11 +202,9 @@ def test_run12_asset_is_the_default_and_loads_under_its_own_identity():
   assert hashlib.sha256(raw).hexdigest() == inference.FT_MODEL_SHA256
   assert inference.known_models()[inference.FT_MODEL_SHA256] == inference.FT_MODEL_SIZE_BYTES
   assert inference.default_model_path() == ft == inference.DEFAULT_MODEL_PATH
-  cv2 = FakeCV2(FakeNet())
-  model = inference.VASMInference(ft, cv2_module=cv2)
+  model, links = scorer(ft)
   assert model.load()
-  assert model.loaded_sha256 == inference.FT_MODEL_SHA256
-  assert cv2.dnn.loaded == raw
+  assert model.loaded_sha256 == inference.FT_MODEL_SHA256 == links[0].digest
 
 
 def test_default_falls_back_to_stock_without_run12(tmp_path, monkeypatch):
@@ -218,4 +215,4 @@ def test_default_falls_back_to_stock_without_run12(tmp_path, monkeypatch):
 def test_run12_identity_does_not_admit_other_bytes_of_its_size(tmp_path):
   path = tmp_path / "model.onnx"
   path.write_bytes(b"x" * inference.FT_MODEL_SIZE_BYTES)
-  assert not inference.VASMInference(path, cv2_module=FakeCV2(FakeNet())).load()
+  assert not scorer(path)[0].load()
