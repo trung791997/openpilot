@@ -31,6 +31,11 @@ J_CRUISE_BP = [0., 10.0, 25., 40.]
 A_CRUISE_MIN = -0.5
 A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
+# comma openpilot 1.0 Autospeed (RELEASES.md 1.0; selfdrive/controls/lib/longitudinal_planner.py): the model's e2e target is
+# always one of the candidates in the min() with the MPC and cruise targets, so the set speed is a maximum. There is no chill/
+# experimental split on this planner, so every place the stock planner used to ask experimentalMode "is e2e taken?" answers
+# this constant. The StarPilot planner (selfdrive/controls/lib/longitudinal_planner.py) does not read it.
+AUTOSPEED = True
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN,
@@ -138,7 +143,7 @@ class LongitudinalPlanner:
     now_ns = time.monotonic_ns() if now_ns is None else now_ns
     faster_takeoffs = self.lead_takeoff_port.sample(self.CP, sm, now_ns) if self.lead_takeoff_port is not None else False
     steer_angle_without_offset = sm['carState'].steeringAngleDeg - sm['vehicleParameters'].angleOffsetDeg
-    takeoff = (bool(sm['selfdriveState'].experimentalMode), v_ego, steer_angle_without_offset, self.CP) if faster_takeoffs else None
+    takeoff = (AUTOSPEED, v_ego, steer_angle_without_offset, self.CP) if faster_takeoffs else None
     personality = sm['selfdriveState'].personality
     v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
@@ -232,7 +237,8 @@ class LongitudinalPlanner:
       bosch_a_mpc['follow_seconds'] = gap_follow
     if self.bosch_a_model_leads is not None:
       human_following, human_acceleration, qualified_model_leads, clock_ns = self.bosch_a_human
-      human_accel_base = ACCEL_MAX if sm['selfdriveState'].experimentalMode else human_acceleration.get_max_accel(v_ego)
+      # Not part of commaai 1.0 (fork-only): kept on its chill base under Autospeed, so the HumanAcceleration cap still applies.
+      human_accel_base = human_acceleration.get_max_accel(v_ego)
       model = qualified_model_leads(sm, clock_ns(), self.bosch_a_model_leads)
       bosch_a_mpc['lead_paths'] = human_following.upstream_lead_paths(model, sm['radarState'], self.mpc.x0[1])
       if human_acceleration.applies(personality):
@@ -293,15 +299,14 @@ class LongitudinalPlanner:
     # ahead is clear; no gas override involved. curve_offset is the Curve Speed offset already inside the e2e target.
     # With the SetSpeedAssist param on (default off) Set Speed Assist replaces Accel Boost, which then does not run. Off, and
     # with no lift left to ease out, this is exactly the Accel Boost call.
-    # is_e2e: the e2e candidate is taken below only in experimentalMode (deliberate deviation from commaai #39097, which
-    # always includes it; owner decision 2026-12-09), so chill never follows the model;
+    # is_e2e: the e2e candidate is always taken below (Autospeed, commaai 1.0), so the model is always followed;
     # a_mpc: the MPC candidate above at the planner's action time;
     # v_target: v_cruise after the ceiling.
     unboosted_e2e = output_a_target_e2e
     output_a_target_e2e, self.set_speed_assist_active = set_speed_assist_candidate(
       self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
       a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
-      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
+      is_e2e=AUTOSPEED, reset_state=bool(reset_state),
       lead_gate=self.boost_lead_gate, curve_offset=curve_offset)
     self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(output_a_target_e2e - unboosted_e2e)
 
@@ -315,8 +320,9 @@ class LongitudinalPlanner:
         driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed))
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
-    # Deliberate deviation from commaai #39097 (e2e always in the min): chill gating kept, owner decision 2026-12-09.
-    if sm['selfdriveState'].experimentalMode:
+    # Autospeed (commaai 1.0): e2e is always in the min, whatever selfdriveState.experimentalMode says. This replaces the
+    # chill gating kept from the owner decision of 2026-12-09.
+    if AUTOSPEED:
       candidates.append((output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e))
     # FORCE STOP PORT 3/4: the committed stop is one more candidate; should_stop at Force Stop's handoff point
     stop_a = force_stop_port.candidate(stop, stop_room, speed=v_ego, prev_accel=float(a_prev), dt=self.dt)
@@ -334,7 +340,7 @@ class LongitudinalPlanner:
       output_a_target, self.output_should_stop = self.lead_takeoff_port.step(
         sm, self.CP, now_ns=now_ns, drive_id=drive_id, target=output_a_target, should_stop=self.output_should_stop,
         faster_takeoffs=faster_takeoffs, v_ego=v_ego, v_cruise=v_cruise, steer_angle=steer_angle_without_offset,
-        experimental=bool(sm['selfdriveState'].experimentalMode), ceiling=takeoff_ceiling,
+        experimental=AUTOSPEED, ceiling=takeoff_ceiling,
         base_cap=ACCEL_MAX, mpc_accel=output_a_target_mpc, follow_seconds=float(self.mpc.params[0, 4]),
         reset_state=bool(reset_state), fcw=bool(self.fcw), allow_throttle=bool(self.allow_throttle),
         curve_offset=curve_offset, solution_status=self.mpc.solution_status)

@@ -23,7 +23,7 @@ class EndLoop(Exception):
 
 
 class TestUpstreamConditional(unittest.TestCase):
-  def run_loop(self, *, safe=False, stale=False, clocks=True, replay=False):
+  def run_loop(self, *, safe=False, stale=False, clocks=True, replay=False, apply_mode=True):
     directory = self.enterContext(tempfile.TemporaryDirectory())
     params = Params(directory)
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC_BOSCH)
@@ -99,7 +99,8 @@ class TestUpstreamConditional(unittest.TestCase):
           model_ns=sm.logMonoTime['modelV2'], car_state_ns=sm.logMonoTime['carState'], authority=not stale,
           stock_experimental=False, choice=ModeChoice.CEM, settings_fingerprint=settings_fingerprint(settings.current))
         results.append((sm.tick, result))
-        sm.experimental = result.experimental
+        if apply_mode:  # apply_mode=False: CEM's accepted mode is never fed back, i.e. CEM off for the same scene
+          sm.experimental = result.experimental
 
     def subscribe(services, **kwargs):
       subscriptions.extend(services)
@@ -124,20 +125,24 @@ class TestUpstreamConditional(unittest.TestCase):
     self.assertEqual(len(statuses), 100)
     self.assertTrue(any(tick < 50 and result.accepted and result.experimental for tick, result in results))
     self.assertTrue(any(tick > 70 and result.accepted and not result.experimental for tick, result in results))
-    self.assertTrue(any(str(plan.longitudinalPlanSource) == 'e2e' for plan in plans[:50]))
-    self.assertFalse(any(str(plan.longitudinalPlanSource) == 'e2e' for plan in plans[75:]))
+    # Autospeed (commaai 1.0): the e2e candidate is always in the stock planner's min, so the plan source no longer follows
+    # Conditional Experimental Mode, which is inert there. What CEM still controls is its accepted mode, tested above; the
+    # stock plan must not depend on it: same sources with CEM applied and with CEM off, for identical inputs.
+    self.assertTrue(any(result.experimental for _, result in results))
+    _, _, plans_cem_off, _ = self.run_loop(apply_mode=False)
+    self.assertEqual(len(plans_cem_off), len(plans))
+    self.assertEqual([str(plan.longitudinalPlanSource) for plan in plans],
+                     [str(plan.longitudinalPlanSource) for plan in plans_cem_off])
 
   def test_stale_sources_never_produce_accepted_override(self):
     results, statuses, plans, _ = self.run_loop(stale=True)
     self.assertEqual(len(statuses), 100)
     self.assertFalse(any(result.accepted for _, result in results))
-    self.assertFalse(any(str(plan.longitudinalPlanSource) == 'e2e' for plan in plans))
 
   def test_safe_mode_retains_upstream_without_conditional_transport(self):
     results, statuses, plans, subscriptions = self.run_loop(safe=True)
     # slcState is now also published by the SLC port; what must stay false is any conditional proposal being accepted.
     self.assertFalse(any(result.accepted or result.experimental for _, result in results))
-    self.assertFalse(any(str(plan.longitudinalPlanSource) == 'e2e' for plan in plans))
     self.assertNotIn('deviceState', subscriptions)
     self.assertEqual(len(plans), 100)
 
@@ -145,14 +150,12 @@ class TestUpstreamConditional(unittest.TestCase):
     results, statuses, plans, _ = self.run_loop(clocks=False)
     # slcState is now also published by the SLC port; what must stay false is any conditional proposal being accepted.
     self.assertFalse(any(result.accepted or result.experimental for _, result in results))
-    self.assertFalse(any(str(plan.longitudinalPlanSource) == 'e2e' for plan in plans))
     self.assertEqual(len(plans), 100)
 
   def test_replay_never_invents_live_clock_permission(self):
     results, statuses, plans, _ = self.run_loop(replay=True)
     # slcState is now also published by the SLC port; what must stay false is any conditional proposal being accepted.
     self.assertFalse(any(result.accepted or result.experimental for _, result in results))
-    self.assertFalse(any(str(plan.longitudinalPlanSource) == 'e2e' for plan in plans))
     self.assertEqual(len(plans), 100)
 
 
