@@ -50,7 +50,8 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 LaneChangeState = log.LaneChangeState
 
 PARAM = "SetSpeedAssist"
-# Add Extra Boost (encouragement.KEY): the two never run together, so either one on alone is what applies.
+# Add Extra Boost (encouragement.KEY): the two never run together. If both read on (set by hand; the UI turns one off when the
+# other is turned on), Set Speed Assist wins and Add Extra Boost is inert on both planners (encouragement.NudgePreferences).
 EXTRA_BOOST_PARAM = "ConvergeToSetSpeed"
 # How often the controller re-reads PARAM (zoompilot: 3 s).
 PARAMS_UPDATE_PERIOD = 1.0  # s
@@ -156,12 +157,12 @@ class SetSpeedAssistController:
       self.enabled = self._read_enabled()
 
   def _read_enabled(self) -> bool:
-    """The setting, off when unset, unreadable, unknown to a params library built before the key existed, or while
-    Add Extra Boost is on (the two are mutually exclusive)."""
+    """The setting, off when unset, unreadable or unknown to a params library built before the key existed. Add Extra Boost
+    does not gate it: when both read on, this wins and Add Extra Boost is the one that stays off."""
     try:
       if self.params is None:
         self.params = Params()
-      return bool(self.params.get_bool(PARAM)) and not self.params.get_bool(EXTRA_BOOST_PARAM)
+      return bool(self.params.get_bool(PARAM))
     except Exception:
       return False
 

@@ -2,6 +2,7 @@
 
 import math
 
+from openpilot.common.constants import CV
 from opendbc.car.gm.values import NO_ACC_BOLT_CAR, is_bolt_pedal_profile
 from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY
 from openpilot.starpilot.saved_source import read_saved
@@ -47,6 +48,13 @@ FAST_RECOVERY_MAX_LATERAL_ACCEL = .8
 CONVERGENCE_MAX_LATERAL_ACCEL = 2.0
 DISTANT_LEAD_MIN_GAP = 60.0
 DISTANT_LEAD_LOOKAHEAD = 10.0
+
+
+def road_lateral_accel(cp, v_ego, steer_angle_without_offset):
+  """Lateral acceleration (m/s^2) of the measured steering angle; infinite (never steady) without a usable steer ratio/wheelbase.
+  Both planners hand this to Encouragement.update(lateral_accel=)."""
+  return (v_ego ** 2 * steer_angle_without_offset * CV.DEG_TO_RAD / (cp.steerRatio * cp.wheelbase)
+          if cp.steerRatio > 0 and cp.wheelbase > 0 else math.inf)
 
 
 def opening_lead(lead, target_speed, follow_seconds):

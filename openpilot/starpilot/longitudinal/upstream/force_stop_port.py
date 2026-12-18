@@ -69,7 +69,8 @@ def resume_floor(plan, a_e2e: float, *, speed: float, v_cruise: float, reset_sta
   return a_e2e
 
 
-def companion(plan_send, plan, *, drive_id: int, distance_braking: bool, planner_cruise_speed: float | None = None):
+def companion(plan_send, plan, *, drive_id: int, distance_braking: bool, planner_cruise_speed: float | None = None,
+              extra_boost_mps2: float = 0.0):
   """The OP planner's starpilotLongitudinalPlan: the force-stop fields from the port's plan, everything else default.
 
   The StarPilot planner publishes this companion to its longitudinalPlan (selfdrive/controls/lib/longitudinal_planner.py
@@ -80,6 +81,9 @@ def companion(plan_send, plan, *, drive_id: int, distance_braking: bool, planner
 
   planner_cruise_speed (m/s) is the OP planner's final cruise target (planner.py update(): set speed, ceiling, forceDecel 0,
   Force Stop); when finite it fills plannerCruiseSpeed and sets plannerCruiseSpeedValid, which ICBM reads as its lead-free cap.
+
+  extra_boost_mps2 (m/s^2) fills extraBoostMps2, which the onroad badge reads (upstream/extra_boost_port.py); 0 when Add Extra Boost
+  added nothing, the schema default.
   """
   import openpilot.cereal.messaging as messaging
   msg = messaging.new_message('starpilotLongitudinalPlan')
@@ -96,6 +100,8 @@ def companion(plan_send, plan, *, drive_id: int, distance_braking: bool, planner
   if planner_cruise_speed is not None and math.isfinite(planner_cruise_speed) and planner_cruise_speed >= 0.0:
     hold.plannerCruiseSpeed = float(planner_cruise_speed)
     hold.plannerCruiseSpeedValid = True
+  if math.isfinite(extra_boost_mps2) and extra_boost_mps2 > 0.0:
+    hold.extraBoostMps2 = float(extra_boost_mps2)
   return msg
 
 

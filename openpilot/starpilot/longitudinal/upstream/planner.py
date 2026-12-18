@@ -23,7 +23,7 @@ from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpee
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
 from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downhill_speed_error
-from openpilot.starpilot.longitudinal.upstream import force_stop_port
+from openpilot.starpilot.longitudinal.upstream import extra_boost_port, force_stop_port
 from openpilot.starpilot.longitudinal.lead_takeoff_op import (TAKEOFF_ACCEL_MAX, TAKEOFF_TOTAL_BP, TAKEOFF_TOTAL_MAX,
                                                               takeoff_cap)
 
@@ -60,6 +60,8 @@ def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_
 
 
 class LongitudinalPlanner:
+  extra_boost_mps2 = 0.0  # EXTRA BOOST PORT: class default, so a planner built without __init__ (tests) publishes none
+
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, developer_tuning=None, bosch_a=None, lead_takeoff=None):
     self.CP = CP
     tuning = developer_tuning or {}
@@ -103,6 +105,8 @@ class LongitudinalPlanner:
     self.accel_boost_added = 0.0  # what the boost added to the e2e target this frame; published as accelBoost
     self.set_speed_assist = SetSpeedAssistController(dt=dt)
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
+    self.extra_boost_state = extra_boost_port.Encouragement()  # EXTRA BOOST PORT; steps only with extra_boost=True from extra_boost_port
+    self.extra_boost_mps2 = 0.0  # what Add Extra Boost added to the final target this frame; published as extraBoostMps2
     # ---- end BOSCH-A HOOK ----
     self.fcw = False
     self.dt = dt
@@ -141,7 +145,7 @@ class LongitudinalPlanner:
 
   def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None, now_ns: int | None = None, drive_id: int = 0,
              wheel_coast=None, lane_change_policy=None,
-             lead_approach_key: LeadApproachKey | None = None):
+             lead_approach_key: LeadApproachKey | None = None, extra_boost: bool = False):
     v_ego = sm['carState'].vEgo
     now_ns = time.monotonic_ns() if now_ns is None else now_ns
     faster_takeoffs = self.lead_takeoff_port.sample(self.CP, sm, now_ns) if self.lead_takeoff_port is not None else False
@@ -178,6 +182,7 @@ class LongitudinalPlanner:
     # ---- WHEEL COAST PORT (wheel_coast_port.py): wheel_coast is None unless the port is on, and then nothing below runs. The same
     # CoastPlan the StarPilot planner takes: a speed ceiling lowers v_cruise, force_decel zeroes it, brake_floor sets the cruise
     # acceleration floor (forceDecel's deeper floor still wins). ----
+    coast_blocked = False  # EXTRA BOOST PORT: Add Extra Boost stays out of wheel coast's force decel, pulse and brake floor
     if wheel_coast is not None:
       owner, wheel_params = wheel_coast
       pulse_lead = any(lead.present and (v_ego - lead.vLead > 0.5 or lead.aLeadK < -0.4 or lead.dRel < max(18.0, 2.0 * v_ego))
@@ -189,6 +194,7 @@ class LongitudinalPlanner:
         v_cruise = min(v_cruise, coast_plan.speed_ceiling_mps)
       if coast_plan.force_decel:
         v_cruise = 0.0
+      coast_blocked = bool(coast_plan.force_decel or coast_plan.pulse_coasting or coast_plan.brake_floor is not None)
       if coast_plan.brake_floor is not None:
         a_cruise_min = coast_plan.brake_floor
         if sm['controlsState'].forceDecel:
@@ -323,6 +329,31 @@ class LongitudinalPlanner:
       lead_gate=self.boost_lead_gate, curve_offset=curve_offset)
     self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(output_a_target_e2e - unboosted_e2e)
 
+    # ---- EXTRA BOOST PORT (extra_boost_port.py): extra_boost is False unless the saved Add Extra Boost is on (and SetSpeedAssist is
+    # off) and the port is hosted; then nothing below runs when it is False. Same Encouragement.update call as the StarPilot planner
+    # (converge=True, default scale) on the model's own e2e accel (unboosted_e2e, which only equals the raw model while no curve
+    # offset is applied, and the port is blocked while one is); its result joins the e2e candidate as max(candidate, encouraged),
+    # exactly where the StarPilot planner takes max(manual_model, encouraged_model). Encouragement returns at most min(MPC, cruise)
+    # while it boosts and the model's accel otherwise, so the e2e candidate is only ever raised, and the min() below still
+    # applies every other candidate. Set Speed Assist on (or still easing its lift out) makes this inert: it wins. ----
+    extra_active = bool(extra_boost) and not self.set_speed_assist_active
+    extra_blocked, encouraged_model, without_extra_boost = True, None, output_a_target_e2e
+    if extra_active:
+      extra_blocked = extra_boost_port.blocked(
+        sm, drive_id=drive_id, reset_state=bool(reset_state), fcw=bool(self.fcw), allow_throttle=bool(self.allow_throttle),
+        should_stop=bool(output_should_stop_mpc or output_should_stop_e2e or cruise_should_stop),
+        solution_ok=self.mpc.solution_status == 0, curve_offset=curve_offset, stop=stop,
+        downhill=downhill_error is not None, coast_blocked=coast_blocked)
+      encouraged_model = extra_boost_port.step(
+        self.extra_boost_state, sm, self.CP, now_ns=now_ns, drive_id=drive_id, dt=self.dt, v_ego=v_ego, v_cruise=v_cruise,
+        steer_angle=steer_angle_without_offset, model_accel=unboosted_e2e, mpc_accel=output_a_target_mpc,
+        cruise_accel=self.a_cruise, follow_seconds=float(self.mpc.params[0, 4]),
+        uncapped=ceiling.effective_mps is None, slc_limited=ceiling.effective_mps is not None, is_blocked=extra_blocked)
+      output_a_target_e2e = max(output_a_target_e2e, encouraged_model)
+    elif self.extra_boost_state.drive_id is not None:
+      self.extra_boost_state = extra_boost_port.Encouragement()  # off, or Set Speed Assist took over: no boost carries over
+    # ---- end EXTRA BOOST PORT ----
+
     # Stock Brake Feel depth cap on the lead MPC candidate only (no need floor here; the build rate is in step()); d2 t1297.6 red-light let-off, 2026-11-15
     lead_a = output_a_target_mpc
     if self.bosch_a_long is not None:
@@ -343,6 +374,7 @@ class LongitudinalPlanner:
       candidates.append((stop_a, LongitudinalPlanSource.cruise, False))
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
+    extra_boost_ceiling = min(encouraged_model, output_a_target) if encouraged_model is not None else 0.0  # EXTRA BOOST PORT
     self.output_should_stop = bool(stop is not None and stop.should_stop) or any(should_stop for _, _, should_stop in candidates)
     if self.lead_takeoff_port is not None and self.lead_takeoff_port.enabled:
       # Faster Lead Takeoff (the StarPilot planner's takeoff site, longitudinal_planner.py:755-773): floor the final
@@ -393,6 +425,9 @@ class LongitudinalPlanner:
       if self.tuning_accel_ceiling is not None:
         clip_ceiling = min(clip_ceiling, self.tuning_accel_ceiling)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, 0. if downhill_error is not None else clip_ceiling)
+    self.extra_boost_mps2 = extra_boost_port.badge(
+      active=extra_active, is_blocked=extra_blocked, should_stop=bool(self.output_should_stop), output=float(self.output_a_target),
+      ceiling=float(extra_boost_ceiling), floor=float(without_extra_boost))
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 
@@ -425,4 +460,5 @@ class LongitudinalPlanner:
       drive_id, distance_braking = starpilot_plan
       pm.send('starpilotLongitudinalPlan',
               force_stop_port.companion(plan_send, self.force_stop_plan, drive_id=drive_id, distance_braking=distance_braking,
-                                        planner_cruise_speed=self.planner_cruise_speed))
+                                        planner_cruise_speed=self.planner_cruise_speed,
+                                        extra_boost_mps2=self.extra_boost_mps2))

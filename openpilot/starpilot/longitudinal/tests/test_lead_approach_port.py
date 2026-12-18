@@ -198,7 +198,7 @@ class PortWiringTests(unittest.TestCase):
       self.assertIn(service, names)
     self.assertIn("lead_approach_port.create(params, CP, icbm=icbm_planner)", source)
     self.assertIn("lead_approach_key=lead_approach_key", source)
-    self.assertIn("lead_approach is not None) and", source)  # deviceState is subscribed for the key
+    self.assertIn("lead_approach is not None", source)  # deviceState is subscribed for the key (also for Extra Boost)
 
   def test_the_setting_is_no_longer_starpilot_only(self):
     self.assertNotIn('LeadApproachBuffer', sp_planner_only.SP_ONLY_KEYS)

@@ -44,20 +44,24 @@ def test_downhill_stays_available_with_the_upstream_planner_while_sp_only_rows_g
 
   owner, upstream = rows(False)
   assert upstream[KEY].available and upstream[KEY].reason != NOTE
-  assert not upstream['ConvergeToSetSpeed'].available and upstream['ConvergeToSetSpeed'].reason == NOTE
-  assert not owner.apply(FeatureSettingsRequest('ConvergeToSetSpeed', upstream['ConvergeToSetSpeed'].source, 'On',
+  # Add Extra Boost runs on the upstream planner too (upstream/extra_boost_port.py); Custom Personalities is still StarPilot-only
+  assert upstream['ConvergeToSetSpeed'].available and upstream['ConvergeToSetSpeed'].reason != NOTE
+  assert not upstream['CustomPersonalities'].available and upstream['CustomPersonalities'].reason == NOTE
+  assert not owner.apply(FeatureSettingsRequest('CustomPersonalities', upstream['CustomPersonalities'].source, 'On',
                                                 vehicle_fingerprint='TEST_CAR'))
   enable = row_change(upstream[KEY])
   assert enable is not None and owner.apply(enable)
   assert rows(False)[1][SURPLUS_KEY].available
   _, starpilot = rows(True)
   assert starpilot['ConvergeToSetSpeed'].available and starpilot['ConvergeToSetSpeed'].reason != NOTE
+  assert starpilot['CustomPersonalities'].reason != NOTE
   # alpha-long greying combines independently: a factory-cruise car keeps its own alpha-long reason on ForceStops on either planner,
   # and the upstream planner still greys its StarPilot-only rows with the planner note
   for selected in (False, True):
     by_key = rows(selected, system_long=False)[1]
     assert 'factory cruise' in by_key['ForceStops'].reason and by_key['ForceStops'].reason != NOTE
+    assert by_key['ConvergeToSetSpeed'].reason != NOTE
     if selected:
-      assert by_key['ConvergeToSetSpeed'].reason != NOTE
+      assert by_key['CustomPersonalities'].reason != NOTE
     else:
-      assert by_key['ConvergeToSetSpeed'].reason == NOTE
+      assert by_key['CustomPersonalities'].reason == NOTE
