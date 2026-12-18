@@ -18,7 +18,7 @@ from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.feature_runtime import requested as feature_requested
 from openpilot.starpilot.speed_limits.vision.observation import clock_pair_ns
-from openpilot.starpilot.spot_monitor.backend import BackendSelector, CarryOver, DspLoader
+from openpilot.starpilot.spot_monitor.backend import BackendSelector, CarryOver, DspLoader, JetsonWatch
 from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH, VASMInference
 from openpilot.starpilot.spot_monitor.jetson_link import JETSON_INTERVAL_NS
 from openpilot.starpilot.spot_monitor.policy import Annotation, WarningPolicy, WarningState, crop_for_side
@@ -233,6 +233,7 @@ class VASMRuntime:
     self.loader = DspLoader(model_factory, model_path, clock=mono_clock, threaded=dsp_threaded)
     self._reported_load_failures = 0
     self.selector = BackendSelector()
+    self.jetson_watch = JetsonWatch()  # ready-but-silent counts as not ready; return to run12 after a silent spell
     self.carry = CarryOver()
     self.camera_display: tuple[bool, bool, float, float] | None = None  # the last published camera-only verdict
     self.session = uuid.uuid4().hex
@@ -471,11 +472,14 @@ class VASMRuntime:
         self._reset("stale", now_ns)
         return None
       if failed:
+        self.jetson_watch.note_failure()
         # The Jetson did not answer (timeout, busy, yielding): no decision from this frame. Never a local inference;
         # the hold/switch rule in _choose_backend decides what a Jetson that stays away means.
         self._diagnostic(self.mono_clock(), "stale", "jetson_no_answer", detail=getattr(self.jetson, "last_error", ""),
                          side=side)
         return None
+      if backend == "run12":
+        self.jetson_watch.note_score(now_ns)
       self.messages.update(0)
       saved_current = self._settings_current()
       after = self.pair_clock()
@@ -562,8 +566,8 @@ class VASMRuntime:
       self.jetson.poll()  # the link only opens (and learns the Jetson's hello) when something polls or asks it
 
   def _choose_backend(self, now_ns: int) -> str | None:
-    up = self.jetson is not None and bool(self.jetson.ready())
     previous = self.selector.backend
+    up = self.jetson is not None and self.jetson_watch.usable(now_ns, bool(self.jetson.ready()), previous)
     backend, changed = self.selector.choose(now_ns, up)
     if changed is not None:
       self._switch(previous, backend, now_ns, changed)
@@ -572,6 +576,8 @@ class VASMRuntime:
   def _switch(self, previous: str | None, backend: str, now_ns: int, reason: str) -> None:
     """Make backend the active one: its policy starts clean, and a warning that was active at this instant stays
     asserted (carry) until the new backend asserts that side itself or CARRY_NS passes. Nothing else is asserted."""
+    if backend == "run12":
+      self.jetson_watch.note_selected(now_ns)
     shown = self.camera_display
     self.carry.clear()
     if previous is not None and self.status == "valid" and shown is not None:

@@ -31,6 +31,7 @@ class FakeJetson:
 
   def __init__(self, ready=False, score=0.0):
     self.is_ready, self.score = ready, score
+    self.answers = True  # False: ready() holds (fresh hellos) but no inference ever returns a score
     self.loaded_sha256 = RUN12_SHA
     self.last_error = ""
     self.polls = 0
@@ -45,7 +46,7 @@ class FakeJetson:
   def infer_nv12(self, frame, *, width, height, annotation, side):
     assert frame.shape == (width * 0 + height * 3 // 2, width) and frame.dtype == np.uint8
     self.requests.append(side)
-    return self.score if self.is_ready else None
+    return self.score if self.is_ready and self.answers else None
 
 
 class DspModel(Model):
@@ -213,6 +214,90 @@ def test_a_dropped_jetson_gives_no_decision_for_two_seconds_then_the_dsp_model(t
   event = rig.tick(advance_ms=100)  # 2.0 s of not ready
   assert rig.runtime.backend == "dsp" and event is not None and event.status == "valid"
   assert event.model_sha256 == rig.model.loaded_sha256 and rig.model.inferences == 1
+
+
+def until_dsp(rig, seconds=5):
+  for _ in range(seconds * 10):
+    rig.tick(advance_ms=100)
+    if rig.runtime.backend == "dsp":
+      return
+  raise AssertionError("never fell back to the DSP model")
+
+
+def test_a_ready_but_silent_jetson_gives_no_decision_for_about_three_seconds_then_the_dsp_model(tmp_path):
+  jetson = FakeJetson(ready=True)
+  jetson.answers = False
+  rig = Rig(tmp_path, jetson=jetson)
+  start = rig.clock[0]
+  rig.tick(advance_ms=0)  # run12 is selected here and asks the Jetson: no score
+  assert rig.runtime.backend == "run12"
+  published = len(rig.events)
+  event = None
+  for _ in range(40):  # no camera decision at all while it is silent or on hold; then the DSP model decides
+    event = rig.tick(advance_ms=100)
+    if event is not None:
+      break
+  assert event is not None
+  waited = (rig.clock[0] - start) / S
+  assert 2.9 <= waited <= 3.2 and rig.runtime.backend == "dsp"  # 1 s silent + the 2 s hold
+  assert len(jetson.requests) <= 6 and rig.model.inferences == 1  # it stopped being asked when it was given up on
+  assert event.status == "valid" and event.model_sha256 == rig.model.loaded_sha256
+  assert [e.status for e in rig.events[published:]] == ["unavailable", "valid"]
+
+
+def test_a_silent_jetson_is_not_run12_again_until_it_has_been_ready_for_five_seconds_and_then_scores(tmp_path):
+  jetson = FakeJetson(ready=True, score=0.0)
+  jetson.answers = False
+  rig = Rig(tmp_path, jetson=jetson)
+  until_dsp(rig)
+  rig.tick(advance_ms=100)
+  jetson.answers = True  # the Jetson recovers, but only ready() is visible to the selector
+  jetson.is_ready = False
+  rig.tick(advance_ms=100)
+  jetson.is_ready = True
+  begin = rig.clock[0]
+  while rig.clock[0] - begin < 4_900_000_000:
+    event = rig.tick(advance_ms=100)
+    assert rig.runtime.backend == "dsp" and event is not None  # the DSP keeps deciding meanwhile
+  inferences = rig.model.inferences
+  event = None
+  for _ in range(4):
+    event = rig.tick(advance_ms=100)
+    if rig.runtime.backend == "run12":
+      break
+  assert rig.runtime.backend == "run12" and event is not None and event.model_sha256 == RUN12_SHA
+  assert 5.0 <= (rig.clock[0] - begin) / S <= 5.4 and rig.model.inferences >= inferences
+  for _ in range(15):  # it scores now, so it is not silent again
+    assert rig.tick(advance_ms=200) is not None and rig.runtime.backend == "run12"
+
+
+def test_ready_flapping_on_the_dsp_after_a_silent_jetson_restarts_the_five_seconds(tmp_path):
+  jetson = FakeJetson(ready=True)
+  jetson.answers = False
+  rig = Rig(tmp_path, jetson=jetson)
+  until_dsp(rig)
+  jetson.answers = True
+  for _ in range(40):  # 4 s ready
+    rig.tick(advance_ms=100)
+  jetson.is_ready = False
+  rig.tick(advance_ms=100)
+  jetson.is_ready = True
+  for _ in range(45):  # 4.5 s more: 4 + blip + 4.5 would pass 5 s if the blip did not restart the count
+    rig.tick(advance_ms=100)
+    assert rig.runtime.backend == "dsp"
+  for _ in range(10):
+    rig.tick(advance_ms=100)
+  assert rig.runtime.backend == "run12"
+
+
+def test_a_camera_that_sends_no_frames_does_not_make_a_ready_jetson_silent(tmp_path):
+  jetson = FakeJetson(ready=True)
+  rig = Rig(tmp_path, jetson=jetson)
+  assert rig.tick() is not None
+  for _ in range(40):  # 4 s without a frame: nothing was asked of the Jetson
+    rig.tick(advance_ms=100, frame=False)
+  assert rig.runtime.backend == "run12"
+  assert rig.tick(advance_ms=100) is not None and rig.model.inferences == 0
 
 
 def test_a_jetson_flap_shorter_than_the_hold_never_reaches_the_dsp_model(tmp_path):

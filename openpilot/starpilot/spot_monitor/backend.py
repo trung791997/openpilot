@@ -15,6 +15,8 @@ from openpilot.starpilot.spot_monitor.policy import WarningState
 DSP_BACKOFF_NS = tuple(seconds * 1_000_000_000 for seconds in (5, 10, 20, 40, 60))  # retries after a failed DSP load
 LOADER_JOIN_S = 2.0
 JETSON_HOLD_NS = 2_000_000_000  # the Jetson must stay not ready this long before V-ASM falls back to the DSP model
+JETSON_SILENT_NS = 1_000_000_000  # a ready Jetson that returns no score this long while run12 is selected counts as not ready
+JETSON_RETURN_NS = 5_000_000_000  # after that, the Jetson must be continuously ready this long on the DSP before run12 returns
 CARRY_NS = 1_000_000_000  # a warning active at a backend switch stays asserted at most this long
 
 
@@ -157,6 +159,57 @@ class BackendSelector:
   def _set(self, backend: str, reason: str) -> tuple[str, str]:
     self.backend, self.down_since_ns = backend, None
     return backend, reason
+
+
+class JetsonWatch:
+  """Turns "ready but silent" into "not ready" for the BackendSelector (the selector itself is unchanged).
+
+  While run12 is selected, a Jetson that reports ready() but whose inferences keep returning no score for silent_ns
+  (counted from the last score, or from the selection) is not usable; the selector's normal hold then applies, so the
+  DSP takes over about silent_ns + hold_ns later. Only a Jetson that was actually asked and failed counts as silent
+  (a camera that sends no frames is not the Jetson's fault), and a not-ready spell, which the hold already covers, or
+  a long gap between checks restarts the count.
+
+  Once a silent Jetson has been given up, run12 returns only after ready() has been continuously true for return_ns on
+  the DSP: probing with a real inference would cost the DSP path a crop and a blocking wait (JetsonLink.infer blocks up
+  to REPLY_TIMEOUT_S on the tick thread), so ready() is the only signal used. A Jetson that was merely not ready
+  returns on its first ready check, as before. Nothing here runs a model."""
+
+  def __init__(self, silent_ns: int = JETSON_SILENT_NS, return_ns: int = JETSON_RETURN_NS):
+    self.silent_ns, self.return_ns = silent_ns, return_ns
+    self.ref_ns: int | None = None  # last score, selection, not-ready check or restart of the count
+    self.failed = False  # an inference was asked of the Jetson and returned nothing since ref_ns
+    self.silent = False
+    self.distrust = False  # a silent Jetson was given up on: demand return_ns of continuous ready to come back
+    self.ready_since_ns: int | None = None
+    self.last_check_ns: int | None = None
+
+  def note_selected(self, now_ns: int) -> None:
+    self.ref_ns, self.failed, self.silent, self.distrust, self.last_check_ns = now_ns, False, False, False, None
+
+  def note_score(self, now_ns: int) -> None:
+    self.ref_ns, self.failed, self.distrust = now_ns, False, False
+
+  def note_failure(self) -> None:
+    self.failed = True
+
+  def usable(self, now_ns: int, ready: bool, backend: str | None) -> bool:
+    """What the selector should be told about the Jetson: ready, and not silent / not still distrusted."""
+    if backend == "run12":
+      previous, self.last_check_ns = self.last_check_ns, now_ns
+      if not ready or self.ref_ns is None or (previous is not None and now_ns - previous > self.silent_ns and not self.silent):
+        self.ref_ns, self.failed, self.silent = now_ns, False, False
+      elif self.failed and not self.silent and now_ns - self.ref_ns >= self.silent_ns:
+        self.silent = self.distrust = True
+        self.ready_since_ns = None
+      return ready and not self.silent
+    self.last_check_ns = None
+    if not ready:
+      self.ready_since_ns = None
+      return False
+    if self.ready_since_ns is None:
+      self.ready_since_ns = now_ns
+    return not self.distrust or now_ns - self.ready_since_ns >= self.return_ns
 
 
 class CarryOver:

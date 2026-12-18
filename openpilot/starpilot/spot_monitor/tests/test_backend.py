@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from openpilot.starpilot.spot_monitor.backend import BackendSelector, CarryOver, DspLoader
+from openpilot.starpilot.spot_monitor.backend import BackendSelector, CarryOver, DspLoader, JetsonWatch
 from openpilot.starpilot.spot_monitor.policy import WarningState
 
 S = 1_000_000_000
@@ -270,3 +270,80 @@ def test_nothing_inactive_is_ever_carried():
   assert carry.sides == {}
   quiet = state()
   assert carry.apply(quiet, 1) == quiet
+
+
+# ---- JetsonWatch: a ready Jetson that returns no score ---------------------------------------------------------
+
+def silent_run12(watch, selector, start_ns=0, until_ns=10 * S, step_ns=S // 10):
+  """Run12 selected at start_ns on a ready Jetson that never scores; (time the selector says dsp, or None)."""
+  watch.note_selected(start_ns)
+  selector.choose(start_ns, True)
+  for now in range(start_ns, until_ns + 1, step_ns):
+    watch.note_failure()
+    backend, _ = selector.choose(now, watch.usable(now, True, "run12"))
+    if backend == "dsp":
+      return now
+  return None
+
+
+def test_a_ready_but_silent_jetson_is_given_up_after_one_second_plus_the_two_second_hold():
+  watch, selector = JetsonWatch(), BackendSelector()
+  assert silent_run12(watch, selector) == 3 * S
+
+
+def test_the_silence_is_counted_from_the_last_score_not_from_the_selection():
+  watch, selector = JetsonWatch(), BackendSelector()
+  watch.note_selected(0)
+  selector.choose(0, True)
+  for now in range(0, 5 * S, S // 5):  # scoring every 200 ms for 5 s
+    watch.note_score(now)
+    assert watch.usable(now, True, "run12")
+  last = 4_800_000_000
+  watch.note_failure()
+  assert watch.usable(last + S - 1, True, "run12")
+  assert not watch.usable(last + S, True, "run12")
+
+
+def test_one_missed_answer_or_a_silent_camera_is_not_a_silent_jetson():
+  watch = JetsonWatch()
+  watch.note_selected(0)
+  watch.note_score(0)
+  watch.note_failure()
+  assert watch.usable(S // 2, True, "run12")  # a single timeout in a normal cadence
+  watch.note_score(S // 2)
+  assert watch.usable(5 * S, True, "run12")  # nothing was asked for 4.5 s (no camera frames): the Jetson is not blamed
+  assert watch.usable(5 * S + 100, True, "run12")
+
+
+def test_a_not_ready_spell_restarts_the_count_so_the_existing_hold_alone_decides():
+  watch = JetsonWatch()
+  watch.note_selected(0)
+  watch.note_failure()
+  assert not watch.usable(S // 2, False, "run12")
+  assert watch.usable(S, True, "run12")  # back within the hold: not silent, the selector keeps run12
+
+
+def test_a_silent_jetson_comes_back_only_after_five_seconds_of_continuous_ready():
+  watch, selector = JetsonWatch(), BackendSelector()
+  assert silent_run12(watch, selector) == 3 * S
+  t = 3 * S
+  assert selector.choose(t, watch.usable(t, True, "dsp")) == ("dsp", None)  # the 5 s count starts here
+  assert selector.choose(t + 5 * S - 1, watch.usable(t + 5 * S - 1, True, "dsp")) == ("dsp", None)
+  assert selector.choose(t + 5 * S, watch.usable(t + 5 * S, True, "dsp")) == ("run12", "jetson_ready")
+
+
+def test_a_not_ready_blip_on_the_dsp_restarts_the_five_seconds():
+  watch, selector = JetsonWatch(), BackendSelector()
+  silent_run12(watch, selector)
+  t = 3 * S
+  watch.usable(t, True, "dsp")
+  assert not watch.usable(t + 4 * S, False, "dsp")
+  assert not watch.usable(t + 4 * S + 1, True, "dsp")
+  assert not watch.usable(t + 9 * S, True, "dsp")
+  assert watch.usable(t + 9 * S + 1, True, "dsp")
+
+
+def test_a_jetson_that_was_merely_not_ready_still_returns_on_the_first_ready_check():
+  watch, selector = JetsonWatch(), BackendSelector()
+  selector.choose(0, False)
+  assert selector.choose(S, watch.usable(S, True, "dsp")) == ("run12", "jetson_ready")
