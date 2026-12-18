@@ -26,7 +26,7 @@ MODEL_SHA256 = "5d20cdbb457ba18db51a537ee2e305bbe442264b1613956068d473e35d15900d
 # class 1 = car (checked with onnxruntime 2026-10-21). No metadata is embedded in this export.
 FT_MODEL_SIZE_BYTES = 6_151_161
 FT_MODEL_SHA256 = "cf2f2c83b12bae5672e94af8109051f9f03ea9a131157a407c00c332db0eeff1"
-_ASSETS = Path(__file__).resolve().parents[3] / "starpilot/assets/vision_models"
+_ASSETS = Path(__file__).resolve().parents[4] / "starpilot/assets/vision_models"
 STOCK_MODEL_PATH = _ASSETS / "v_asm_model.onnx"
 FT_MODEL_PATH = _ASSETS / "v_asm_model_ft.onnx"
 
