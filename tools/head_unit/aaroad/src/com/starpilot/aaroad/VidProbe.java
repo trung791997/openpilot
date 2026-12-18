@@ -49,6 +49,35 @@ final class VidProbe {
   private static final int W = 800, H = 480;
   private static final long LOG_GAP_MS = 5000, CAPTURE_GAP_MS = 5000, WATCHDOG_MS = 3000;
   private static final int MAX_BAD = 10, PNGS = 3;
+
+  // /data/local/tmp is shell-owned 0771, so the AA app's uid cannot create files there (2026-12-18 car run: all
+  // three PNGs failed with EACCES). Use a file there only if it already exists and is writable (pre-created 0666
+  // by root); otherwise write into this app's own data dir, /data/data/<process>/vidprobe_N.png (pull with su).
+  private static FileOutputStream openPng(int n) throws java.io.IOException {
+    File tmp = new File(String.format(java.util.Locale.US, PNG_FMT, n));
+    if (tmp.exists() && tmp.canWrite()) return new FileOutputStream(tmp);
+    File own = new File("/data/data/" + processName() + "/vidprobe_" + n + ".png");
+    Xlog.log("waa: vidprobe png -> " + own.getPath());
+    return new FileOutputStream(own);
+  }
+
+  private static String processName() {
+    try {
+      byte[] b = new byte[256];
+      java.io.FileInputStream in = new java.io.FileInputStream("/proc/self/cmdline");
+      int len;
+      try {
+        len = in.read(b);
+      } finally {
+        in.close();
+      }
+      int end = 0;
+      while (end < len && b[end] != 0 && b[end] != ':') end++;
+      return new String(b, 0, end, "US-ASCII");
+    } catch (Throwable t) {
+      return "com.mitsubishielectric.ada.app.androidauto";
+    }
+  }
   private static final int EGL_RENDERABLE_TYPE = 0x3040, EGL_OPENGL_ES2_BIT = 4, EGL_CONTEXT_CLIENT_VERSION = 0x3098;
 
   private static boolean installed;
@@ -445,7 +474,7 @@ final class VidProbe {
           }
         }
         Bitmap bm = Bitmap.createBitmap(argb, W, H, Bitmap.Config.ARGB_8888);
-        out = new FileOutputStream(String.format(java.util.Locale.US, PNG_FMT, n));
+        out = openPng(n);
         bm.compress(Bitmap.CompressFormat.PNG, 100, out);
         bm.recycle();
       } catch (Throwable t) {
