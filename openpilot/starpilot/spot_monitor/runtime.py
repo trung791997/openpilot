@@ -259,6 +259,7 @@ class VASMRuntime:
     self._health_sequence, self._health_ns = 0, 0  # results since the last minute summary
     self._crops: dict[str, np.ndarray] = {}
     self.last_side_mono_ns = {"left": 0, "right": 0}
+    self.policy_side_ns = {"left": 0, "right": 0}  # per-backend policy timing (dt); reset at a switch
     self.side_frame_id = {"left": 0, "right": 0}
     self.side_eof_boot_ns = {"left": 0, "right": 0}
     self.status = "disabled"
@@ -309,6 +310,7 @@ class VASMRuntime:
     self.last_processed_ns = 0
     self.last_inference_duration_ns = 0
     self.last_side_mono_ns = {"left": 0, "right": 0}
+    self.policy_side_ns = {"left": 0, "right": 0}  # per-backend policy timing (dt); reset at a switch
     self.side_frame_id = {"left": 0, "right": 0}
     self.side_eof_boot_ns = {"left": 0, "right": 0}
     self.status = status
@@ -458,7 +460,7 @@ class VASMRuntime:
         side = self.next_side if self.next_side in sides else sides[0]  # run12 checks one side per inference
         image = np.concatenate((frame.y, frame.uv), axis=0)
         del frame
-        previous_side_ns = self.last_side_mono_ns[side]
+        previous_side_ns = self.policy_side_ns[side]
         dt = (source_mono_ns - previous_side_ns) / 1e9 if previous_side_ns else interval_ns / 1e9
         inference_started_ns = self.mono_clock()
         score = self.jetson.infer_nv12(image, width=width, height=height, annotation=annotation, side=side)
@@ -513,10 +515,10 @@ class VASMRuntime:
           raise ValueError("Incomplete DSP side scores")
         for camera_side in sides:
           camera_score = scores[camera_side]
-          previous_side_ns = self.last_side_mono_ns[camera_side]
+          previous_side_ns = self.policy_side_ns[camera_side]
           dt = (source_mono_ns - previous_side_ns) / 1e9 if previous_side_ns else 0.05
           self.policy.update(camera_side, [1.0 - camera_score, camera_score], now=source_mono_ns / 1e9, dt=dt)
-          self.last_side_mono_ns[camera_side] = source_mono_ns
+          self.last_side_mono_ns[camera_side] = self.policy_side_ns[camera_side] = source_mono_ns
           self.side_frame_id[camera_side], self.side_eof_boot_ns[camera_side] = frame_id, eof_boot_ns
         state = self.policy.state(source_mono_ns / 1e9)
       else:
@@ -525,7 +527,7 @@ class VASMRuntime:
           self.run12_policy = Run12Policy(threshold=self.saved.preferences.confidence,
                                           smooth_seconds=self.saved.preferences.smooth_seconds)
         self.run12_policy.update(side, [1.0 - score, score, 0.0], now=source_mono_ns / 1e9, dt=dt)
-        self.last_side_mono_ns[side] = source_mono_ns
+        self.last_side_mono_ns[side] = self.policy_side_ns[side] = source_mono_ns
         self.side_frame_id[side], self.side_eof_boot_ns[side] = frame_id, eof_boot_ns
         state = self.run12_policy.state(source_mono_ns / 1e9)
       self.camera_display = (bool(state.display_left), bool(state.display_right),
@@ -585,10 +587,11 @@ class VASMRuntime:
     if previous is not None:  # the first choice is not a switch: its policy is already clean
       (self.run12_policy if backend == "run12" else self.policy).reset()
     self.camera_display = None
-    # The new backend's own cadence and per-side timing; the session, sequence, last frame and per-side source stamps
-    # carry on, so readers see one continuous stream and the carried side keeps a valid source.
+    # The new backend's own cadence and per-side policy timing; the session, sequence, last frame and per-side source
+    # stamps (frame id, EOF, observed time) carry on, so readers see one continuous stream and a side the new backend
+    # has not inferred yet still publishes a valid source (observation.py rejects observed=0 with eof>0).
     self.last_started_ns = self.last_processed_ns = self.last_inference_duration_ns = 0
-    self.last_side_mono_ns = {"left": 0, "right": 0}
+    self.policy_side_ns = {"left": 0, "right": 0}
     cloudlog.event("vasm.backend", backend=backend, previous=previous, reason=reason, carried=sorted(self.carry.sides))
 
   def close(self) -> None:

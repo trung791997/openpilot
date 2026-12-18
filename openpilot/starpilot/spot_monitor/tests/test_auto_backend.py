@@ -577,3 +577,16 @@ def test_radar_pass_hold_is_inert_without_the_toggle(tmp_path):
   drive_pass(rig)
   event = rig.tick(advance_ms=200)
   assert event is not None and not any(sides_of(event))
+
+
+def test_a_switch_keeps_each_sides_source_stamps(tmp_path):
+  # observation.py rejects a side with a frame (eof > 0) but sourceObservedMonoTime == 0 and clears the whole event,
+  # so a side the new backend has not inferred yet must keep the old backend's source stamps (only policy dt resets).
+  rig = Rig(tmp_path, jetson=FakeJetson(ready=False, score=0.0), model=DspModel(0.99))
+  warmed_up(rig)
+  runtime = rig.runtime
+  runtime.side_eof_boot_ns = {"left": 2_000_000_000, "right": 2_000_000_000}
+  runtime.last_side_mono_ns = {"left": 1_000_000_000, "right": 1_000_000_000}
+  runtime._switch("dsp", "run12", rig.clock[0], "test")
+  assert runtime.last_side_mono_ns == {"left": 1_000_000_000, "right": 1_000_000_000}
+  assert runtime.policy_side_ns == {"left": 0, "right": 0}
