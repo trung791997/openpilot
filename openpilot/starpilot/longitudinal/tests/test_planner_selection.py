@@ -176,6 +176,7 @@ class TestPlannerSelection(unittest.TestCase):
       'openpilot.starpilot.longitudinal.lane_change_gap',  # Close lane-change gap port
       'openpilot.starpilot.longitudinal.lead_approach',  # Approaching lead buffer port
       'openpilot.starpilot.longitudinal.downhill_coast',  # Coast Downhills
+      'openpilot.starpilot.longitudinal.follow_gate',  # Follow Distance From Planner
     })
 
 

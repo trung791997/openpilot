@@ -125,6 +125,7 @@
   "ScreenTimeout",
   "ScreenTimeoutOnroad",
   "SetSpeedAssist",
+  "StockFollowMpcWins",
   "OnroadScreenOffMinutes",
   "RetainCameraSaturation",
   "ShowBrakeStatus",

@@ -50,7 +50,8 @@ def main():
   optional = ['deviceState', 'longitudinalPlan', 'starpilotRadarState', 'starpilotNavigation'] if conditional is not None else []
   # Set Speed Assist lead launch (zoompilot port) reads the XCP pairing from starpilotRadarState; unchecked, like Conditional's.
   from openpilot.starpilot.longitudinal.set_speed_assist.controller import saved_on as set_speed_assist_saved_on
-  if 'starpilotRadarState' not in optional and set_speed_assist_saved_on(params):
+  from openpilot.starpilot.longitudinal.follow_gate import saved_on as follow_gate_saved_on  # Follow Distance From Planner: same XCP pairing
+  if 'starpilotRadarState' not in optional and (set_speed_assist_saved_on(params) or follow_gate_saved_on(params)):
     optional = optional + ['starpilotRadarState']
   # FORCE STOP PORT (alpha): None, and the planner stock, unless the Force Stop setting is on at start.
   force_stop = force_stop_port.create(params, CP, icbm_planner=icbm_planner)

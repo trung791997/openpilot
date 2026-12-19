@@ -14,3 +14,15 @@ class _NothingSaved:
 @pytest.fixture(autouse=True)
 def _no_saved_set_speed_assist(monkeypatch):
   monkeypatch.setattr(controller, 'Params', _NothingSaved)
+
+
+class _NothingSavedFollow:
+  def get_param_path(self, key):
+    return '/nonexistent/' + key
+
+
+@pytest.fixture(autouse=True)
+def _no_saved_follow_gate(monkeypatch):
+  """Same for Follow Distance From Planner (StockFollowMpcWins): a planner built without a params store reads nothing saved, not the device's."""
+  from openpilot.starpilot.longitudinal import follow_gate
+  monkeypatch.setattr(follow_gate, '_default_params', _NothingSavedFollow)

@@ -21,6 +21,7 @@ from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
   ("LowSpeedCruiseOnSet", "Low-Speed Cruise Start", "Off"),
   ("ExperimentalEngageAtSetSpeed", "Engage at set speed in Experimental", "Off"),
   ("SetSpeedAssist", "Set Speed Assist", "Off"),
+  ("StockFollowMpcWins", "Follow Distance From Planner", "Off"),
   ("DisengageOnAccelerator", "Disengage on Accelerator Pedal", "Off"),
 ])
 def setup(tmp_path, request):

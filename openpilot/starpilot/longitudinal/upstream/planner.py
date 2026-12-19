@@ -20,6 +20,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
+from openpilot.starpilot.longitudinal.follow_gate import FollowGate
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
 from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downhill_speed_error
@@ -105,6 +106,7 @@ class LongitudinalPlanner:
     self.accel_boost_added = 0.0  # what the boost added to the e2e target this frame; published as accelBoost
     self.set_speed_assist = SetSpeedAssistController(dt=dt)
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
+    self.follow_gate = FollowGate(dt=dt)  # StockFollowMpcWins (default off): see follow_gate.py
     self.extra_boost_state = extra_boost_port.Encouragement()  # EXTRA BOOST PORT; steps only with extra_boost=True from extra_boost_port
     self.extra_boost_mps2 = 0.0  # what Add Extra Boost added to the final target this frame; published as extraBoostMps2
     # ---- end BOSCH-A HOOK ----
@@ -364,6 +366,13 @@ class LongitudinalPlanner:
         driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed))
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
+    # FOLLOW GATE (follow_gate.py, setting StockFollowMpcWins, default off): while steadily following an XCP-confirmed lead the e2e
+    # candidate is raised to at most the lead MPC candidate above (never lowered, never over lead_a), so the min() below can only
+    # come out lower or equal to min(lead_a, cruise, ...) as stock. Off, or any condition not met: floor is None and nothing changes.
+    follow_floor = self.follow_gate.update(sm, a_model=unboosted_e2e, a_e2e=output_a_target_e2e, a_mpc=float(lead_a),
+                                           a_cruise=float(self.a_cruise), reset_state=bool(reset_state), fcw=bool(self.fcw))
+    if follow_floor is not None:
+      output_a_target_e2e = max(output_a_target_e2e, follow_floor)
     # Autospeed (commaai 1.0): e2e is always in the min, whatever selfdriveState.experimentalMode says. This replaces the
     # chill gating kept from the owner decision of 2026-12-09.
     if AUTOSPEED:
