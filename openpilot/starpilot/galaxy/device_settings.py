@@ -1,5 +1,6 @@
 """Parked device maintenance, connection preferences and next-drive driving options."""
 
+from openpilot.selfdrive.monitoring import silent_mode
 from openpilot.starpilot.longitudinal.voacc import KEY, DESCRIPTION
 from openpilot.starpilot.longitudinal.enhanced_stop_hold import KEY as HOLD_KEY, LABEL as HOLD_LABEL, DESCRIPTION as HOLD_DESCRIPTION
 from openpilot.starpilot.ui.calibration_reset import calibration_reset
@@ -45,6 +46,8 @@ STARPORT_EXPERIMENTS_KEY = "StarPortHeadUnitExperiments"
 STARPORT_EXPERIMENTS_DESCRIPTION = ("Shows experimental fixes for specific cars and dongles, each with its own switch. Turn off to use the " +
                                     "standard connection for every car. Applies from the next StarPort connection.")
 STARPORT_EXPERIMENT_PREFIX = "StarPortExperiment:"
+DM_TESTING_KEY = silent_mode.KEY  # DmSilentMode: Testing Mode in the device Developer settings
+DM_TESTING_LABEL = "Testing Mode"
 DRIVER_MONITORING_RESET = "reset_driver_monitoring"
 DRIVER_MONITORING_RESET_DESCRIPTION = "Clear saved wheel-side detection. Automatic detection restarts on the next drive."
 
@@ -129,7 +132,14 @@ class DeviceSettingsOwner:
                           hold_raw, ("Off", "On") if hold_valid else (), available=parked and hold_valid,
                           reason=(HOLD_DESCRIPTION if parked else "Park the vehicle to change this setting.") if hold_valid else
                                  "Invalid saved value", default_value="Off", level=SettingLevel.ADVANCED)
-    return row, hold_row
+    # Testing Mode defaults On (params_keys.h, policy.monitoring_settings_for), so an unset key reads On; only a saved 0 is Off.
+    testing_raw, testing_readable = read_saved(self.params, DM_TESTING_KEY, 8)
+    testing_valid = testing_readable and testing_raw in (None, b"0", b"1")
+    testing_row = FeatureRow(DM_TESTING_KEY, DM_TESTING_LABEL, ("Off" if testing_raw == b"0" else "On") if testing_valid else "Invalid saved value",
+                             testing_raw, ("Off", "On") if testing_valid else (), available=parked and testing_valid,
+                             reason=(silent_mode.DESCRIPTION if parked else "Park the vehicle to change this setting.") if testing_valid else
+                                    "Invalid saved value", default_value="On", level=SettingLevel.ADVANCED)
+    return row, hold_row, testing_row
 
   def _reset_rows(self):
     rhd_raw, rhd_readable = read_saved(self.params, "IsRhdDetected", 8)
@@ -198,7 +208,7 @@ class DeviceSettingsOwner:
       return self._apply_starport(request, "head_unit_experiments", "set_head_unit_experiments")
     if request.key.startswith(STARPORT_EXPERIMENT_PREFIX):
       return self._apply_experiment_rule(request)
-    if request.key not in (KEY, HOLD_KEY) or request.value not in ("Off", "On") or request.expected not in (None, b"0", b"1"):
+    if request.key not in (KEY, HOLD_KEY, DM_TESTING_KEY) or request.value not in ("Off", "On") or request.expected not in (None, b"0", b"1"):
       return False
     result = commit_exact(self.params, key=request.key, max_bytes=8, raw=b"1" if request.value == "On" else b"0",
                           expected=request.expected, authorized=self.authorized, temp_prefix=".device-settings-")

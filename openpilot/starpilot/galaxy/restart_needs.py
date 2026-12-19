@@ -54,6 +54,7 @@ NEEDS: dict[str, tuple[str, str]] = {
   "DisableOpenpilotLongitudinal": (CAR, ALWAYS),
   "RedneckCruise": (CAR, ALWAYS),
   "AlwaysHoldEnhancedStops": (CAR, ALWAYS),
+  "DmSilentMode": (CAR, ALWAYS),              # Testing Mode: dmonitoringd reads it once when it starts with the drive
   "SLCCruiseAdjustments": (CAR, ALWAYS),      # Hyundai CAN-FD factory ACC speed-limit marker
   "CurveSpeedController": (CAR, TURNING_ON),
   # Vehicle: CarParams, panda safety or controller setup at card start; hardwared at ignition on.
