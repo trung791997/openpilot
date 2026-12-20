@@ -7,6 +7,8 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -105,10 +107,16 @@ public final class StreamService extends Service {
           int rowPadding = rowStride - pixelStride * fCapW;
           Bitmap full = Bitmap.createBitmap(fCapW + rowPadding / pixelStride, fCapH, Bitmap.Config.ARGB_8888);
           full.copyPixelsFromBuffer(buf);
-          int maxTop = Math.max(0, fCapH - OUT_H);
+          int appH = OUT_H - 24;
+          int maxTop = Math.max(0, fCapH - appH);
           int top = Math.round(maxTop * (cropY / 100f));
-          Bitmap cropped = Bitmap.createBitmap(full, 0, top, OUT_W, Math.min(OUT_H, fCapH - top));
+          Bitmap slice = Bitmap.createBitmap(full, 0, top, OUT_W, Math.min(appH, fCapH - top));
           full.recycle();
+          Bitmap cropped = Bitmap.createBitmap(OUT_W, OUT_H, Bitmap.Config.ARGB_8888);
+          Canvas cv = new Canvas(cropped);
+          cv.drawColor(Color.BLACK);
+          cv.drawBitmap(slice, 0f, 24f, null);
+          slice.recycle();
           synchronized (frameLock) {
             if (latestBmp != null) latestBmp.recycle();
             latestBmp = cropped;
@@ -138,23 +146,26 @@ public final class StreamService extends Service {
         FrameSender sender = new FrameSender(host, port, quality);
         long intervalMs = 1000L / fps;
         long sent = 0, bytes = 0, t0 = System.currentTimeMillis();
+        long lastSendMs = 0;
+        Bitmap lastFrame = null;
         try {
           while (active.get()) {
             long start = System.currentTimeMillis();
-            Bitmap bmp = null;
+            Bitmap fresh = null;
             synchronized (frameLock) {
               if (latestBmp != null) {
-                bmp = latestBmp;
+                fresh = latestBmp;
                 latestBmp = null;
               }
             }
-            if (bmp != null) {
-              int n = sender.send(bmp);
-              bmp.recycle();
-              if (n > 0) {
-                sent++;
-                bytes += n;
-              }
+            if (fresh != null) {
+              if (lastFrame != null) lastFrame.recycle();
+              lastFrame = fresh;
+              int n = sender.send(lastFrame);
+              if (n > 0) { sent++; bytes += n; lastSendMs = start; }
+            } else if (lastFrame != null && (start - lastSendMs) >= 1000) {
+              int n = sender.send(lastFrame);
+              if (n > 0) { sent++; bytes += n; lastSendMs = start; }
             }
             long now = System.currentTimeMillis();
             if (now - t0 >= 2000) {
@@ -171,6 +182,7 @@ public final class StreamService extends Service {
             }
           }
         } finally {
+          if (lastFrame != null) lastFrame.recycle();
           sender.close();
         }
       }
