@@ -54,7 +54,7 @@ def test_decode_flags_and_seed_key():
     "conf_band": "low",
     "ghost": False,
     "in_path": True,
-    "trust_accel": False,
+    "trust_accel": True,
   }
   assert decode_flags(0xE0C0, 0x0400, 20) == {
     "stage": "measured",
@@ -69,6 +69,8 @@ def test_decode_flags_and_seed_key():
   assert decode_flags(0xA0C0, 0x0400, 20)["trust_accel"] is False
   assert decode_flags(0x6080, 0x0000, 0)["stage"] == "birth"
   assert decode_flags(0xE0E0, 0x0400, 20)["ghost"] is True
+  assert decode_flags(0xE0E0, 0x0400, 20)["trust_accel"] is False
+  assert decode_flags(0xF060, 0x0400, 20)["trust_accel"] is False
   assert decode_flags(0xE0C0, 0x0400, 4)["trust_accel"] is False
 
 

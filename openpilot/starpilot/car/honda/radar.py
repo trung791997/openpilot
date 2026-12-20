@@ -479,7 +479,7 @@ def _xcp_qualifies(
     return False, math.inf
   if kin_age_ms > XCP_ASSIST_MAX_KIN_AGE_MS:
     return False, math.inf
-  if bool(t.get("ghost", False)) or (flags & 0x1020) != 0:
+  if bool(t.get("ghost", False)) or (flags & 0x0020) != 0:
     return False, math.inf
   if age < XCP_ASSIST_MIN_AGE:
     return False, math.inf
@@ -603,7 +603,7 @@ def _xcp_link_keep_ok(t: dict[str, Any], point, vision_ds: list[float] | None = 
   try:
     if float(t.get("kin_age_ms", 9999.0)) >= LEAD_STAB_XCP_LINK_KIN_AGE_MS:
       return False
-    if bool(t.get("ghost", False)) or (int(t.get("flags", 0)) & 0x1020) != 0:
+    if bool(t.get("ghost", False)) or (int(t.get("flags", 0)) & 0x0020) != 0:
       return False
     xd = float(t["dRel_m"])
     xy = float(t["yRel_m"])
@@ -960,7 +960,7 @@ def _xcp_target_by_slot(snapshot: dict[str, Any] | None, slot_key: tuple[Any, An
 
 def xcp_bridge_target_ok(t: dict[str, Any], y_ref: float) -> bool:
   """The XCP gates for a bridged lead: measured, not ghost, fresh kinematics, old enough, laterally where the lead was, in lane."""
-  if t.get("stage") != "measured" or bool(t.get("ghost", False)) or (int(t.get("flags", 0)) & 0x1020) != 0:
+  if t.get("stage") != "measured" or bool(t.get("ghost", False)) or (int(t.get("flags", 0)) & 0x0020) != 0:
     return False
   try:
     kin_age_ms, age = float(t.get("kin_age_ms", 9999.0)), int(t.get("age", 0))

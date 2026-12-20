@@ -201,7 +201,7 @@ def test_policy_gates_reject_stale_coasting_ghost_lowconf_and_clutter():
     ("stale_kin", t0, {"stage": "measured", "kin_age_ms": 250.0, "ghost": False, "flags": 0xE0C0, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": True}, -2.0),
     ("coasting", t0, {"stage": "coasting", "kin_age_ms": 20.0, "ghost": False, "flags": 0xA0C0, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
     ("ghost", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": True, "flags": 0xE0E0, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
-    ("low_conf", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xF040, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
+    ("ghost_flag_bit", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xF060, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
     ("immature_age", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xE0C0, "age": 4, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
     ("stationary_clutter", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xE0C0, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -19.8, "ax_mps2": 0.0, "trust_accel": True}, -1.5),
   ]
@@ -212,6 +212,15 @@ def test_policy_gates_reject_stale_coasting_ghost_lowconf_and_clutter():
     rr = SimpleNamespace(points=[_make_point(22, 28.0, 0.1, op_vrel, measured=True)])
     pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
     assert rad.tracks[22].vRel == op_vrel, f"{name} should have been rejected"
+
+  # Bit 0x1000 (low cls_conf band, 0xF040) without ghost bit 0x0020 is accepted.
+  pol_lc = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+  rad_lc = _dummy_radar()
+  low_conf_ok = {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xF040, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": True}
+  pol_lc.set_xcp_snapshot({"mono_ns": t0, "tracks_by_op_id": {"22": low_conf_ok}, "targets": [low_conf_ok]})
+  pol_lc.update_tracks(_make_sm(t0, frame=1), SimpleNamespace(points=[_make_point(22, 28.0, 0.1, -2.0, measured=True)]), rad_lc)
+  assert rad_lc.tracks[22].xcp_active is True
+  assert rad_lc.tracks[22].vRel == -4.0
 
 
 def test_xcp_logger_shm_export_and_trailer_fallback_replay(tmp_path):

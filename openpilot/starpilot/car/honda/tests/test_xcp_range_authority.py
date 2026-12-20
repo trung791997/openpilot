@@ -92,9 +92,10 @@ def test_bridge_needs_vision_agreement_and_a_vision_lead():
     assert out.get('radar', False) is False  # XCP never creates a lead without vision corroboration
 
 
-@pytest.mark.parametrize('kw', [{'ghost': True}, {'kin_age_ms': 250.0}, {'age': 3}, {'stage': 'stale'}, {'yRel_m': 1.9}, {'flags': 0x1000}])
+@pytest.mark.parametrize('kw', [{'ghost': True}, {'kin_age_ms': 250.0}, {'age': 3}, {'stage': 'stale'}, {'yRel_m': 1.9}, {'flags': 0x0020}, {'flags': 0x1020}])
 def test_bridge_gates_reject(kw):
   assert xcp_bridge_target_ok(target(44.0), 0.2)
+  assert xcp_bridge_target_ok(target(44.0, flags=0xF040), 0.2)
   assert not xcp_bridge_target_ok(target(44.0, **kw), 0.9 if kw.get('yRel_m') == 1.9 else 0.2)
 
 
@@ -411,6 +412,12 @@ def test_link_keep_in_path_vision_nearer_than_tol_is_dropped(monkeypatch):
 def test_link_keep_in_path_without_vision_is_kept(monkeypatch):
   step = _lk_lock(monkeypatch, 0.2)
   assert step(10.20, [_lk_t(38.0, op=None)], py=0.2).xcp_active
+
+
+def test_link_keep_allows_0x1000_and_rejects_ghost_flag_bit(monkeypatch):
+  step = _lk_lock(monkeypatch, 0.2)
+  assert step(10.20, [_lk_t(38.0, op=None, flags=0xF040)], py=0.2).xcp_active
+  assert not step(10.30, [_lk_t(38.0, op=None, flags=0xF060)], py=0.2).xcp_active
 
 
 def test_always_on_stability_flags_stay_true(monkeypatch):

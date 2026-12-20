@@ -260,7 +260,7 @@ def decode_flags(flags: int, subflags: int, age: int) -> dict:
   measured = bool(flags & 0x4000)
   ghost = bool(flags & 0x0020)
   in_path = bool(subflags & 0x0400)
-  trust_accel = bool(upper == 0xE000 and (flags & 0x1020) == 0 and age >= 5)
+  trust_accel = bool(upper == 0xE000 and (flags & 0x0020) == 0 and age >= 5)
   return {
     "stage": stage,
     "measured": measured,
