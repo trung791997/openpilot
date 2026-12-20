@@ -355,7 +355,7 @@ XCP_R2_NEAR_LO_M = -6.0      # R2: near cluster lower bound on X - d_cam (m)
 XCP_R2_NEAR_HI_M = 3.0       # R2: near cluster upper bound on X - d_cam (m), before the range slope term
 XCP_R2_NEAR_SLOPE = 0.03     # R2: near cluster upper bound grows by this * d_cam (m per m)
 XCP_R2_FAR_LO_M = 3.0        # R2: far cluster lower bound on X - d_cam (m)
-XCP_R2_FAR_HI_M = 9.0        # R2: far cluster upper bound on X - d_cam (m)
+XCP_R2_FAR_HI_M = 16.0       # R2: far cluster upper bound on X - d_cam (m); widened 9 -> 16 (replay bf/c0/R2: +8.1pp bf, d-vis med +0.1m, 0 new hb)
 XCP_R2_FAR_MAX_DV = 2.0      # R2: far cluster needs |Vx - v_ref| <= this (m/s), v_ref = the camera point vRel
 XCP_R3_HOLD_S = 0.5          # R3: seconds the last radar ground speed is kept after pairing loss
 XCP_R3_RAMP_S = 0.5          # R3: seconds to move linearly from the held speed to the fallback
