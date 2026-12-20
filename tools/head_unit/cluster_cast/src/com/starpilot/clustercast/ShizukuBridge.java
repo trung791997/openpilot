@@ -178,19 +178,20 @@ public final class ShizukuBridge {
       return "Approve Shizuku permission popup, then tap again";
     }
     String apk = ctx.getApplicationInfo().sourceDir;
-    // Pass argv + CLASSPATH env directly to newProcess (no sh -c) so component names
-    // containing '$' (e.g. YouTube Morphe's Shell$HomeActivity) are never expanded.
+    // Pass argv directly via /system/bin/env with env=null so Shizuku inherits the full shell
+    // environment (PATH, BOOTCLASSPATH, ANDROID_ROOT) while never invoking sh -c (preserving '$'
+    // in inner-class activity names like YouTube Morphe's Shell$HomeActivity).
     String[] cmd = new String[] {
-        "app_process", "/", "com.starpilot.clustercast.ClusterCastRunner",
+        "/system/bin/env", "CLASSPATH=" + apk,
+        "/system/bin/app_process", "/", "com.starpilot.clustercast.ClusterCastRunner",
         host, String.valueOf(port), String.valueOf(fps), String.valueOf(quality), component
     };
-    String[] env = new String[] { "CLASSPATH=" + apk };
     Parcel data = Parcel.obtain();
     Parcel reply = Parcel.obtain();
     try {
       data.writeInterfaceToken(SERVICE_DESC);
       data.writeStringArray(cmd);
-      data.writeStringArray(env);
+      data.writeStringArray(null);
       data.writeString(null);
       svc.transact(TX_NEW_PROCESS, data, reply, 0);
       reply.readException();
