@@ -40,6 +40,11 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
       Xlog.log("aaroad: map relay failed: " + t);
     }
     try {
+      ClusterStreamRelay.install(lpparam.packageName, lpparam.processName);
+    } catch (Throwable t) {
+      Xlog.log("aaroad: cstream relay failed: " + t);
+    }
+    try {
       Cast.install(lpparam.packageName);
     } catch (Throwable t) {
       Xlog.log("aaroad: cast hook failed: " + t);
@@ -72,6 +77,11 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
       PcQuiet.install(lpparam.packageName, lpparam.classLoader);
     } catch (Throwable t) {
       Xlog.log("waa: pcquiet install failed: " + t);
+    }
+    try {
+      EmuAudio.install(lpparam.packageName);
+    } catch (Throwable t) {
+      Xlog.log("waa: emuaudio install failed: " + t);
     }
     try {
       AlQuiet.install(lpparam.packageName, lpparam.classLoader);

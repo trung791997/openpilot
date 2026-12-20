@@ -1,0 +1,134 @@
+package com.starpilot.aaroad;
+
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+
+// Relays custom phone-to-cluster JPEG frames (TCP :5290 -> LocalSocket "aaroad.cstream").
+// Runs in cn.autohack.hondahack, which holds INTERNET permission; externaldisplay connects
+// over the abstract local socket and renders frames in ClusterStreamView.
+// Wire protocol (both hops): [u32 big-endian length][JPEG bytes], max 512 KB per frame.
+// Kill switch: /data/local/tmp/waa_no_cstream.
+final class ClusterStreamRelay {
+  static final String SOCKET_NAME = "aaroad.cstream";
+  static final int TCP_PORT = 5290;
+  static final int MAX_FRAME = 512 * 1024;
+  static final String KILL_FILE = "/data/local/tmp/waa_no_cstream";
+
+  private static boolean started;
+  private static final Object clientLock = new Object();
+  private static volatile DataOutputStream meterOut;
+  private static volatile LocalSocket meterSock;
+
+  static synchronized void install(String pkg, String process) {
+    if (started || !Relay.PKG.equals(pkg) || !Relay.PKG.equals(process)) return;
+    if (new File(KILL_FILE).exists()) return;
+    started = true;
+
+    Thread localAccept = new Thread(new Runnable() {
+      @Override
+      public void run() {
+        LocalServerSocket srv;
+        try {
+          srv = new LocalServerSocket(SOCKET_NAME);
+        } catch (Throwable e) {
+          Xlog.log("aaroad: cstream local listen failed: " + e);
+          return;
+        }
+        Xlog.log("aaroad: cstream relay listening on @" + SOCKET_NAME);
+        while (true) {
+          try {
+            LocalSocket s = srv.accept();
+            synchronized (clientLock) {
+              closeQuietly(meterSock);
+              meterSock = s;
+              meterOut = new DataOutputStream(s.getOutputStream());
+            }
+            Xlog.log("aaroad: cstream meter connected");
+          } catch (Throwable e) {
+            Xlog.log("aaroad: cstream local accept error: " + e);
+          }
+        }
+      }
+    }, "cstream-local");
+    localAccept.setDaemon(true);
+    localAccept.start();
+
+    Thread tcpAccept = new Thread(new Runnable() {
+      @Override
+      public void run() {
+        ServerSocket srv = null;
+        try {
+          srv = new ServerSocket();
+          srv.setReuseAddress(true);
+          srv.bind(new InetSocketAddress(TCP_PORT));
+        } catch (Throwable e) {
+          Xlog.log("aaroad: cstream tcp listen :" + TCP_PORT + " failed: " + e);
+          return;
+        }
+        Xlog.log("aaroad: cstream tcp listening on :" + TCP_PORT);
+        while (true) {
+          Socket c = null;
+          try {
+            c = srv.accept();
+            c.setTcpNoDelay(true);
+            c.setSoTimeout(15000);
+            Xlog.log("aaroad: cstream phone connected " + c.getInetAddress().getHostAddress());
+            servePhone(c);
+          } catch (Throwable e) {
+            Xlog.log("aaroad: cstream phone ended: " + e);
+          } finally {
+            closeQuietly(c);
+          }
+        }
+      }
+    }, "cstream-tcp");
+    tcpAccept.setDaemon(true);
+    tcpAccept.start();
+  }
+
+  private static void servePhone(Socket c) throws Exception {
+    DataInputStream in = new DataInputStream(c.getInputStream());
+    byte[] buf = new byte[MAX_FRAME];
+    long frames = 0;
+    while (true) {
+      int len = in.readInt();
+      if (len <= 0 || len > MAX_FRAME) {
+        throw new IllegalArgumentException("bad frame len=" + len);
+      }
+      in.readFully(buf, 0, len);
+      if (new File(KILL_FILE).exists()) continue;
+      synchronized (clientLock) {
+        DataOutputStream out = meterOut;
+        if (out != null) {
+          try {
+            out.writeInt(len);
+            out.write(buf, 0, len);
+            out.flush();
+          } catch (Throwable e) {
+            closeQuietly(meterSock);
+            meterSock = null;
+            meterOut = null;
+          }
+        }
+      }
+      frames++;
+      if (frames == 1) Xlog.log("aaroad: cstream first frame forwarded (" + len + " B)");
+    }
+  }
+
+  private static void closeQuietly(Socket s) {
+    if (s != null) try { s.close(); } catch (Throwable ignored) {}
+  }
+
+  private static void closeQuietly(LocalSocket s) {
+    if (s != null) try { s.close(); } catch (Throwable ignored) {}
+  }
+
+  private ClusterStreamRelay() {}
+}

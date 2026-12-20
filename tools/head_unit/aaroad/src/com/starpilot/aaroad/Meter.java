@@ -58,6 +58,13 @@ final class Meter {
               MapView.say("aaroad: gpu roads off: " + t);
             }
           }
+          try {
+            ClusterStreamView cstream = new ClusterStreamView(root.getContext());
+            root.addView(cstream,
+                new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+          } catch (Throwable ct) {
+            MapView.say("aaroad: cstream view failed: " + ct);
+          }
           Feed.start();
           MapView.say("aaroad: meter map added");
         } catch (Throwable t) {
