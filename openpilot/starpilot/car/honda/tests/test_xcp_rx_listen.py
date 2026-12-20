@@ -19,6 +19,9 @@ SILENCED = 0x00000102
 LISTENING = 0x00000182
 TGV = b"36802-TGV-A060"
 TBA = b"36802-TBA-A150"
+TLA = b"36802-TLA-A070"
+A150_MASK_ADDR = 0x40017764
+A150_AUX_ADDR = 0x4001B19E
 FLASH_A = (0x00001000, bytes(range(10)))   # fake regions: (address, content); read in 7-byte chunks
 FLASH_B = (0x00002000, bytes(range(100, 107)))
 
@@ -38,8 +41,10 @@ def _fake_layout(monkeypatch, bad_crc: bool = False) -> None:
 class FakeRadar:
   """Answers the logger's CTOs like the radar: mask, fake flash and zeroed Array B RAM. Records every frame sent."""
 
-  def __init__(self, mask: int, answer_flash: bool = True):
+  def __init__(self, mask: int, answer_flash: bool = True, extra_mem: dict[int, bytes] | None = None):
     self.mem = {MASK_ADDR: bytearray(mask.to_bytes(4, "big"))}
+    for base, data in (extra_mem or {}).items():
+      self.mem[base] = bytearray(data)
     self.flash = {FLASH_A[0]: FLASH_A[1], FLASH_B[0]: FLASH_B[1]}
     self.answer_flash = answer_flash
     self.mta = 0
@@ -49,8 +54,9 @@ class FakeRadar:
     for base, data in self.flash.items():
       if base <= addr < base + len(data):
         return None if not self.answer_flash else data[addr - base: addr - base + size]
-    if MASK_ADDR <= addr < MASK_ADDR + 4:
-      return bytes(self.mem[MASK_ADDR][addr - MASK_ADDR: addr - MASK_ADDR + size])
+    for base, buf in self.mem.items():
+      if base <= addr < base + len(buf):
+        return bytes(buf[addr - base: addr - base + size])
     return bytes(size)
 
   def reply(self, pkt: bytes) -> bytes | None:
@@ -97,7 +103,8 @@ def _setup(monkeypatch, fw: bytes | None, mask: int, **kw):
   warnings: list[str] = []
   monkeypatch.setattr(xcp_mod.cloudlog, "warning", lambda msg, *a, **k: warnings.append(str(msg)))
   answer_flash = kw.pop("answer_flash", True)
-  return XcpRadarLogger(_cp(fw), **kw), FakeRadar(mask, answer_flash=answer_flash), warnings
+  extra_mem = kw.pop("extra_mem", None)
+  return XcpRadarLogger(_cp(fw), **kw), FakeRadar(mask, answer_flash=answer_flash, extra_mem=extra_mem), warnings
 
 
 def _no_write_frames(radar: FakeRadar) -> None:
@@ -120,13 +127,37 @@ def test_fw_part_rules():
 
 
 def test_a_no_layout_fw_is_off_and_sends_nothing_extra(monkeypatch):
-  logger, radar, _ = _setup(monkeypatch, TBA, SILENCED)
+  logger, radar, _ = _setup(monkeypatch, TLA, SILENCED)
   _run(logger, radar, 800)
   assert logger.state == "READY"
   assert logger._rxl_state["state"] == "off"
   assert MASK_ADDR not in radar.f4_addrs()
+  assert A150_MASK_ADDR not in radar.f4_addrs()
   assert not [p for p in radar.sent if p[0] in (0xF6, 0xF0)]
   assert len(radar.f4_addrs()) > 50
+
+
+def test_a150_poll_only_reads_mask_and_aux_never_writes(monkeypatch):
+  monkeypatch.setattr(xcp_mod, "RX_LISTEN_WRITES_ALLOWED", True)
+  rows = []
+  logger, radar, _ = _setup(
+    monkeypatch, TBA, SILENCED,
+    extra_mem={A150_MASK_ADDR: (0x80000000).to_bytes(4, "big"), A150_AUX_ADDR: (0x0001).to_bytes(2, "big")},
+  )
+  monkeypatch.setattr(xcp_mod.cloudlog, "event", lambda name, **k: rows.append((name, k)))
+  _run(logger, radar, 400)
+  assert logger._rxl_state["state"] == "poll_only"
+  assert logger._rxl_state["mask"] == "0x80000000"
+  assert logger._rxl_state["aux"] == "0x0001"
+  assert not logger._rxl_active
+  addrs = radar.f4_addrs()
+  assert A150_MASK_ADDR in addrs
+  assert A150_AUX_ADDR in addrs
+  _no_write_frames(radar)
+  last = [k for n, k in rows if n == "xcp_array_b_20hz" and "rx_listen" in k][-1]
+  assert last["rx_listen"]["state"] == "poll_only"
+  assert last["rx_listen"]["mask"] == "0x80000000"
+  assert last["rx_listen"]["aux"] == "0x0001"
 
 
 def test_listen_rx_false_is_off_even_with_layout(monkeypatch):

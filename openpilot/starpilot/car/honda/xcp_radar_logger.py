@@ -213,10 +213,12 @@ RX_LISTEN_WRITES_ALLOWED = False
 
 @dataclass(frozen=True)
 class _RxListenLayout:
-  mask_addr: int       # big-endian u32 of running Com groups; the receive group is bit 0x80 of the last byte
-  silenced_mask: int   # exact value after 28 03 03: transmit groups and the receive group stopped
-  listening_mask: int  # the same with the receive group running
-  flash_checks: tuple  # (address, size, crc32) of the firmware code and tables the analysis relied on
+  mask_addr: int             # big-endian u32 of running Com groups; the receive group is bit 0x80 of the last byte
+  silenced_mask: int | None  # exact value after 28 03 03, or None for read-only diagnostic polling
+  listening_mask: int | None # the same with the receive group running, or None for read-only polling
+  flash_checks: tuple        # (address, size, crc32) of the firmware code and tables the analysis relied on
+  aux_addr: int | None = None
+  aux_size: int = 0
 
 
 _RX_LISTEN_LAYOUT_BY_FW: dict[bytes, _RxListenLayout] = {
@@ -230,6 +232,12 @@ _RX_LISTEN_LAYOUT_BY_FW: dict[bytes, _RxListenLayout] = {
      (0x000A15A0, 28, 0xF1072DBD),   # XCP SET_MTA handler
      (0x00153B50, 40, 0xE6C3477D),   # UDS 28 action: which groups it stops
      (0x00163350, 18, 0x90E3A012))), # Com group table: groups 0..6 transmit, 7 and 8 receive
+  # Read-only 1 Hz diagnostic poll for 36802-TBA-A150 (parked un-silenced baseline 2026-12-20:
+  # 0x40017764 = 0x80000000, 0x4001B19E = 0x0001). Never enters the check/write state machine.
+  b"36802-TBA-A150": _RxListenLayout(
+    0x40017764, None, None, (),
+    aux_addr=0x4001B19E, aux_size=2,
+  ),
 }
 
 
@@ -492,12 +500,19 @@ class XcpRadarLogger:
     self._rxl: _RxListenLayout | None = _RX_LISTEN_LAYOUT_BY_FW.get(_radar_fw_part(CP) or b"")
     if listen_rx is None:
       listen_rx = True  # xcpd only runs when the XCP Radar Assist toggle is on, so this rides that toggle
-    self._rxl_enabled = (bool(listen_rx) and self._rxl is not None
-                         and self._rxl.listening_mask == self._rxl.silenced_mask | 0x80
-                         and not self._rxl.silenced_mask & 0x80)
+    self._rxl_poll_only = bool(self._rxl is not None and self._rxl.silenced_mask is None and self._rxl.listening_mask is None)
+    self._rxl_enabled = bool(
+      listen_rx and self._rxl is not None and (
+        self._rxl_poll_only
+        or (self._rxl.silenced_mask is not None
+            and self._rxl.listening_mask == self._rxl.silenced_mask | 0x80
+            and not self._rxl.silenced_mask & 0x80)
+      )
+    )
     self._rxl_active = False        # a check/write sequence is running: no other request may be outstanding
     self._rxl_stage: str | None = None
     self._rxl_last_poll_ns = 0
+    self._rxl_aux_pending = False
     self._rxl_flash_ok = False
     self._rxl_flash_idx = 0
     self._rxl_flash_off = 0
@@ -505,7 +520,8 @@ class XcpRadarLogger:
     self._rxl_seed: bytes | None = None
     self._rxl_errors = 0
     self._rxl_deaf_warned = False
-    self._rxl_state: dict = {"state": "polling" if self._rxl_enabled else "off", "mask": None, "writes": 0, "errors": 0,
+    self._rxl_state: dict = {"state": ("poll_only" if self._rxl_poll_only else "polling") if self._rxl_enabled else "off",
+                             "mask": None, "aux": None, "writes": 0, "errors": 0,
                              "last_err": None, "updated_ns": 0, "listening_ns": 0}
     self._shm_path = Path(shm_path) if shm_path is not None else None
     if assist_shm_path is _DEFAULT_ASSIST_SHM_PATH:
@@ -648,35 +664,51 @@ class XcpRadarLogger:
     rxl = self._rxl
     if not self._rxl_enabled or self._rxl_active or rxl is None:
       return None
+    if self._rxl_aux_pending and rxl.aux_addr is not None and rxl.aux_size > 0:
+      if rxl.aux_addr in exclude:
+        return None
+      self._rxl_aux_pending = False
+      return ("rxl:aux", rxl.aux_addr, rxl.aux_size)
     if self._rxl_last_poll_ns != 0 and now_ns - self._rxl_last_poll_ns < RX_LISTEN_POLL_NS:
       return None
     if rxl.mask_addr in exclude:
       return None
     self._rxl_last_poll_ns = now_ns
+    if rxl.aux_addr is not None and rxl.aux_size > 0:
+      self._rxl_aux_pending = True
     return ("rxl:mask", rxl.mask_addr, 4)
 
   def _rxl_fail_locked(self, why: str, now_ns: int) -> None:
     self._rxl_active = False
     self._rxl_stage = None
+    self._rxl_aux_pending = False
     self._rxl_errors += 1
     st = self._rxl_state
     st["errors"] = self._rxl_errors
     st["last_err"] = why
     st["updated_ns"] = now_ns
-    st["state"] = "polling"
+    st["state"] = "poll_only" if self._rxl_poll_only else "polling"
     if self._rxl_errors >= RX_LISTEN_MAX_ERRORS:
       self._rxl_enabled = False
       st["state"] = "disabled"
     cloudlog.warning(f"xcp_radar_logger: receive re-enable: {why}" + ("" if self._rxl_enabled else ", turned off for this drive"))
 
-  def _handle_rxl_poll_locked(self, size: int, payload: bytes, now_ns: int) -> None:
+  def _handle_rxl_poll_locked(self, tag: str, size: int, payload: bytes, now_ns: int) -> None:
     rxl = self._rxl
     if rxl is None or len(payload) < 1 + size:
       return
-    mask = int.from_bytes(payload[1:5], "big")
     st = self._rxl_state
+    if tag == "rxl:aux":
+      aux = int.from_bytes(payload[1 : 1 + size], "big")
+      st["aux"] = f"0x{aux:0{2 * size}x}"
+      st["updated_ns"] = now_ns
+      return
+    mask = int.from_bytes(payload[1:5], "big")
     st["mask"] = f"{mask:#010x}"
     st["updated_ns"] = now_ns
+    if self._rxl_poll_only:
+      st["state"] = "poll_only"
+      return
     if mask == rxl.listening_mask:
       st["state"] = "listening"
     elif mask == rxl.silenced_mask and self._rxl_enabled:
@@ -721,7 +753,7 @@ class XcpRadarLogger:
     elif RX_LISTEN_WRITES_ALLOWED and stage == "mta":
       addr = rxl.mask_addr + 3
       pkt = b"\xF6\x00\x00\x00" + addr.to_bytes(4, "big")
-    elif RX_LISTEN_WRITES_ALLOWED and stage == "download":
+    elif RX_LISTEN_WRITES_ALLOWED and stage == "download" and rxl.listening_mask is not None:
       addr, size = rxl.mask_addr + 3, 1
       pkt = bytes([0xF0, 0x01, rxl.listening_mask & 0xFF]) + bytes(5)
     else:
@@ -855,6 +887,7 @@ class XcpRadarLogger:
     self._rxl_stage = None
     self._rxl_seed = None
     self._rxl_last_poll_ns = 0
+    self._rxl_aux_pending = False
     if self._rxl_state["state"] in ("writing", "checking"):
       self._rxl_state["state"] = "polling"
     self._wayb_lead_slot = None
@@ -1061,7 +1094,7 @@ class XcpRadarLogger:
       if slot.startswith("aeb:"):
         self._handle_aeb_reply_locked(slot, size, data, now_ns)
       elif slot.startswith("rxl:"):
-        self._handle_rxl_poll_locked(size, data, now_ns)
+        self._handle_rxl_poll_locked(slot, size, data, now_ns)
       else:
         self._handle_wayb_reply_locked(slot, size, data, now_ns)
     elif cmd_type == "RXL":
@@ -1836,7 +1869,7 @@ class XcpRadarLogger:
   # A pipelined (tail) pick that is rejected for targeting an outstanding address is rolled back
   # over exactly these, so the rejection leaves no trace (no lost init task, no cursor drift).
   _SCHED_SCALARS = ("_read_seq", "_last_probe_seq", "scan_cursor", "_stationary_init_skip_count", "_wayb_last_round_ns", "_aeb_last_round_ns",
-                   "_rxl_last_poll_ns")
+                   "_rxl_last_poll_ns", "_rxl_aux_pending")
   _SCHED_CONTAINERS = ("_protect_hist", "_init_queue", "_init_queued", "_init_stamp", "_wayb_queue", "_aeb_queue", "_aeb_round")
 
   def _sched_snapshot_locked(self) -> tuple[dict, dict]:

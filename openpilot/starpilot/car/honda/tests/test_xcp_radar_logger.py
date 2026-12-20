@@ -1976,7 +1976,7 @@ def _aeb_cp(fw: bytes = b"36802-TBA-A150\x00\x00"):
 
 def _aeb_logger(monkeypatch, cp=None):
   _capture_events(monkeypatch)
-  logger = XcpRadarLogger(cp if cp is not None else _aeb_cp())
+  logger = XcpRadarLogger(cp if cp is not None else _aeb_cp(), listen_rx=False)
   logger.state = "READY"
   logger.last_v_ego = 18.0
   logger._tx_armed = True
