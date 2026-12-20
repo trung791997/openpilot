@@ -49,6 +49,14 @@ public final class ShizukuBridge {
     }
   };
 
+  public static synchronized void onBinderReceived(Context ctx, IBinder binder) {
+    cachedSvc = binder;
+    attached = false;
+    if (ctx != null && binder != null) {
+      attach(ctx, binder);
+    }
+  }
+
   public static synchronized IBinder getBinder(Context ctx) {
     if (cachedSvc != null && cachedSvc.isBinderAlive()) {
       if (!attached) attach(ctx, cachedSvc);

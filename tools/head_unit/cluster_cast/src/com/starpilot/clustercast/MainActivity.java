@@ -41,7 +41,7 @@ public final class MainActivity extends Activity {
     public void run() {
       if (ShizukuBridge.isRunning()) {
         statusTv.setText("Shizuku VirtualDisplay active -> " + hostEt.getText() + ":" + portEt.getText());
-      } else {
+      } else if (!"Idle".equals(StreamService.statusLine)) {
         statusTv.setText(StreamService.statusLine);
       }
       ui.postDelayed(this, 1000);

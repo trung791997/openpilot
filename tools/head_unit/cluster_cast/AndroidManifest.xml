@@ -24,5 +24,12 @@
         android:name=".StreamService"
         android:exported="false"
         android:foregroundServiceType="mediaProjection" />
+    <provider
+        android:name=".ShizukuProvider"
+        android:authorities="com.starpilot.clustercast.shizuku"
+        android:enabled="true"
+        android:exported="true"
+        android:multiprocess="false"
+        android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
   </application>
 </manifest>
