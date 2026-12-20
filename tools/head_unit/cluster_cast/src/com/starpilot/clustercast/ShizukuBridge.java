@@ -176,7 +176,8 @@ public final class ShizukuBridge {
       return "Approve Shizuku permission popup, then tap again";
     }
     String apk = ctx.getApplicationInfo().sourceDir;
-    String shellCmd = "CLASSPATH=" + apk + " app_process / com.starpilot.clustercast.ClusterCastRunner "
+    String shellCmd = "pkill -f ClusterCastRunner 2>/dev/null; sleep 0.2; exec env CLASSPATH=" + apk
+        + " app_process / com.starpilot.clustercast.ClusterCastRunner "
         + host + " " + port + " " + fps + " " + quality + " " + component;
     Parcel data = Parcel.obtain();
     Parcel reply = Parcel.obtain();
@@ -203,16 +204,34 @@ public final class ShizukuBridge {
   public static void stopVirtualDisplay() {
     IBinder proc = activeRemoteProc;
     activeRemoteProc = null;
-    if (proc == null) return;
-    Parcel data = Parcel.obtain();
-    Parcel reply = Parcel.obtain();
-    try {
-      data.writeInterfaceToken(REMOTE_PROC_DESC);
-      proc.transact(RP_DESTROY, data, reply, 0);
-    } catch (Throwable ignored) {
-    } finally {
-      data.recycle();
-      reply.recycle();
+    if (proc != null) {
+      Parcel data = Parcel.obtain();
+      Parcel reply = Parcel.obtain();
+      try {
+        data.writeInterfaceToken(REMOTE_PROC_DESC);
+        proc.transact(RP_DESTROY, data, reply, 0);
+      } catch (Throwable ignored) {
+      } finally {
+        data.recycle();
+        reply.recycle();
+      }
+    }
+    // Also sweep any orphaned ClusterCastRunner (e.g. after app restart)
+    IBinder svc = cachedSvc;
+    if (svc != null && svc.isBinderAlive()) {
+      Parcel data = Parcel.obtain();
+      Parcel reply = Parcel.obtain();
+      try {
+        data.writeInterfaceToken(SERVICE_DESC);
+        data.writeStringArray(new String[] {"sh", "-c", "pkill -f ClusterCastRunner 2>/dev/null || true"});
+        data.writeStringArray(null);
+        data.writeString(null);
+        svc.transact(TX_NEW_PROCESS, data, reply, 0);
+      } catch (Throwable ignored) {
+      } finally {
+        data.recycle();
+        reply.recycle();
+      }
     }
   }
 
