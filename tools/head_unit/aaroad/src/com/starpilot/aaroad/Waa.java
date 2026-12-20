@@ -155,6 +155,169 @@ public final class Waa {
     }
   }
 
+  // No-video watchdog. After startGAL(UsbHostTransport) returns, wait WD_MS; if the decoder-input hook
+  // (hookVtime: ProjectionRenderer.decodeBuffer, same process and class loader as the startGAL hook) has seen no
+  // frame since, kill this process; the head unit respawns the AA app, which is what fixes the stuck state by hand.
+  // Limits survive the kill in a file: at most 1 kill per 90 s and 3 per 30 min. Kill switch: waa_no_watchdog.
+  private static final String NO_WATCHDOG = "/data/local/tmp/waa_no_watchdog";
+  private static final long WD_MS = 12000, WD_TCP_MS = 20000, WD_MIN_GAP_MS = 90000, WD_WIN_MS = 30 * 60000L;
+  private static final int WD_MAX_IN_WIN = 3;
+  private static volatile long vidFrames = 0;  // decoder-input frames since process start; counted even if vtime is off
+  private static volatile int wdGen = 0;
+
+  private static void wdCancel() {
+    wdGen++;
+  }
+
+  private static void wdArm(final Object svc, final long waitMs, final String kind) {
+    try {
+      final int gen = ++wdGen;
+      final long base = vidFrames;
+      Thread t = new Thread(new Runnable() {
+        @Override
+        public void run() {
+          try {
+            Thread.sleep(waitMs);
+            if (gen != wdGen || vidFrames != base) return;
+            if (new java.io.File(NO_WATCHDOG).exists()) return;
+            Object gal = null;
+            try {
+              gal = XposedHelpers.getObjectField(svc, "mGal");
+            } catch (Throwable ignored) {
+            }
+            long secs = waitMs / 1000L;
+            if (!wdAllowKill()) {
+              Xlog.log("waa: watchdog: no video " + secs + " s after " + kind + " startGAL, kill limit reached, doing nothing");
+              return;
+            }
+            Xlog.log("waa: watchdog: no video " + secs + " s after " + kind + " startGAL, restarting AA process (mGal=" + gal + ")");
+            android.os.Process.killProcess(android.os.Process.myPid());
+          } catch (Throwable e) {
+            try {
+              Xlog.log("waa: watchdog error: " + e);
+            } catch (Throwable ignored) {
+            }
+          }
+        }
+      }, "waa-watchdog");
+      t.setDaemon(true);
+      t.start();
+    } catch (Throwable e) {
+      Xlog.log("waa: watchdog arm failed: " + e);
+    }
+  }
+
+  // Reads kill timestamps (ms since epoch, one per line), applies the limits, and records this kill.
+  // Own data dir first (the AA uid owns it); /data/local/tmp is shell-owned 0771 so the uid cannot create files
+  // there, it is used only if a writable file already exists. Any I/O failure -> no kill (fail safe).
+  private static synchronized boolean wdAllowKill() {
+    try {
+      java.io.File f = new java.io.File("/data/data/" + PKG + "/waa_wd_kills.txt");
+      java.io.File alt = new java.io.File("/data/local/tmp/waa_wd_kills.txt");
+      if (!f.exists() && alt.exists() && alt.canWrite()) f = alt;
+      long now = System.currentTimeMillis();
+      java.util.ArrayList<Long> keep = new java.util.ArrayList<Long>();
+      if (f.exists()) {
+        java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f));
+        try {
+          String line;
+          while ((line = r.readLine()) != null) {
+            try {
+              long v = Long.parseLong(line.trim());
+              if (v <= now && now - v < WD_WIN_MS) keep.add(v);
+            } catch (NumberFormatException ignored) {
+            }
+          }
+        } finally {
+          r.close();
+        }
+      }
+      if (keep.size() >= WD_MAX_IN_WIN) return false;
+      for (long v : keep) if (now - v < WD_MIN_GAP_MS) return false;
+      keep.add(now);
+      java.io.FileWriter w = new java.io.FileWriter(f, false);
+      try {
+        for (long v : keep) w.write(v + "\n");
+      } finally {
+        w.close();
+      }
+      return true;
+    } catch (Throwable e) {
+      Xlog.log("waa: watchdog: rate-limit file error, not killing: " + e);
+      return false;
+    }
+  }
+
+  // USB takeover: a live wireless session leaves mGal set, so startGAL(UsbHostTransport) returns at once and
+  // finishGAL CONNECT_ERROR repeats. End the stale session with the app's own teardown (mFinishRunnable =
+  // AndroidAutoService$5: "finish Gal", then under mGalLock mGal.stop(); mGal = null), then let startGAL run.
+  // startGAL and mFinishRunnable both run on the main looper (mHandler = new Handler() in onCreate), so on the
+  // main thread the runnable is run inline (posting it and polling would wait for ourselves).
+  private static final String NO_USBTAKEOVER = "/data/local/tmp/waa_no_usbtakeover";
+  // Transport class of the startGAL call that set the current mGal; takeover only ends a non-USB (wireless) session.
+  private static volatile String galTransport = null;
+  private static volatile Object galRecorded = null;
+
+  private static void usbTakeover(XC_MethodHook.MethodHookParam param) {
+    try {
+      if (new java.io.File(NO_USBTAKEOVER).exists()) return;
+      Object transport = param.args[0];
+      if (transport == null) return;
+      String tName = transport.getClass().getName();
+      boolean isUsb = tName.contains("UsbHostTransport");
+      boolean isTcp = tName.contains("TcpTransport");
+      if (!isUsb && !isTcp) return;
+      final Object svc = param.thisObject;
+      Object gal = XposedHelpers.getObjectField(svc, "mGal");
+      if (gal == null) return;
+      String old = galTransport;
+      String tag = isUsb ? "usb takeover" : "waa takeover";
+      if (isUsb && (old == null || old.contains("UsbHostTransport"))) {
+        Xlog.log("waa: " + tag + ": skip, current session transport=" + old);
+        return;
+      }
+      Xlog.log("waa: " + tag + ": ending stale session (old gal=" + gal + ", old transport=" + old + ", new transport=" + transport + ")");
+      final Runnable fin = (Runnable) XposedHelpers.getObjectField(svc, "mFinishRunnable");
+      final Object cb = XposedHelpers.getObjectField(svc, "mAndroidAutoControlCallback");
+      long t0 = System.currentTimeMillis();
+      if (Looper.myLooper() == Looper.getMainLooper()) {
+        fin.run();
+      } else {
+        Handler h = (Handler) XposedHelpers.getObjectField(svc, "mHandler");
+        h.post(fin);
+      }
+      while (XposedHelpers.getObjectField(svc, "mGal") != null && System.currentTimeMillis() - t0 < 3000) {
+        Thread.sleep(50);
+      }
+      long dt = System.currentTimeMillis() - t0;
+      if (XposedHelpers.getObjectField(svc, "mGal") != null) {
+        try {
+          Object lock = XposedHelpers.getObjectField(svc, "mGalLock");
+          synchronized (lock) {
+            Object stale = XposedHelpers.getObjectField(svc, "mGal");
+            if (stale != null) {
+              try { XposedHelpers.callMethod(stale, "stop"); } catch (Throwable ignored) {}
+              XposedHelpers.setObjectField(svc, "mVideoFocus", -1);
+              XposedHelpers.setObjectField(svc, "mGal", null);
+            }
+          }
+          Xlog.log("waa: " + tag + ": force-cleared mGal after " + dt + " ms");
+        } catch (Throwable ft) {
+          Xlog.log("waa: " + tag + ": force-clear failed: " + ft);
+        }
+      } else {
+        Xlog.log("waa: " + tag + ": cleared after " + dt + " ms");
+      }
+      // mFinishRunnable nulls the UI control callback; keep it for the new session.
+      if (cb != null && XposedHelpers.getObjectField(svc, "mAndroidAutoControlCallback") == null) {
+        XposedHelpers.setObjectField(svc, "mAndroidAutoControlCallback", cb);
+        Xlog.log("waa: " + tag + ": control callback restored");
+      }
+    } catch (Throwable t) {
+      Xlog.log("waa: session takeover failed: " + t);
+    }
+  }
+
   private static void installDiagnostics(Class<?> serviceCls, ClassLoader cl) {
     final Class<?> transportCls;
     try {
@@ -237,6 +400,8 @@ public final class Waa {
       XposedHelpers.findAndHookMethod(serviceCls, "startGAL", transportCls, new XC_MethodHook() {
         @Override
         protected void beforeHookedMethod(MethodHookParam param) {
+          wdCancel();
+          usbTakeover(param);
           // Our own direct call (watchdog) already holds the flag and passes via this thread-local-free
           // check: a second entry while the flag is set and no direct call is in flight is skipped.
           if (directCall.get()) {
@@ -254,6 +419,24 @@ public final class Waa {
         @Override
         protected void afterHookedMethod(MethodHookParam param) {
           Xlog.log("waa: startGAL returned" + (param.getThrowable() != null ? " throwable=" + param.getThrowable() : ""));
+          try {
+            if (param.args[0] != null) {
+              String tn = param.args[0].getClass().getName();
+              if (tn.contains("UsbHostTransport")) wdArm(param.thisObject, WD_MS, "USB");
+              else if (tn.contains("TcpTransport")) wdArm(param.thisObject, WD_TCP_MS, "wireless");
+            }
+          } catch (Throwable ignored) {
+          }
+          try {
+            // Record only when this call created a new mGal; a call turned away (mGal already set) must not
+            // relabel the running session with its own transport.
+            Object g = XposedHelpers.getObjectField(param.thisObject, "mGal");
+            if (g != null && g != galRecorded && param.args[0] != null) {
+              galRecorded = g;
+              galTransport = param.args[0].getClass().getName();
+            }
+          } catch (Throwable ignored) {
+          }
         }
       });
     } catch (Throwable t) {
@@ -509,6 +692,7 @@ public final class Waa {
           "com.google.android.projection.protocol.VideoFrame", new XC_MethodHook() {
         @Override
         protected void beforeHookedMethod(MethodHookParam param) {
+          vidFrames++;
           if (vtOff || tuneVtime == 0) return;
           try {
             vtOnIn(param.thisObject, param.args[0]);
