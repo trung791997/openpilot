@@ -39,18 +39,18 @@ def instruction(steps):
 def test_the_banner_lanes_reach_the_instruction_left_to_right():
   result = instruction(copy.deepcopy(HIGHWAY))
   assert result['lanes'] == [
-    {'directions': STRAIGHT, 'active': False, 'activeDirection': 0},
-    {'directions': STRAIGHT, 'active': False, 'activeDirection': 0},
-    {'directions': STRAIGHT | SLIGHT_RIGHT, 'active': True, 'activeDirection': SLIGHT_RIGHT},
-    {'directions': SLIGHT_RIGHT, 'active': True, 'activeDirection': SLIGHT_RIGHT}]
+    {'directions': ['straight'], 'active': False, 'activeDirection': ''},
+    {'directions': ['straight'], 'active': False, 'activeDirection': ''},
+    {'directions': ['straight', 'slight right'], 'active': True, 'activeDirection': 'slight right'},
+    {'directions': ['slight right'], 'active': True, 'activeDirection': 'slight right'}]
   assert result['toward'] == 'Garland'
 
 
 def test_without_banner_lanes_the_maneuver_intersection_lanes_are_used():
   steps = copy.deepcopy(HIGHWAY)
   del steps[0]['bannerInstructions'][1]['sub']
-  assert instruction(steps)['lanes'] == [{'directions': STRAIGHT, 'active': False, 'activeDirection': 0},
-                                         {'directions': SLIGHT_RIGHT, 'active': True, 'activeDirection': SLIGHT_RIGHT}]
+  assert instruction(steps)['lanes'] == [{'directions': ['straight'], 'active': False, 'activeDirection': ''},
+                                         {'directions': ['slight right'], 'active': True, 'activeDirection': 'slight right'}]
   # an intersection lane without `active` counts as one to use when it is valid
   del steps[1]['intersections'][0]['lanes'][1]['active']
   assert instruction(steps)['lanes'][1]['active'] is True
@@ -127,6 +127,7 @@ def test_the_lanes_fit_the_navigation_message():
   message = messaging.new_message('starpilotNavigation', valid=True)
   message.starpilotNavigation = navigation_envelope({'instruction': instruction(copy.deepcopy(HIGHWAY))})
   sent = message.starpilotNavigation.navigation.instruction
-  assert [(lane.directions, lane.active, lane.activeDirection) for lane in sent.lanes] == [
-    (1, False, 0), (1, False, 0), (3, True, 2), (2, True, 2)]
+  assert [(list(lane.directions), lane.active, lane.activeDirection) for lane in sent.lanes] == [
+    (['straight'], False, ''), (['straight'], False, ''), (['straight', 'slight right'], True, 'slight right'),
+    (['slight right'], True, 'slight right')]
   assert sent.toward == 'Garland'

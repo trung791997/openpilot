@@ -398,6 +398,7 @@ def publish_status(pm, value: dict, phone_fix=None, head_unit_fix=None) -> None:
 
 
 def main():
+  import capnp
   from openpilot.cereal import messaging
   from openpilot.common.realtime import Ratekeeper
   from openpilot.common.swaglog import cloudlog
@@ -429,6 +430,9 @@ def main():
           publish_status(pm, value, phone_fix, head_unit_fix=head_unit_fix)
       except (ValidationError, OSError, ValueError):
         cloudlog.warning('navigation settings or route unavailable')
+      except capnp.KjException:
+        # A frame the schema rejects loses that one status message, not the whole always_run process.
+        cloudlog.exception('navigation status does not fit the message')
       rate.keep_time()
   finally:
     owner.position_store.flush(force=True)

@@ -123,6 +123,12 @@ def lane_bits(indications) -> int:
   return bits
 
 
+def lane_names(bits: int) -> list[str]:
+  """Navigation.Instruction.Lane is text on the wire (directions List(Text), activeDirection Text), so the arrow bits
+  go out as names. The merge bits have no name and are dropped."""
+  return [name for name, bit in LANE_BITS.items() if bits & bit]
+
+
 def lanes(banners: list, upcoming: dict, maneuver_type: str, maneuver_modifier: str) -> tuple:
   """The lanes before the maneuver at the end of this step, left to right: ((directions, use, arrow to use), ...).
 
@@ -312,7 +318,8 @@ class NavigationRoute:
                        'remainingDurationSeconds': duration, 'exitDegrees': step.exit_degrees,
                        'exitNumber': step.exit_number, 'drivingLeft': step.driving_left, 'roadName': step.road,
                        'roadRef': step.ref,
-                       'lanes': [{'directions': bits, 'active': use, 'activeDirection': arrow} for bits, use, arrow in step.lanes],
+                       'lanes': [{'directions': lane_names(bits), 'active': use, 'activeDirection': (lane_names(arrow) or [''])[0]}
+                                 for bits, use, arrow in step.lanes],
                        'toward': step.toward}
     upcoming = self.steps[min(index + 1, len(self.steps) - 1)]
     next_maneuver = {'maneuverType': upcoming.maneuver_type, 'maneuverModifier': upcoming.modifier,
