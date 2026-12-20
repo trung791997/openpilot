@@ -645,14 +645,15 @@ class XcpRadarLogger:
     }
 
   def _next_rxl_poll_locked(self, now_ns: int, exclude: frozenset = frozenset()) -> tuple[str, int, int] | None:
-    if not self._rxl_enabled or self._rxl_active:
+    rxl = self._rxl
+    if not self._rxl_enabled or self._rxl_active or rxl is None:
       return None
     if self._rxl_last_poll_ns != 0 and now_ns - self._rxl_last_poll_ns < RX_LISTEN_POLL_NS:
       return None
-    if self._rxl.mask_addr in exclude:
+    if rxl.mask_addr in exclude:
       return None
     self._rxl_last_poll_ns = now_ns
-    return ("rxl:mask", self._rxl.mask_addr, 4)
+    return ("rxl:mask", rxl.mask_addr, 4)
 
   def _rxl_fail_locked(self, why: str, now_ns: int) -> None:
     self._rxl_active = False
@@ -669,15 +670,16 @@ class XcpRadarLogger:
     cloudlog.warning(f"xcp_radar_logger: receive re-enable: {why}" + ("" if self._rxl_enabled else ", turned off for this drive"))
 
   def _handle_rxl_poll_locked(self, size: int, payload: bytes, now_ns: int) -> None:
-    if len(payload) < 1 + size:
+    rxl = self._rxl
+    if rxl is None or len(payload) < 1 + size:
       return
     mask = int.from_bytes(payload[1:5], "big")
     st = self._rxl_state
     st["mask"] = f"{mask:#010x}"
     st["updated_ns"] = now_ns
-    if mask == self._rxl.listening_mask:
+    if mask == rxl.listening_mask:
       st["state"] = "listening"
-    elif mask == self._rxl.silenced_mask and self._rxl_enabled:
+    elif mask == rxl.silenced_mask and self._rxl_enabled:
       if st["state"] == "deaf":
         return  # already checked and reported: keep polling, do not re-run the sequence
       if RX_LISTEN_WRITES_ALLOWED and st["writes"] >= RX_LISTEN_MAX_WRITES:
@@ -694,6 +696,7 @@ class XcpRadarLogger:
   def _build_rxl_cto_locked(self, now_ns: int) -> bytes | None:
     """Next request of the check/write sequence. Only called with nothing outstanding; every step waits for its answer."""
     rxl = self._rxl
+    assert rxl is not None
     stage = self._rxl_stage
     if stage == "drain":
       # anything still on its way from the reads before this is discarded during the quiet window
@@ -729,6 +732,7 @@ class XcpRadarLogger:
 
   def _handle_rxl_reply_locked(self, stage: str, size: int, payload: bytes, now_ns: int) -> None:
     rxl = self._rxl
+    assert rxl is not None
     st = self._rxl_state
     if stage != self._rxl_stage or not self._rxl_active:
       return
@@ -746,7 +750,7 @@ class XcpRadarLogger:
         self._rxl_active = False
         self._rxl_stage = None
         st["state"] = "fw_mismatch"
-        st["last_err"] = f"firmware at {base:#x} is not the analysed build"
+        st["last_err"] = f"firmware at {base:#x} is not the analyzed build"
         st["updated_ns"] = now_ns
         cloudlog.warning(f"xcp_radar_logger: receive re-enable: {st['last_err']}, turned off for this drive")
         return
@@ -771,7 +775,7 @@ class XcpRadarLogger:
         if not self._rxl_deaf_warned:
           self._rxl_deaf_warned = True
           cloudlog.warning(f"xcp_radar_logger: radar receive group is off, group mask {mask:#010x}; "
-                           "writing is not enabled on this branch (RX_LISTEN_WRITES_ALLOWED)")
+                           + "writing is not enabled on this branch (RX_LISTEN_WRITES_ALLOWED)")
         return
       self._rxl_stage = "seed"
     elif stage == "seed":
@@ -1046,15 +1050,17 @@ class XcpRadarLogger:
     elif cmd_type == "UNLOCK":
       self.state = "READY"
     elif cmd_type == "F4":
+      assert isinstance(slot, int)
       if len(data) >= 1 + size:
         self._record_read_locked(0, now_ns, max(0, now_ns - sent_ns), slot, offset, size, bytes(data[1 : 1 + size]).hex())
       self._handle_f4_reply_locked(slot, offset, size, data, now_ns, sent_ns)
     elif cmd_type == "WAYB":
+      assert isinstance(slot, str)
       if len(data) >= 1 + size:
         self._record_read_locked(1, now_ns, max(0, now_ns - sent_ns), slot, offset, size, bytes(data[1 : 1 + size]).hex())
-      if str(slot).startswith("aeb:"):
+      if slot.startswith("aeb:"):
         self._handle_aeb_reply_locked(slot, size, data, now_ns)
-      elif str(slot).startswith("rxl:"):
+      elif slot.startswith("rxl:"):
         self._handle_rxl_poll_locked(size, data, now_ns)
       else:
         self._handle_wayb_reply_locked(slot, size, data, now_ns)

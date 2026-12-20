@@ -8,7 +8,6 @@ import zlib
 from opendbc.car.honda.values import HondaFlags
 import openpilot.starpilot.car.honda.xcp_radar_logger as xcp_mod
 from openpilot.starpilot.car.honda.xcp_radar_logger import (
-  REC0,
   XCP_BUS,
   XCP_DTO,
   XcpRadarLogger,
@@ -187,7 +186,7 @@ def test_c_crc_mismatch_never_writes(monkeypatch):
   _run(logger, radar, 400, t)
   assert radar.f4_addrs().count(MASK_ADDR) == n  # feature off: no more polls
   _no_write_frames(radar)
-  assert any("not the analysed build" in w for w in warnings)
+  assert any("not the analyzed build" in w for w in warnings)
 
 
 def test_d_writes_allowed_full_sequence_matches_panda_allowance(monkeypatch):
