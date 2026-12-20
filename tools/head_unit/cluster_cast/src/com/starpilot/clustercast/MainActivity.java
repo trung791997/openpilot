@@ -61,7 +61,7 @@ public final class MainActivity extends Activity {
     sv.addView(root);
 
     TextView title = new TextView(this);
-    title.setText("ClusterCast (584x215)");
+    title.setText("ClusterCast H.264 (576x192)");
     title.setTextSize(24);
     title.setTextColor(Color.WHITE);
     root.addView(title);
@@ -73,10 +73,10 @@ public final class MainActivity extends Activity {
     statusTv.setPadding(0, 12, 0, 24);
     root.addView(statusTv);
 
-    hostEt = labeledInput(root, "HU IP (HUTEST5)", p.getString("host", "192.168.77.1"));
+    hostEt = labeledInput(root, "HU IP (auto-failover HUTEST5 / Tailscale)", p.getString("host", "192.168.77.1"));
     portEt = labeledInput(root, "Port", String.valueOf(p.getInt("port", 5290)));
     fpsEt = labeledInput(root, "FPS (1-60)", String.valueOf(p.getInt("fps", 60)));
-    qualEt = labeledInput(root, "JPEG Quality (30-95)", String.valueOf(p.getInt("quality", 60)));
+    qualEt = labeledInput(root, "H.264 Quality (30-95, 60=2Mbps)", String.valueOf(p.getInt("quality", 60)));
 
     TextView appLbl = new TextView(this);
     appLbl.setText("App for Shizuku Virtual Display");
@@ -170,8 +170,8 @@ public final class MainActivity extends Activity {
     SharedPreferences.Editor e = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
     e.putString("host", hostEt.getText().toString().trim());
     e.putInt("port", parseInt(portEt, 5290));
-    e.putInt("fps", parseInt(fpsEt, 12));
-    e.putInt("quality", parseInt(qualEt, 72));
+    e.putInt("fps", parseInt(fpsEt, 60));
+    e.putInt("quality", parseInt(qualEt, 60));
     e.putInt("crop_y", cropSeek.getProgress());
     int idx = appSpin.getSelectedItemPosition();
     if (idx >= 0 && idx < appComponents.size()) e.putString("comp", appComponents.get(idx));
@@ -182,11 +182,22 @@ public final class MainActivity extends Activity {
     savePrefs();
     stopService(new Intent(this, StreamService.class));
     int idx = appSpin.getSelectedItemPosition();
-    String comp = (idx >= 0 && idx < appComponents.size()) ? appComponents.get(idx) : "-";
-    String res = ShizukuBridge.startVirtualDisplay(
-        this, hostEt.getText().toString().trim(), parseInt(portEt, 5290),
-        parseInt(fpsEt, 12), parseInt(qualEt, 72), comp);
-    statusTv.setText("ok".equals(res) ? "Started Shizuku VirtualDisplay (" + comp + ")" : res);
+    final String comp = (idx >= 0 && idx < appComponents.size()) ? appComponents.get(idx) : "-";
+    final String host = hostEt.getText().toString().trim();
+    final int port = parseInt(portEt, 5290);
+    final int fps = parseInt(fpsEt, 60);
+    final int qual = parseInt(qualEt, 60);
+    statusTv.setText("Starting Shizuku VirtualDisplay...");
+    new Thread(new Runnable() {
+      @Override public void run() {
+        final String res = ShizukuBridge.startVirtualDisplay(MainActivity.this, host, port, fps, qual, comp);
+        ui.post(new Runnable() {
+          @Override public void run() {
+            statusTv.setText("ok".equals(res) ? "Started Shizuku VirtualDisplay (" + comp + ")" : res);
+          }
+        });
+      }
+    }, "cc-shizuku-start").start();
   }
 
   private void startProjection() {
@@ -213,8 +224,8 @@ public final class MainActivity extends Activity {
       svc.putExtra(StreamService.EXTRA_DATA, data);
       svc.putExtra(StreamService.EXTRA_HOST, hostEt.getText().toString().trim());
       svc.putExtra(StreamService.EXTRA_PORT, parseInt(portEt, 5290));
-      svc.putExtra(StreamService.EXTRA_FPS, parseInt(fpsEt, 12));
-      svc.putExtra(StreamService.EXTRA_QUALITY, parseInt(qualEt, 72));
+      svc.putExtra(StreamService.EXTRA_FPS, parseInt(fpsEt, 60));
+      svc.putExtra(StreamService.EXTRA_QUALITY, parseInt(qualEt, 60));
       svc.putExtra(StreamService.EXTRA_CROP_Y, cropSeek.getProgress());
       startForegroundService(svc);
     }

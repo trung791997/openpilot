@@ -22,8 +22,10 @@ final class ClusterStreamRelay {
 
   private static boolean started;
   private static final Object clientLock = new Object();
+  private static final Object phoneLock = new Object();
   private static volatile DataOutputStream meterOut;
   private static volatile LocalSocket meterSock;
+  private static volatile Socket activePhoneSock;
 
   static synchronized void install(String pkg, String process) {
     if (started || !Relay.PKG.equals(pkg) || !Relay.PKG.equals(process)) return;
@@ -73,17 +75,34 @@ final class ClusterStreamRelay {
         }
         Xlog.log("aaroad: cstream tcp listening on :" + TCP_PORT);
         while (true) {
-          Socket c = null;
           try {
-            c = srv.accept();
+            final Socket c = srv.accept();
             c.setTcpNoDelay(true);
-            c.setSoTimeout(15000);
+            c.setSoTimeout(8000);
+            synchronized (phoneLock) {
+              closeQuietly(activePhoneSock);
+              activePhoneSock = c;
+            }
             Xlog.log("aaroad: cstream phone connected " + c.getInetAddress().getHostAddress());
-            servePhone(c);
+            Thread reader = new Thread(new Runnable() {
+              @Override
+              public void run() {
+                try {
+                  servePhone(c);
+                } catch (Throwable e) {
+                  Xlog.log("aaroad: cstream phone ended: " + e);
+                } finally {
+                  synchronized (phoneLock) {
+                    if (activePhoneSock == c) activePhoneSock = null;
+                  }
+                  closeQuietly(c);
+                }
+              }
+            }, "cstream-phone");
+            reader.setDaemon(true);
+            reader.start();
           } catch (Throwable e) {
-            Xlog.log("aaroad: cstream phone ended: " + e);
-          } finally {
-            closeQuietly(c);
+            Xlog.log("aaroad: cstream tcp accept error: " + e);
           }
         }
       }

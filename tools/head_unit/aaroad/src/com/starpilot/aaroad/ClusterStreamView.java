@@ -45,6 +45,8 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
   private volatile boolean drainRunning;
   private byte[] cachedSps;
   private byte[] cachedPps;
+  private byte[] activeSps;
+  private byte[] activePps;
   private boolean readerStarted;
 
   private final Runnable hideTask = new Runnable() {
@@ -219,23 +221,60 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     return false;
   }
 
+  private static boolean containsIdr(byte[] d, int len) {
+    int i = 0;
+    while (i < len - 4) {
+      int sc = startCodeLen(d, i, len);
+      if (sc > 0) {
+        int t = d[i + sc] & 0x1F;
+        if (t == 5) return true;
+        i += sc;
+      } else {
+        i++;
+      }
+    }
+    return false;
+  }
+
   private void handleH264Packet(byte[] data, int len) {
     extractSpsPps(data, len);
     boolean configOnly = isConfigOnly(data, len);
+
+    // If SPS or PPS changed (e.g. switched app/encoder or reconnected from another phone),
+    // tear down the existing decoder so it reconfigures cleanly with the new parameters.
+    if (decoder != null && cachedSps != null && cachedPps != null
+        && (!java.util.Arrays.equals(cachedSps, activeSps) || !java.util.Arrays.equals(cachedPps, activePps))) {
+      Xlog.log("aaroad: cstream H264 SPS/PPS changed -> reconfiguring decoder");
+      releaseDecoder();
+    }
 
     if (decoder == null) {
       if (cachedSps == null || cachedPps == null) return;
       if (!initDecoder()) return;
       if (configOnly) return; // already passed via csd-0/csd-1
     } else if (configOnly) {
+      // Same SPS/PPS arrived as a standalone config packet (new TCP session/reconnect):
+      // flush stale reference frames so the upcoming IDR locks on cleanly without artifacts.
+      synchronized (codecLock) {
+        MediaCodec c = decoder;
+        if (c != null) {
+          try { c.flush(); } catch (Throwable ignored) {}
+        }
+      }
       return;
     }
 
+    boolean isIdr = containsIdr(data, len);
     synchronized (codecLock) {
       MediaCodec c = decoder;
       if (c == null) return;
       try {
-        int inIdx = c.dequeueInputBuffer(15000);
+        int inIdx = -1;
+        int attempts = isIdr ? 4 : 1;
+        long waitUs = isIdr ? 25000 : 15000;
+        for (int a = 0; a < attempts && inIdx < 0; a++) {
+          inIdx = c.dequeueInputBuffer(waitUs);
+        }
         if (inIdx < 0) return;
         ByteBuffer inBuf = inputBuffers[inIdx];
         inBuf.clear();
@@ -287,6 +326,8 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
       }
 
       decoder = c;
+      activeSps = cachedSps.clone();
+      activePps = cachedPps.clone();
       inputBuffers = c.getInputBuffers();
       outputBuffers = c.getOutputBuffers();
       drainRunning = true;

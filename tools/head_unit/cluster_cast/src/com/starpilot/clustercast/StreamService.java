@@ -54,6 +54,7 @@ public final class StreamService extends Service {
       stopSelf();
       return START_NOT_STICKY;
     }
+    releaseSession();
     startFg();
 
     final String host = intent.getStringExtra("host");
@@ -118,13 +119,17 @@ public final class StreamService extends Service {
     }
   }
 
-  @Override
-  public void onDestroy() {
+  private void releaseSession() {
     running = false;
     ui.removeCallbacks(statusSync);
     if (vdisp != null) { vdisp.release(); vdisp = null; }
     if (encoder != null) { encoder.stop(); encoder = null; }
     if (projection != null) { projection.stop(); projection = null; }
+  }
+
+  @Override
+  public void onDestroy() {
+    releaseSession();
     statusLine = "Idle";
     super.onDestroy();
   }

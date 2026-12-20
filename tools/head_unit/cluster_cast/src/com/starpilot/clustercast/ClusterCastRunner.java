@@ -8,7 +8,9 @@ import android.os.Looper;
 //   CLASSPATH=<apk> app_process / com.starpilot.clustercast.ClusterCastRunner <host> <port> <fps> <quality> <component>
 // Connects VirtualDisplay(576x192, 160 dpi) directly to MediaCodec's zero-copy input Surface.
 public final class ClusterCastRunner {
-  private static final int DPI = 160;
+  // 100 dpi makes 576x192 report 921x307 dp, clearing Android's 220 dp minimum resizable task height
+  // so apps like YouTube Morphe and Waze render full landscape UI instead of refusing/blanking.
+  private static final int DPI = 100;
 
   public static void main(String[] args) throws Exception {
     if (args.length < 5) {
@@ -32,28 +34,40 @@ public final class ClusterCastRunner {
     } catch (Throwable ignored) {}
     DisplayManager dm = (DisplayManager) ctx.getSystemService(android.content.Context.DISPLAY_SERVICE);
 
-    H264StreamEncoder encoder = new H264StreamEncoder(host, port, fps, bitrate);
+    final H264StreamEncoder encoder = new H264StreamEncoder(host, port, fps, bitrate);
     int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
         | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
         | (1 << 10); // VIRTUAL_DISPLAY_FLAG_TRUSTED
-    VirtualDisplay vd;
+    VirtualDisplay vdTmp;
+    boolean trusted = true;
     try {
-      vd = dm.createVirtualDisplay("ClusterCast", H264StreamEncoder.WIDTH, H264StreamEncoder.HEIGHT,
+      vdTmp = dm.createVirtualDisplay("ClusterCast", H264StreamEncoder.WIDTH, H264StreamEncoder.HEIGHT,
           DPI, encoder.getInputSurface(), flags);
     } catch (SecurityException e) {
-      vd = dm.createVirtualDisplay("ClusterCast", H264StreamEncoder.WIDTH, H264StreamEncoder.HEIGHT,
+      trusted = false;
+      vdTmp = dm.createVirtualDisplay("ClusterCast", H264StreamEncoder.WIDTH, H264StreamEncoder.HEIGHT,
           DPI, encoder.getInputSurface(),
           DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY);
     }
+    final VirtualDisplay vd = vdTmp;
     final int displayId = vd.getDisplay().getDisplayId();
-    System.out.println("CLUSTERCAST_DISPLAY=" + displayId + " H264 " + fps + "fps " + (bitrate / 1000) + "kbps");
+    System.out.println("CLUSTERCAST_DISPLAY=" + displayId + " trusted=" + trusted + " H264 " + fps + "fps " + (bitrate / 1000) + "kbps comp=" + component);
     System.out.flush();
+
+    Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
+      @Override public void run() {
+        try { encoder.stop(); } catch (Throwable ignored) {}
+        try { vd.release(); } catch (Throwable ignored) {}
+      }
+    }));
 
     encoder.start();
 
     if (component != null && component.length() > 0 && !"-".equals(component)) {
-      String cmd = "am start --display " + displayId + " -n " + component;
-      Runtime.getRuntime().exec(new String[] {"sh", "-c", cmd});
+      // Exec am directly (no sh -c) so '$' in inner-class activity names like Shell$HomeActivity is preserved.
+      new ProcessBuilder("am", "start", "--display", String.valueOf(displayId), "-n", component)
+          .redirectErrorStream(true)
+          .start();
     }
 
     Looper.loop();

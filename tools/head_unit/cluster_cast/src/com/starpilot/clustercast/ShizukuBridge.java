@@ -50,6 +50,7 @@ public final class ShizukuBridge {
   };
 
   public static synchronized void onBinderReceived(Context ctx, IBinder binder) {
+    if (binder != null && binder == cachedSvc && attached) return;
     cachedSvc = binder;
     attached = false;
     if (ctx != null && binder != null) {
@@ -177,15 +178,19 @@ public final class ShizukuBridge {
       return "Approve Shizuku permission popup, then tap again";
     }
     String apk = ctx.getApplicationInfo().sourceDir;
-    String shellCmd = "exec env CLASSPATH=" + apk
-        + " app_process / com.starpilot.clustercast.ClusterCastRunner "
-        + host + " " + port + " " + fps + " " + quality + " " + component;
+    // Pass argv + CLASSPATH env directly to newProcess (no sh -c) so component names
+    // containing '$' (e.g. YouTube Morphe's Shell$HomeActivity) are never expanded.
+    String[] cmd = new String[] {
+        "app_process", "/", "com.starpilot.clustercast.ClusterCastRunner",
+        host, String.valueOf(port), String.valueOf(fps), String.valueOf(quality), component
+    };
+    String[] env = new String[] { "CLASSPATH=" + apk };
     Parcel data = Parcel.obtain();
     Parcel reply = Parcel.obtain();
     try {
       data.writeInterfaceToken(SERVICE_DESC);
-      data.writeStringArray(new String[] {"sh", "-c", shellCmd});
-      data.writeStringArray(null);
+      data.writeStringArray(cmd);
+      data.writeStringArray(env);
       data.writeString(null);
       svc.transact(TX_NEW_PROCESS, data, reply, 0);
       reply.readException();

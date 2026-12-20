@@ -3,24 +3,29 @@ package com.starpilot.clustercast;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Surface;
 import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 // Zero-copy Surface-to-Hardware-H.264 encoder tuned for Android 4.2.2 Tegra 3 (OMX.Nvidia.h264.decode):
-// 576x192 (36x12 exact macroblocks), Constrained/Baseline profile (0 B-frames), 60 fps, 2 Mbps,
-// 1 s IDR interval, 500 ms static repeat keepalive, and automatic SPS/PPS caching for instant lock-on.
+// 576x192 (36x12 exact macroblocks), Constrained/Baseline profile (0 B-frames), up to 60 fps, 2 Mbps,
+// 1 s IDR interval, hardware + software IDR keepalive (never triggers HU 4 s idle timeout on static screens),
+// max-fps-to-encoder cap for 120 Hz displays, and automatic SPS/PPS caching for instant lock-on.
 public final class H264StreamEncoder {
   public static final int WIDTH = 576;
   public static final int HEIGHT = 192;
+  private static final long KEEPALIVE_MS = 1500;
 
   private final MediaCodec codec;
   private final Surface inputSurface;
   private final FrameSender sender;
   private final AtomicBoolean running = new AtomicBoolean(false);
+  private final Object codecLock = new Object();
   private Thread drainThread;
   private volatile byte[] cachedCsd;
+  private volatile byte[] cachedIdr;
   public volatile String statusLine = "Starting H.264...";
 
   public H264StreamEncoder(String host, int port, int fps, int bitrateBps) throws Exception {
@@ -47,6 +52,9 @@ public final class H264StreamEncoder {
     fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
     fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
     fmt.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 500_000);
+    if (Build.VERSION.SDK_INT >= 29) {
+      fmt.setFloat("max-fps-to-encoder", (float) fps);
+    }
     fmt.setInteger("max-bframes", 0);
     fmt.setInteger("prepend-sps-pps-to-idr-frames", 1);
     if (setProfile) {
@@ -68,41 +76,77 @@ public final class H264StreamEncoder {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         byte[] pkt = new byte[512 * 1024];
         long frames = 0, bytes = 0, t0 = System.currentTimeMillis();
-        long lastFrameMs = t0;
+        long lastSendMs = t0;
         try {
           while (running.get()) {
-            int idx = codec.dequeueOutputBuffer(info, 50_000);
+            int idx;
+            synchronized (codecLock) {
+              if (!running.get()) break;
+              idx = codec.dequeueOutputBuffer(info, 50_000);
+            }
             long now = System.currentTimeMillis();
             if (idx >= 0) {
-              try {
-                ByteBuffer outBuf = codec.getOutputBuffer(idx);
-                if (outBuf != null && info.size > 0 && info.size <= pkt.length) {
-                  outBuf.position(info.offset);
-                  outBuf.limit(info.offset + info.size);
-                  outBuf.get(pkt, 0, info.size);
-                  boolean isConfig = (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
-                  if (isConfig) {
-                    cachedCsd = new byte[info.size];
-                    System.arraycopy(pkt, 0, cachedCsd, 0, info.size);
-                    sender.sendRaw(pkt, 0, info.size, null);
-                  } else {
-                    int n = sender.sendRaw(pkt, 0, info.size, cachedCsd);
-                    if (n > 0) {
-                      frames++;
-                      bytes += n;
-                      lastFrameMs = now;
+              int size = info.size;
+              int flags = info.flags;
+              boolean copied = false;
+              synchronized (codecLock) {
+                if (running.get()) {
+                  try {
+                    ByteBuffer outBuf = codec.getOutputBuffer(idx);
+                    if (outBuf != null && size > 0 && size <= pkt.length) {
+                      outBuf.position(info.offset);
+                      outBuf.limit(info.offset + size);
+                      outBuf.get(pkt, 0, size);
+                      copied = true;
                     }
+                  } finally {
+                    codec.releaseOutputBuffer(idx, false);
                   }
                 }
-              } finally {
-                codec.releaseOutputBuffer(idx, false);
               }
-            } else if (now - lastFrameMs >= 1500) {
+              if (copied) {
+                boolean isConfig = (flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
+                boolean isKey = (flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                if (isConfig) {
+                  byte[] csd = new byte[size];
+                  System.arraycopy(pkt, 0, csd, 0, size);
+                  cachedCsd = csd;
+                  sender.sendRaw(pkt, 0, size, null);
+                } else {
+                  if (isKey) {
+                    byte[] idr = new byte[size];
+                    System.arraycopy(pkt, 0, idr, 0, size);
+                    cachedIdr = idr;
+                  }
+                  int n = sender.sendRaw(pkt, 0, size, cachedCsd);
+                  if (n > 0) {
+                    frames++;
+                    bytes += n;
+                    lastSendMs = now;
+                  }
+                }
+              }
+            } else if (now - lastSendMs >= KEEPALIVE_MS) {
+              // Hardware encoders (e.g. Qualcomm) ignore KEY_REPEAT_PREVIOUS_FRAME_AFTER
+              // on completely static VirtualDisplays. Re-send the last cached IDR directly
+              // so the HU never hits its 4 s idle timeout and drops back to dash map.
+              byte[] idr = cachedIdr;
+              if (idr != null && idr.length > 0) {
+                int n = sender.sendRaw(idr, 0, idr.length, cachedCsd);
+                if (n > 0) {
+                  frames++;
+                  bytes += n;
+                }
+              }
+              lastSendMs = now;
               try {
-                Bundle b = new Bundle();
-                b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
-                codec.setParameters(b);
-                lastFrameMs = now;
+                synchronized (codecLock) {
+                  if (running.get()) {
+                    Bundle b = new Bundle();
+                    b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+                    codec.setParameters(b);
+                  }
+                }
               } catch (Throwable ignored) {}
             }
             if (now - t0 >= 2000) {
@@ -114,7 +158,7 @@ public final class H264StreamEncoder {
             }
           }
         } catch (Throwable t) {
-          statusLine = "H.264 stopped: " + t.getMessage();
+          if (running.get()) statusLine = "H.264 stopped: " + t.getMessage();
         } finally {
           sender.close();
         }
@@ -125,11 +169,20 @@ public final class H264StreamEncoder {
   }
 
   public void stop() {
-    running.set(false);
-    try { codec.signalEndOfInputStream(); } catch (Throwable ignored) {}
-    try { codec.stop(); } catch (Throwable ignored) {}
-    try { codec.release(); } catch (Throwable ignored) {}
-    try { inputSurface.release(); } catch (Throwable ignored) {}
+    if (!running.compareAndSet(true, false)) {
+      sender.close();
+      return;
+    }
+    Thread dt = drainThread;
+    if (dt != null) {
+      try { dt.join(400); } catch (InterruptedException ignored) {}
+    }
+    synchronized (codecLock) {
+      try { codec.signalEndOfInputStream(); } catch (Throwable ignored) {}
+      try { codec.stop(); } catch (Throwable ignored) {}
+      try { codec.release(); } catch (Throwable ignored) {}
+      try { inputSurface.release(); } catch (Throwable ignored) {}
+    }
     sender.close();
   }
 }
