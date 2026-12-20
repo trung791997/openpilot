@@ -120,6 +120,12 @@ public final class StreamService extends Service {
       }
     }, capHdl);
 
+    projection.registerCallback(new MediaProjection.Callback() {
+      @Override public void onStop() {
+        stopSelf();
+      }
+    }, capHdl);
+
     vdisp = projection.createVirtualDisplay("ClusterCast", capW, capH, dm.densityDpi,
         DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, capHdl);
 
