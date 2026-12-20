@@ -311,6 +311,9 @@ def _snapshot_from_xcp_radar_msg(x: Any, snap_ts_ns: int) -> dict[str, Any]:
   for s in getattr(x, "targets", ()) or ():
     if str(s.stage) != "measured" or bool(s.ghost) or int(s.latUpdatedNs) <= 0:
       continue
+    # An emptied radar slot (range, speed and accel all exactly zero) is not a target; the logger drops these too.
+    if float(s.dRelM) == 0.0 and float(s.vRelMps) == 0.0 and float(s.axMps2) == 0.0:
+      continue
     op_tid_raw = int(s.opTrackId)
     op_tid = op_tid_raw if op_tid_raw >= 0 else None
     entry = {

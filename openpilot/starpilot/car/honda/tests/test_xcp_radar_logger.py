@@ -2855,3 +2855,25 @@ def test_fast_assist_publishes_xcp_radar_mid_epoch_without_shm_or_duplicate_clou
   logger.step_io([rep_ep2], t_ep2)
   assert len([1 for topic, _ in pm.sent if topic == "xcpRadar"]) == n_before_ep2 + 1
   logger.close()
+
+
+def test_emptied_slot_is_not_published_as_a_target():
+  # An emptied radar slot reads X/Vx/Ax all zero while lateral/flags (polled separately) still hold old target state.
+  logger = XcpRadarLogger(_aeb_cp())
+  t0 = 2_000_000_000
+  base = {
+    "Y_raw": int(round(0.2 * 128)), "Vy_raw": 0, "age": 80, "flags": 0xE0D0, "subflags": 0, "qual": 128, "cls_conf": 128,
+    "kin_updated_ns": t0 - 6_000_000, "lat_updated_ns": t0 - 60_000_000, "age_updated_ns": t0 - 60_000_000,
+    "flags_updated_ns": t0 - 60_000_000, "updated_ns": t0 - 6_000_000, "last_rtt_ns": 10_000_000,
+  }
+  logger.slot_cache[9].update({**base, "X_raw": 0, "Vx_raw": 0, "Ax_raw": 0, "radar_track_id": 2273})
+  logger.active_slots[9] = logger.slot_cache[9]
+  logger.slot_cache[20].update({**base, "X_raw": int(round(7.8 * 128)), "Vx_raw": int(round(0.56 * 256)), "Ax_raw": 0, "radar_track_id": 2287})
+  logger.active_slots[20] = logger.slot_cache[20]
+  # A target with nonzero range and zero speed/accel is still a valid target.
+  logger.slot_cache[21].update({**base, "X_raw": int(round(4.3 * 128)), "Vx_raw": 0, "Ax_raw": 0, "radar_track_id": 2288})
+  logger.active_slots[21] = logger.slot_cache[21]
+  with logger._lock:
+    _, _, targets, _ = logger._collect_targets_locked(t0)
+  assert sorted(t["slot"] for t in targets) == [20, 21]
+  logger.close()

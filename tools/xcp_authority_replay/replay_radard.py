@@ -66,6 +66,8 @@ def snap_from_event(m):
   tg = []
   for t in m.get('targets') or ():
     if t.get('stage') != 'measured' or t.get('ghost') or int(t.get('lat_updated_ns') or 0) <= 0: continue
+    if float(t['dRel_m']) == 0.0 and float(t['vRel_mps']) == 0.0 and float(t['ax_mps2']) == 0.0:
+      continue
     op = t.get('op_track_id')
     tg.append(dict(slot=int(t['slot']), rtid=int(t['radar_track_id']), age=int(t['age']), stage=t['stage'], ghost=bool(t['ghost']), flags=int(t['flags']),
                    dRel_m=float(t['dRel_m']), yRel_m=float(t['yRel_m']), vRel_mps=float(t['vRel_mps']), ax_mps2=float(t['ax_mps2']),

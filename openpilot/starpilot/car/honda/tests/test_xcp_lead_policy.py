@@ -1784,3 +1784,17 @@ def test_r2_far_cluster_upper_bound_16m():
 
 
 
+
+
+def test_snapshot_drops_emptied_slot():
+  # Emptied radar slot reading dRel/vRel/ax all zero while still flagged "measured" must not enter the XCP snapshot.
+  def row(d, v, a):
+    return SimpleNamespace(
+      stage="measured", ghost=False, latUpdatedNs=1, opTrackId=47, slot=9, radarTrackId=2273, age=80, flags=0xE0D0,
+      dRelM=d, yRelM=0.2, vRelMps=v, axMps2=a, kinAgeMs=6.0, kinUpdatedNs=1, kinChangedNs=1, kinValueChanges=3,
+      trustAccel=True,
+    )
+  snap = radar_mod._snapshot_from_xcp_radar_msg(SimpleNamespace(targets=[row(0.0, 0.0, 0.0)]), 1)
+  assert snap["targets"] == [] and snap["tracks_by_op_id"] == {}
+  snap = radar_mod._snapshot_from_xcp_radar_msg(SimpleNamespace(targets=[row(4.3, -0.1, 0.26)]), 1)
+  assert len(snap["targets"]) == 1 and "47" in snap["tracks_by_op_id"]

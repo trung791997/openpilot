@@ -2186,6 +2186,10 @@ class XcpRadarLogger:
       Ax = rec["Ax_raw"]
       if X == 0 and Y == 0 and Vx == 0 and Vy == 0:
         continue
+      # A slot the radar has just emptied reads range, speed and accel all zero while its lateral and flags reads
+      # (polled separately) still hold the old target, so it would go out as a "measured" target at 0 m.
+      if X == 0 and Vx == 0 and Ax == 0:
+        continue
       subflags = rec["subflags"]
       age = rec["age"]
       dec = decode_flags(flags, subflags, age)
