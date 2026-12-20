@@ -209,6 +209,9 @@ function launch {
     if ! "$DIR/scripts/install_boot_logo.sh"; then
       echo "StarPilot boot image update failed; continuing startup."
     fi
+    if [ -x "$DIR/scripts/civic_hu_oc/hu_oc.sh" ] && ! pgrep -f "[h]u_oc.sh" >/dev/null; then
+      (setsid nohup bash "$DIR/scripts/civic_hu_oc/hu_oc.sh" >/dev/null 2>&1 </dev/null &)
+    fi
   fi
 
   # write tmux scrollback to a file
