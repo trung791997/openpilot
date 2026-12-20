@@ -2,39 +2,121 @@ package com.starpilot.clustercast;
 
 import android.content.Context;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.util.Log;
+import moe.shizuku.api.BinderContainer;
 
-// Minimal zero-dependency Shizuku binder client (API v11+).
-// Connects to moe.shizuku.privileged.api.shizuku provider, checks/requests permission,
-// and launches ClusterCastRunner via IShizukuService.newProcess (transaction 8).
+// Minimal zero-dependency Shizuku binder client (API v11-v14+).
+// Uses moe.shizuku.api.BinderContainer to unparcel the binder from ShizukuManagerProvider,
+// attaches an IShizukuApplication stub, and calls checkSelfPermission / requestPermission / newProcess.
 public final class ShizukuBridge {
+  private static final String TAG = "ClusterCast";
   private static final String SHIZUKU_AUTHORITY = "moe.shizuku.privileged.api.shizuku";
   private static final String SERVICE_DESC = "moe.shizuku.server.IShizukuService";
+  private static final String APP_DESC = "moe.shizuku.server.IShizukuApplication";
   private static final String REMOTE_PROC_DESC = "moe.shizuku.server.IRemoteProcess";
 
-  // IShizukuService transaction codes (Shizuku API v11-13)
-  private static final int TX_NEW_PROCESS = IBinder.FIRST_CALL_TRANSACTION + 7;         // 8
-  private static final int TX_CHECK_SELF_PERM = IBinder.FIRST_CALL_TRANSACTION + 16;    // 17
-  private static final int TX_REQUEST_PERM = IBinder.FIRST_CALL_TRANSACTION + 17;       // 18
+  // Verified against Shizuku 14.0.47-next (IShizukuService$Stub$Proxy)
+  private static final int TX_NEW_PROCESS = 8;
+  private static final int TX_ATTACH_APP_V11 = 14;
+  private static final int TX_REQUEST_PERM = 15;
+  private static final int TX_CHECK_SELF_PERM = 16;
+  private static final int TX_ATTACH_APP_V13 = 18;
 
-  // IRemoteProcess transaction codes
-  private static final int RP_DESTROY = IBinder.FIRST_CALL_TRANSACTION + 4;             // 5
+  // IRemoteProcess
+  private static final int RP_DESTROY = 5;
 
+  private static volatile IBinder cachedSvc;
+  private static volatile boolean attached;
   private static volatile IBinder activeRemoteProc;
 
-  public static IBinder getBinder(Context ctx) {
+  private static final Binder APP_STUB = new Binder() {
+    @Override
+    protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+        throws android.os.RemoteException {
+      if (code == INTERFACE_TRANSACTION) {
+        reply.writeString(APP_DESC);
+        return true;
+      }
+      if (code == 2 || code == 3 || code == 4) {
+        data.enforceInterface(APP_DESC);
+        return true;
+      }
+      return super.onTransact(code, data, reply, flags);
+    }
+  };
+
+  public static synchronized IBinder getBinder(Context ctx) {
+    if (cachedSvc != null && cachedSvc.isBinderAlive()) {
+      if (!attached) attach(ctx, cachedSvc);
+      return cachedSvc;
+    }
+    attached = false;
+    cachedSvc = null;
     try {
       Bundle reply = ctx.getContentResolver().call(
           Uri.parse("content://" + SHIZUKU_AUTHORITY), "getBinder", null, new Bundle());
-      if (reply == null) return null;
-      reply.setClassLoader(android.os.Binder.class.getClassLoader());
-      android.os.Parcelable p = reply.getParcelable("moe.shizuku.privileged.api.intent.extra.BINDER");
-      if (p == null) return null;
-      return (IBinder) p.getClass().getField("binder").get(p);
+      if (reply == null) {
+        Log.w(TAG, "Shizuku getBinder reply is null");
+        return null;
+      }
+      reply.setClassLoader(BinderContainer.class.getClassLoader());
+      BinderContainer bc = reply.getParcelable("moe.shizuku.privileged.api.intent.extra.BINDER");
+      if (bc == null || bc.binder == null) {
+        Log.w(TAG, "Shizuku BinderContainer missing or null");
+        return null;
+      }
+      cachedSvc = bc.binder;
+      attach(ctx, cachedSvc);
+      return cachedSvc;
     } catch (Throwable t) {
+      Log.w(TAG, "Shizuku getBinder failed", t);
       return null;
+    }
+  }
+
+  private static void attach(Context ctx, IBinder svc) {
+    // Try v13+ attachApplication(IShizukuApplication, Bundle) first
+    Parcel data = Parcel.obtain();
+    Parcel reply = Parcel.obtain();
+    try {
+      data.writeInterfaceToken(SERVICE_DESC);
+      data.writeStrongBinder(APP_STUB);
+      Bundle args = new Bundle();
+      args.putInt("shizuku:attach-api-version", 13);
+      args.putString("shizuku:attach-package-name", ctx.getPackageName());
+      data.writeInt(1);
+      args.writeToParcel(data, 0);
+      svc.transact(TX_ATTACH_APP_V13, data, reply, 0);
+      reply.readException();
+      attached = true;
+      Log.i(TAG, "Shizuku attachApplication(v13) ok");
+      return;
+    } catch (Throwable t) {
+      Log.w(TAG, "Shizuku attachApplication(v13) failed, trying v11: " + t.getMessage());
+    } finally {
+      data.recycle();
+      reply.recycle();
+    }
+    // Fallback to v11 attachApplication(IShizukuApplication, String)
+    data = Parcel.obtain();
+    reply = Parcel.obtain();
+    try {
+      data.writeInterfaceToken(SERVICE_DESC);
+      data.writeStrongBinder(APP_STUB);
+      data.writeString(ctx.getPackageName());
+      svc.transact(TX_ATTACH_APP_V11, data, reply, 0);
+      reply.readException();
+      attached = true;
+      Log.i(TAG, "Shizuku attachApplication(v11) ok");
+    } catch (Throwable t) {
+      Log.w(TAG, "Shizuku attachApplication(v11) failed: " + t.getMessage());
+    } finally {
+      data.recycle();
+      reply.recycle();
     }
   }
 
@@ -45,8 +127,11 @@ public final class ShizukuBridge {
       data.writeInterfaceToken(SERVICE_DESC);
       svc.transact(TX_CHECK_SELF_PERM, data, reply, 0);
       reply.readException();
-      return reply.readInt() == 0; // PERMISSION_GRANTED
+      boolean granted = reply.readInt() != 0;
+      Log.i(TAG, "Shizuku checkSelfPermission=" + granted);
+      return granted;
     } catch (Throwable t) {
+      Log.w(TAG, "Shizuku checkSelfPermission failed", t);
       return false;
     } finally {
       data.recycle();
@@ -54,7 +139,7 @@ public final class ShizukuBridge {
     }
   }
 
-  public static void requestPermission(IBinder svc, int reqCode) {
+  public static String requestPermission(IBinder svc, int reqCode) {
     Parcel data = Parcel.obtain();
     Parcel reply = Parcel.obtain();
     try {
@@ -62,7 +147,11 @@ public final class ShizukuBridge {
       data.writeInt(reqCode);
       svc.transact(TX_REQUEST_PERM, data, reply, 0);
       reply.readException();
-    } catch (Throwable ignored) {
+      Log.i(TAG, "Shizuku requestPermission sent");
+      return null;
+    } catch (Throwable t) {
+      Log.w(TAG, "Shizuku requestPermission failed", t);
+      return t.getMessage();
     } finally {
       data.recycle();
       reply.recycle();
@@ -74,7 +163,8 @@ public final class ShizukuBridge {
     IBinder svc = getBinder(ctx);
     if (svc == null) return "Shizuku not running";
     if (!hasPermission(svc)) {
-      requestPermission(svc, 1001);
+      String err = requestPermission(svc, 1001);
+      if (err != null) return "Shizuku perm request error: " + err;
       return "Approve Shizuku permission popup, then tap again";
     }
     String apk = ctx.getApplicationInfo().sourceDir;
@@ -94,6 +184,7 @@ public final class ShizukuBridge {
       activeRemoteProc = proc;
       return "ok";
     } catch (Throwable t) {
+      Log.w(TAG, "Shizuku newProcess failed", t);
       return "Shizuku launch failed: " + t.getMessage();
     } finally {
       data.recycle();
