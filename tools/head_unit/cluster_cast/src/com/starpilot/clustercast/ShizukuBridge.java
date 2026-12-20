@@ -168,6 +168,7 @@ public final class ShizukuBridge {
 
   public static String startVirtualDisplay(Context ctx, String host, int port, int fps, int quality, String component) {
     stopVirtualDisplay();
+    try { Thread.sleep(150); } catch (InterruptedException ignored) {}
     IBinder svc = getBinder(ctx);
     if (svc == null) return "Shizuku not running";
     if (!hasPermission(svc)) {
@@ -176,7 +177,7 @@ public final class ShizukuBridge {
       return "Approve Shizuku permission popup, then tap again";
     }
     String apk = ctx.getApplicationInfo().sourceDir;
-    String shellCmd = "pkill -f ClusterCastRunner 2>/dev/null; sleep 0.2; exec env CLASSPATH=" + apk
+    String shellCmd = "exec env CLASSPATH=" + apk
         + " app_process / com.starpilot.clustercast.ClusterCastRunner "
         + host + " " + port + " " + fps + " " + quality + " " + component;
     Parcel data = Parcel.obtain();
@@ -223,7 +224,7 @@ public final class ShizukuBridge {
       Parcel reply = Parcel.obtain();
       try {
         data.writeInterfaceToken(SERVICE_DESC);
-        data.writeStringArray(new String[] {"sh", "-c", "pkill -f ClusterCastRunner 2>/dev/null || true"});
+        data.writeStringArray(new String[] {"sh", "-c", "pkill -f '[C]lusterCastRunner' 2>/dev/null || true"});
         data.writeStringArray(null);
         data.writeString(null);
         svc.transact(TX_NEW_PROCESS, data, reply, 0);

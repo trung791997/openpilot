@@ -75,8 +75,8 @@ public final class MainActivity extends Activity {
 
     hostEt = labeledInput(root, "HU IP (HUTEST5)", p.getString("host", "192.168.77.1"));
     portEt = labeledInput(root, "Port", String.valueOf(p.getInt("port", 5290)));
-    fpsEt = labeledInput(root, "FPS (1-30)", String.valueOf(p.getInt("fps", 12)));
-    qualEt = labeledInput(root, "JPEG Quality (30-95)", String.valueOf(p.getInt("quality", 72)));
+    fpsEt = labeledInput(root, "FPS (1-60)", String.valueOf(p.getInt("fps", 60)));
+    qualEt = labeledInput(root, "JPEG Quality (30-95)", String.valueOf(p.getInt("quality", 60)));
 
     TextView appLbl = new TextView(this);
     appLbl.setText("App for Shizuku Virtual Display");

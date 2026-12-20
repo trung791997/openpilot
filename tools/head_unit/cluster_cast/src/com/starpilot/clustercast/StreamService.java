@@ -91,7 +91,7 @@ public final class StreamService extends Service {
     capThread = new HandlerThread("cc-cap");
     capThread.start();
     Handler capHdl = new Handler(capThread.getLooper());
-    reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2);
+    reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 3);
     final int fCapW = capW, fCapH = capH;
     reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
       @Override

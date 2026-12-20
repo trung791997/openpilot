@@ -30,7 +30,7 @@ public final class ClusterCastRunner {
     }
     final String host = args[0];
     final int port = Integer.parseInt(args[1]);
-    final int fps = Math.max(1, Math.min(30, Integer.parseInt(args[2])));
+    final int fps = Math.max(1, Math.min(60, Integer.parseInt(args[2])));
     final int quality = Math.max(30, Math.min(95, Integer.parseInt(args[3])));
     final String component = args[4];
 
@@ -44,7 +44,7 @@ public final class ClusterCastRunner {
     } catch (Throwable ignored) {}
     DisplayManager dm = (DisplayManager) ctx.getSystemService(android.content.Context.DISPLAY_SERVICE);
 
-    ImageReader reader = ImageReader.newInstance(OUT_W, APP_H, PixelFormat.RGBA_8888, 2);
+    ImageReader reader = ImageReader.newInstance(OUT_W, APP_H, PixelFormat.RGBA_8888, 3);
     int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
         | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
         | (1 << 10); // VIRTUAL_DISPLAY_FLAG_TRUSTED
