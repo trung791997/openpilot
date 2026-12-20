@@ -36,7 +36,11 @@ public final class ClusterCastRunner {
     // Bootstrap an ActivityThread context so DisplayManager is available in app_process
     Class<?> atCls = Class.forName("android.app.ActivityThread");
     Object at = atCls.getMethod("systemMain").invoke(null);
-    android.content.Context ctx = (android.content.Context) atCls.getMethod("getSystemContext").invoke(at);
+    android.content.Context sysCtx = (android.content.Context) atCls.getMethod("getSystemContext").invoke(at);
+    android.content.Context ctx = sysCtx;
+    try {
+      ctx = sysCtx.createPackageContext("com.android.shell", 0);
+    } catch (Throwable ignored) {}
     DisplayManager dm = (DisplayManager) ctx.getSystemService(android.content.Context.DISPLAY_SERVICE);
 
     ImageReader reader = ImageReader.newInstance(W, H, PixelFormat.RGBA_8888, 2);
