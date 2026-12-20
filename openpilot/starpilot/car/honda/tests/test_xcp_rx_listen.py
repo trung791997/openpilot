@@ -1,0 +1,240 @@
+"""Tests for the Bosch-A radar receive re-enable (listen_rx) state machine in the XCP radar logger (read-verify form)."""
+from __future__ import annotations
+
+import dataclasses
+from types import SimpleNamespace
+import zlib
+
+from opendbc.car.honda.values import HondaFlags
+import openpilot.starpilot.car.honda.xcp_radar_logger as xcp_mod
+from openpilot.starpilot.car.honda.xcp_radar_logger import (
+  REC0,
+  XCP_BUS,
+  XCP_DTO,
+  XcpRadarLogger,
+  _radar_fw_part,
+)
+
+MASK_ADDR = 0x4001E81C
+SILENCED = 0x00000102
+LISTENING = 0x00000182
+TGV = b"36802-TGV-A060"
+TBA = b"36802-TBA-A150"
+FLASH_A = (0x00001000, bytes(range(10)))   # fake regions: (address, content); read in 7-byte chunks
+FLASH_B = (0x00002000, bytes(range(100, 107)))
+
+
+def _cp(fw: bytes | None):
+  car_fw = [] if fw is None else [SimpleNamespace(ecu="fwdRadar", fwVersion=fw + b"\x00\x00")]
+  return SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False, carFw=car_fw)
+
+
+def _fake_layout(monkeypatch, bad_crc: bool = False) -> None:
+  real = xcp_mod._RX_LISTEN_LAYOUT_BY_FW[TGV]
+  checks = tuple((a, len(d), zlib.crc32(d) ^ (1 if bad_crc and i == 1 else 0))
+                 for i, (a, d) in enumerate((FLASH_A, FLASH_B)))
+  monkeypatch.setattr(xcp_mod, "_RX_LISTEN_LAYOUT_BY_FW", {TGV: dataclasses.replace(real, flash_checks=checks)})
+
+
+class FakeRadar:
+  """Answers the logger's CTOs like the radar: mask, fake flash and zeroed Array B RAM. Records every frame sent."""
+
+  def __init__(self, mask: int, answer_flash: bool = True):
+    self.mem = {MASK_ADDR: bytearray(mask.to_bytes(4, "big"))}
+    self.flash = {FLASH_A[0]: FLASH_A[1], FLASH_B[0]: FLASH_B[1]}
+    self.answer_flash = answer_flash
+    self.mta = 0
+    self.sent: list[bytes] = []
+
+  def _read(self, addr: int, size: int) -> bytes | None:
+    for base, data in self.flash.items():
+      if base <= addr < base + len(data):
+        return None if not self.answer_flash else data[addr - base: addr - base + size]
+    if MASK_ADDR <= addr < MASK_ADDR + 4:
+      return bytes(self.mem[MASK_ADDR][addr - MASK_ADDR: addr - MASK_ADDR + size])
+    return bytes(size)
+
+  def reply(self, pkt: bytes) -> bytes | None:
+    self.sent.append(pkt)
+    pid = pkt[0]
+    if pid == 0xFF:
+      return b"\xFF\x05\x01\x08\x00\x08\x01\x01"
+    if pid == 0xFD:
+      return b"\xFF\x00\x05\x00\x00\x00"
+    if pid == 0xF8:
+      return b"\xFF\x00\x12\x34\x56\x78" if pkt[2] == 0x04 else b"\xFF\x04\x12\x34\x56\x78"
+    if pid == 0xF7:
+      return b"\xFF\x00"
+    if pid == 0xF6:
+      self.mta = int.from_bytes(pkt[4:8], "big")
+      return b"\xFF"
+    if pid == 0xF0:
+      self.mem[MASK_ADDR][self.mta - MASK_ADDR] = pkt[2]
+      return b"\xFF"
+    if pid == 0xF4:
+      data = self._read(int.from_bytes(pkt[4:8], "big"), pkt[1])
+      return None if data is None else b"\xFF" + data
+    raise AssertionError(f"unexpected pid {pid:#x}")
+
+  def f4_addrs(self) -> list[int]:
+    return [int.from_bytes(p[4:8], "big") for p in self.sent if p[0] == 0xF4]
+
+
+def _run(logger: XcpRadarLogger, radar: FakeRadar, steps: int, t: int | None = None) -> int:
+  if t is None:
+    logger.next_can_sends(1_000_000_000)
+    t = logger._tx_armed_ns + 600_000_000
+  for _ in range(steps):
+    for c in logger.next_can_sends(t):
+      rep = radar.reply(bytes(c.dat))
+      if rep is not None:
+        logger.observe_can([(t, [(XCP_DTO, rep, XCP_BUS)])], t + 2_000_000, v_ego=15.0)
+    t += 10_000_000
+  return t
+
+
+def _setup(monkeypatch, fw: bytes | None, mask: int, **kw):
+  monkeypatch.setattr(xcp_mod.cloudlog, "event", lambda name, **k: None)
+  warnings: list[str] = []
+  monkeypatch.setattr(xcp_mod.cloudlog, "warning", lambda msg, *a, **k: warnings.append(str(msg)))
+  answer_flash = kw.pop("answer_flash", True)
+  return XcpRadarLogger(_cp(fw), **kw), FakeRadar(mask, answer_flash=answer_flash), warnings
+
+
+def _no_write_frames(radar: FakeRadar) -> None:
+  assert not [p for p in radar.sent if p[0] in (0xF6, 0xF0)]
+  # F8 resource 0x04 is the normal handshake (and its F7 unlock); resource 0x01 is the write resource
+  assert not [p for p in radar.sent if p[0] == 0xF8 and p[2] == 0x01]
+  assert len([p for p in radar.sent if p[0] == 0xF7]) == 1
+
+
+def test_fw_part_rules():
+  assert _radar_fw_part(_cp(TGV)) == TGV
+  assert _radar_fw_part(_cp(None)) is None
+  two = _cp(TGV)
+  two.carFw.append(SimpleNamespace(ecu="fwdRadar", fwVersion=TBA))
+  assert _radar_fw_part(two) is None
+  two.carFw = [SimpleNamespace(ecu="fwdRadar", fwVersion=TGV), SimpleNamespace(ecu="fwdRadar", fwVersion=b"\x0e0438"),
+               SimpleNamespace(ecu="engine", fwVersion=TBA)]
+  assert _radar_fw_part(two) == TGV
+  assert _radar_fw_part(SimpleNamespace(carFw=[SimpleNamespace()])) is None
+
+
+def test_a_no_layout_fw_is_off_and_sends_nothing_extra(monkeypatch):
+  logger, radar, _ = _setup(monkeypatch, TBA, SILENCED)
+  _run(logger, radar, 800)
+  assert logger.state == "READY"
+  assert logger._rxl_state["state"] == "off"
+  assert MASK_ADDR not in radar.f4_addrs()
+  assert not [p for p in radar.sent if p[0] in (0xF6, 0xF0)]
+  assert len(radar.f4_addrs()) > 50
+
+
+def test_listen_rx_false_is_off_even_with_layout(monkeypatch):
+  logger, radar, _ = _setup(monkeypatch, TGV, SILENCED, listen_rx=False)
+  _run(logger, radar, 400)
+  assert logger._rxl_state["state"] == "off"
+  assert MASK_ADDR not in radar.f4_addrs()
+
+
+def test_b_silenced_checks_flash_then_deaf_without_writes(monkeypatch):
+  _fake_layout(monkeypatch)
+  assert xcp_mod.RX_LISTEN_WRITES_ALLOWED is False
+  logger, radar, warnings = _setup(monkeypatch, TGV, SILENCED)
+  t = _run(logger, radar, 400)
+  assert logger._rxl_state["state"] == "deaf"
+  assert logger._rxl_state["mask"] == "0x00000102"
+  assert not logger._rxl_active
+  addrs = radar.f4_addrs()
+  assert addrs.count(MASK_ADDR) >= 2  # the poll and the re-read
+  assert [a for a in addrs if a in (0x1000, 0x1007, 0x2000)] == [0x1000, 0x1007, 0x2000]
+  _no_write_frames(radar)
+  assert len([w for w in warnings if "receive group is off" in w and "not enabled" in w]) == 1
+  # later silenced polls: no flash re-check, state stays deaf, polling continues, warning not repeated
+  n_flash, n_mask = len([a for a in addrs if a < 0x4000_0000]), addrs.count(MASK_ADDR)
+  _run(logger, radar, 500, t)
+  addrs = radar.f4_addrs()
+  assert len([a for a in addrs if a < 0x4000_0000]) == n_flash
+  assert addrs.count(MASK_ADDR) > n_mask + 2
+  assert logger._rxl_state["state"] == "deaf"
+  _no_write_frames(radar)
+  assert len([w for w in warnings if "receive group is off" in w]) == 1
+  # the radar starts listening: state follows
+  radar.mem[MASK_ADDR][:] = LISTENING.to_bytes(4, "big")
+  _run(logger, radar, 300, t + 5_000_000_000)
+  assert logger._rxl_state["state"] == "listening"
+
+
+def test_b_state_in_20hz_event(monkeypatch):
+  _fake_layout(monkeypatch)
+  rows = []
+  logger, radar, _ = _setup(monkeypatch, TGV, SILENCED)
+  monkeypatch.setattr(xcp_mod.cloudlog, "event", lambda name, **k: rows.append((name, k)))
+  _run(logger, radar, 400)
+  last = [k for n, k in rows if n == "xcp_array_b_20hz" and "rx_listen" in k][-1]
+  assert last["rx_listen"]["state"] == "deaf"
+
+
+def test_c_crc_mismatch_never_writes(monkeypatch):
+  _fake_layout(monkeypatch, bad_crc=True)
+  monkeypatch.setattr(xcp_mod, "RX_LISTEN_WRITES_ALLOWED", True)  # even with writes allowed, a mismatch must not write
+  logger, radar, warnings = _setup(monkeypatch, TGV, SILENCED)
+  t = _run(logger, radar, 400)
+  assert logger._rxl_state["state"] == "fw_mismatch"
+  assert not logger._rxl_enabled
+  _no_write_frames(radar)
+  n = radar.f4_addrs().count(MASK_ADDR)
+  _run(logger, radar, 400, t)
+  assert radar.f4_addrs().count(MASK_ADDR) == n  # feature off: no more polls
+  _no_write_frames(radar)
+  assert any("not the analysed build" in w for w in warnings)
+
+
+def test_d_writes_allowed_full_sequence_matches_panda_allowance(monkeypatch):
+  _fake_layout(monkeypatch)
+  monkeypatch.setattr(xcp_mod, "RX_LISTEN_WRITES_ALLOWED", True)
+  logger, radar, _ = _setup(monkeypatch, TGV, SILENCED)
+  _run(logger, radar, 500)
+  assert [p for p in radar.sent if p[0] == 0xF6] == [bytes.fromhex("F600000040 01E81F".replace(" ", ""))]
+  assert [p for p in radar.sent if p[0] == 0xF0] == [bytes.fromhex("F001820000000000")]
+  assert len([p for p in radar.sent if p[0] == 0xF8 and p[2] == 0x01]) == 1
+  assert len([p for p in radar.sent if p[0] == 0xF7]) == 2  # handshake unlock and the write-resource unlock
+  assert logger._rxl_state["state"] == "listening"
+  assert logger._rxl_state["writes"] == 1
+  assert logger._rxl_state["mask"] == "0x00000182"
+  assert bytes(radar.mem[MASK_ADDR]) == LISTENING.to_bytes(4, "big")
+
+
+def test_e_listening_poll_runs_no_sequence(monkeypatch):
+  _fake_layout(monkeypatch)
+  logger, radar, _ = _setup(monkeypatch, TGV, LISTENING)
+  _run(logger, radar, 400)
+  assert logger._rxl_state["state"] == "listening"
+  assert MASK_ADDR in radar.f4_addrs()
+  assert not [a for a in radar.f4_addrs() if a < 0x4000_0000]
+  _no_write_frames(radar)
+
+
+def test_f_three_step_timeouts_disable(monkeypatch):
+  _fake_layout(monkeypatch)
+  logger, radar, warnings = _setup(monkeypatch, TGV, SILENCED, answer_flash=False)
+  _run(logger, radar, 1000)
+  assert logger._rxl_state["state"] == "disabled"
+  assert logger._rxl_state["errors"] == 3
+  assert not logger._rxl_enabled
+  assert logger.handshake_timeout_count == 0  # RXL timeouts are not handshake timeouts, session stays up
+  assert logger.state == "READY"
+  _no_write_frames(radar)
+  assert any("turned off for this drive" in w for w in warnings)
+
+
+def test_reset_clears_sequence_and_poll_clock(monkeypatch):
+  _fake_layout(monkeypatch)
+  logger, radar, _ = _setup(monkeypatch, TGV, SILENCED)
+  _run(logger, radar, 150)
+  with logger._lock:
+    logger._rxl_active, logger._rxl_stage = True, "flash"
+    logger._rxl_state["state"] = "checking"
+    logger._clear_session_locked("NEED_CONNECT")
+  assert not logger._rxl_active and logger._rxl_stage is None and logger._rxl_last_poll_ns == 0
+  assert logger._rxl_state["state"] == "polling"
