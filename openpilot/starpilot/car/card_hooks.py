@@ -2,8 +2,10 @@
 
 ICBM (Honda Bosch radar on stock ACC), the engage speed / Set Speed Assist reads, the stock-planner latch, the seatbelt
 check, the Honda modified-EPS fault text and angle mode, the Honda override shield, the LKAS-only AOL arm, the Honda
-linear-angle companion and the Bosch-A radar point statuses. Each function runs at the same point card ran it before.
+linear-angle companion, the Bosch-A radar point statuses and the Honda brake source (moved out for card's size limit).
+Each function runs at the same point card ran it before.
 """
+from opendbc.car.honda.stock_aol import qualified as qualified_honda_stock_aol
 from openpilot.cereal import messaging
 
 
@@ -167,3 +169,27 @@ def update_icbm(card, CS, CC, now_nanos):
   if card.icbm_on:
     from openpilot.starpilot.car.honda.icbm_caller import update
     update(card, CS, CC, now_nanos)
+
+
+def honda_brake_source(car, CS, now_ns: int) -> int:
+  """Card.aol_honda_brake_source, kept here so card.py stays under the 120 KB file limit."""
+  observation = getattr(car, '_aol_can_observation', None)
+  if (not CS.brakePressed or not qualified_honda_stock_aol(car.CP, marked_only=True) or
+      observation is None or observation[0] is not CS):
+    return 0
+  from opendbc.car import Bus
+  from opendbc.car.honda.values import HondaFlags
+  parser = car.CI.can_parsers[Bus.pt]
+  message = 'BRAKE_MODULE' if car.CP.flags & HondaFlags.BOSCH_ALT_BRAKE else 'POWERTRAIN_DATA'
+  signals = parser.vl.get(message, {})
+  # Match the real parser's applied-brake or two-sample switch decision.
+  brake = bool(signals.get('BRAKE_PRESSED', 0) or message == 'POWERTRAIN_DATA' and
+               signals.get('BRAKE_SWITCH', 0) and car.CI.CS.brake_switch_active)
+  stamp = int(parser.ts_nanos.get(message, {}).get('BRAKE_PRESSED', 0))
+  _, received_ns, can_source_ns, boot_ns = observation
+  # CANParser/CAN batch use BOOTTIME; retain the original MONOTONIC receipt.
+  if (not brake or not 0 < received_ns <= now_ns or now_ns - received_ns > 30_000_000 or
+      not 0 < stamp <= can_source_ns <= boot_ns or boot_ns - stamp > 30_000_000 or
+      can_source_ns - stamp > 30_000_000):
+    return 0
+  return received_ns

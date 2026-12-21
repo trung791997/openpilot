@@ -207,7 +207,7 @@ def create_acc_hud(packer, bus, CP, enabled, pcm_speed, pcm_accel, hud_control, 
 
 
 def create_lkas_hud(packer, bus, CP, hud_control, lat_active, steering_available, alert_steer_required, lkas_hud,
-                    lanes_active=None, lanes_outline=None):
+                    lanes_active=None, lanes_outline=None, steer_maxed=False):
   commands = []
   # Classic/radarless AOL can steer while normal engagement is off.
   # Keep the upstream CAN-FD indication and ALT_RADAR overrides below.
@@ -217,7 +217,9 @@ def create_lkas_hud(packer, bus, CP, hud_control, lat_active, steering_available
     'LKAS_READY': 1,
     'LKAS_STATE_CHANGE': 1,
     'STEERING_REQUIRED': alert_steer_required,
-    'SOLID_LANES': lanes_visible,
+    # hollow lanes while the learned steer limit holds the torque (ported from mvl-boston/opendbc c950f161); steer_maxed
+    # only counts while lat_active, and False leaves every branch as it was. The plain Bosch branch gets it via lanes_active
+    'SOLID_LANES': lanes_visible and not (steer_maxed and lat_active),
     'BEEP': 0,
   }
 
@@ -238,7 +240,7 @@ def create_lkas_hud(packer, bus, CP, hud_control, lat_active, steering_available
   # TODO: make global across all Honda if feedback is favorable
   if CP.flags & HondaFlags.BOSCH_ALT_RADAR:
     lkas_hud_values['DASHED_LANES'] = steering_available
-    lkas_hud_values['SOLID_LANES'] = lat_active
+    lkas_hud_values['SOLID_LANES'] = lat_active and not steer_maxed
   elif CP.flags & HondaFlags.BOSCH and not CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD):
     # Like the stock camera: a Civic Bosch camera that is ready but not steering sends DASHED_LANES without
     # SOLID_LANES (outline lanes; its own LKAS_HUD on bus 2, 2026-10-28). Fill them only while openpilot steers

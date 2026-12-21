@@ -75,7 +75,7 @@ class Envelope:
 
 
 def evaluate(profile: CurveProfile, comfort: LearnedCurve, cruise_mps: float, *, weather_reduction: float = 0.0,
-             comfort_floor: float = FLOOR_DEFAULT) -> Envelope:
+             comfort_floor: float | None = FLOOR_DEFAULT) -> Envelope:
   """Approach envelope only. The caller must qualify freshness and ownership."""
   if not finite_number(cruise_mps) or cruise_mps <= 0 or not finite_number(weather_reduction) or not 0 <= weather_reduction <= 1:
     raise ValueError("invalid cruise or weather input")

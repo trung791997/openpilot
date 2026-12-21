@@ -9,7 +9,7 @@ import time
 
 import capnp
 from openpilot.cereal import messaging, log
-from opendbc.car.ford.radar_interface import RAW_RADAR_TRACK_ID_BASE, raw_radar_enabled
+from opendbc.car.ford.radar_interface import RAW_RADAR_TRACK_ID_BASE, raw_radar_enabled, raw_radar_lead_enabled
 from opendbc.car.structs import car
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
@@ -30,7 +30,6 @@ from openpilot.starpilot.longitudinal.voacc import selected as voacc_selected
 _LEAD_ACCEL_TAU = 1.5
 
 # radar tracks
-SPEED, ACCEL = 0, 1     # Kalman filter states enum
 
 # stationary qualification parameters
 V_EGO_STATIONARY = 4.   # no stationary object flag below this speed
@@ -101,10 +100,11 @@ class Track:
 
     # computed velocity and accelerations
     if self.cnt > 0:
-      self.kf.update(self.vLead)
-
-    self.vLeadK = float(self.kf.x[SPEED][0])
-    self.aLeadK = float(self.kf.x[ACCEL][0])
+      speed, accel = self.kf.update(self.vLead)
+    else:
+      (speed,), (accel,) = self.kf.x
+    self.vLeadK = float(speed)
+    self.aLeadK = float(accel)
 
     # Learn if constant acceleration
     if abs(self.aLeadK) < 0.5:
@@ -132,28 +132,30 @@ class Track:
   def potential_low_speed_lead(self, v_ego: float, path: tuple[np.ndarray, np.ndarray] | None = None):
     # stop for stuff in front of you and low speed, even without model confirmation
     # Radar points closer than 0.75, are almost always glitches on toyota radars
+    if not (v_ego < V_EGO_STATIONARY and 0.75 < self.dRel < 25):
+      return False
     y_rel = self.yRel
     if path is not None and len(path[0]) and path[0][-1] >= self.dRel + RADAR_TO_CAMERA:
       y_rel += float(np.interp(self.dRel + RADAR_TO_CAMERA, path[0], path[1]))
-    return abs(y_rel) < 1.0 and (v_ego < V_EGO_STATIONARY) and (0.75 < self.dRel < 25)
+    return abs(y_rel) < 1.0
 
   def __str__(self):
     ret = f"x: {self.dRel:4.1f}  y: {self.yRel:4.1f}  v: {self.vRel:4.1f}  a: {self.aLeadK:4.1f}"
     return ret
 
 
-def laplacian_pdf(x: float, mu: float, b: float):
-  b = max(b, 1e-4)
-  return math.exp(-abs(x-mu)/b)
-
-
 def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks: dict[int, Track]):
   offset_vision_dist = lead.x[0] - RADAR_TO_CAMERA
 
+  # Each Laplacian scale is shared by every track for this vision lead.
+  x_std = max(lead.xStd[0], 1e-4)
+  vision_y, y_std = -lead.y[0], max(lead.yStd[0], 1e-4)
+  vision_v, v_std = lead.v[0], max(lead.vStd[0], 1e-4)
+
   def prob(c):
-    prob_d = laplacian_pdf(c.dRel, offset_vision_dist, lead.xStd[0])
-    prob_y = laplacian_pdf(c.yRel, -lead.y[0], lead.yStd[0])
-    prob_v = laplacian_pdf(c.vRel + v_ego, lead.v[0], lead.vStd[0])
+    prob_d = math.exp(-abs(c.dRel - offset_vision_dist) / x_std)
+    prob_y = math.exp(-abs(c.yRel - vision_y) / y_std)
+    prob_v = math.exp(-abs(c.vRel + v_ego - vision_v) / v_std)
 
     # This isn't exactly right, but it's a good heuristic
     return prob_d * prob_y * prob_v
@@ -162,8 +164,8 @@ def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks
 
   # if no 'sane' match is found return -1
   # stationary radar points can be false positives
-  dist_sane = abs(track.dRel - offset_vision_dist) < max([(offset_vision_dist)*.25, 5.0])
-  vel_sane = (abs(track.vRel + v_ego - lead.v[0]) < 10) or (v_ego + track.vRel > 3)
+  dist_sane = abs(track.dRel - offset_vision_dist) < max(offset_vision_dist * .25, 5.0)
+  vel_sane = (abs(track.vRel + v_ego - vision_v) < 10) or (v_ego + track.vRel > 3)
   if dist_sane and vel_sane:
     return track
   else:
@@ -286,7 +288,7 @@ def model_path(model) -> tuple[np.ndarray, np.ndarray] | None:
   if not _has(position, 'x') or not _has(position, 'y'):
     return None
   x, y = np.asarray(position.x, dtype=float), np.asarray(position.y, dtype=float)
-  if len(x) < 2 or len(x) != len(y) or not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)) or np.any(np.diff(x) < 0):
+  if len(x) < 2 or len(x) != len(y) or not np.isfinite(x).all() or not np.isfinite(y).all() or (x[1:] < x[:-1]).any():
     return None
   return x, y
 
@@ -295,7 +297,8 @@ class RadarD:
   def __init__(self, delay: float = 0.0, *, adjacent_enabled: bool = False, radar_available: bool = False,
                clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False,
                adjacent_leads: bool = False, honda_bosch_a_xcp_assist: bool = False, xcp_alead_log: bool = False,
-               path_aware_low_speed: bool = False, ford_raw_radar: bool = False, tesla_preap_radar: bool = False):
+               path_aware_low_speed: bool = False, ford_raw_radar: bool = False, ford_raw_lead: bool = True,
+               tesla_preap_radar: bool = False):
     self.use_voacc = use_voacc
     self.path_aware_low_speed = path_aware_low_speed
     # leadLeft/leadRight (lib/adjacent_leads.py). Published inside starpilotRadarState; main() enables it for VASMRadarAssist too.
@@ -305,6 +308,7 @@ class RadarD:
     self.lead_right: dict[str, Any] | None = None
     self.tracks: dict[int, Track] = {}
     self.ford_raw_radar = ford_raw_radar
+    self.ford_raw_lead = ford_raw_radar and ford_raw_lead
     self.raw_tracks: dict[int, Track] = {}
     self.raw_lead_holds = [RawLeadHold(), RawLeadHold()]
     self.ford_lead_memory = [FordLeadMemory(), FordLeadMemory()]
@@ -417,14 +421,12 @@ class RadarD:
 
   def _update_tracks(self, tracks: dict[int, Track], ar_pts: dict[int, list[float]]) -> None:
     # *** remove missing points from meta data ***
-    for ids in list(tracks.keys()):
+    for ids in list(tracks):
       if ids not in ar_pts:
         tracks.pop(ids, None)
 
     # *** compute the tracks ***
-    for ids in ar_pts:
-      rpt = ar_pts[ids]
-
+    for ids, rpt in ar_pts.items():
       # align v_ego by a fixed time to align it with the radar measurement
       v_lead = rpt[2] + self.v_ego_hist[0]
 
@@ -448,7 +450,8 @@ class RadarD:
     else:
       ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
       if self.ford_raw_radar:
-        self._update_tracks(self.raw_tracks, {ids: rpt for ids, rpt in ar_pts.items() if ids >= RAW_RADAR_TRACK_ID_BASE})
+        if self.ford_raw_lead:
+          self._update_tracks(self.raw_tracks, {ids: rpt for ids, rpt in ar_pts.items() if ids >= RAW_RADAR_TRACK_ID_BASE})
         ar_pts = {ids: rpt for ids, rpt in ar_pts.items() if ids < RAW_RADAR_TRACK_ID_BASE}
       self._update_tracks(self.tracks, ar_pts)
 
@@ -458,41 +461,42 @@ class RadarD:
     self.radar_state.mdMonoTime = sm.logMonoTime['modelV2']
     self.radar_state.radarErrors = rr.errors
 
-    if len(sm['modelV2'].velocity.x):
-      model_v_ego = sm['modelV2'].velocity.x[0]
-    else:
-      model_v_ego = self.v_ego
-    leads_v3 = sm['modelV2'].leadsV3
+    model = sm['modelV2']
+    velocity_x = model.velocity.x
+    model_v_ego = velocity_x[0] if len(velocity_x) else self.v_ego
+    leads_v3 = model.leadsV3
     if len(leads_v3) > 1:
-      for i in range(2):
+      leads = (leads_v3[0], leads_v3[1])
+      for i, lead in enumerate(leads):
         # Asymmetric filter on lead prob to keep lead when uncertain
-        lead_prob = leads_v3[i].prob
+        lead_prob = lead.prob
         if lead_prob > self.lead_prob_filters[i].x:
           self.lead_prob_filters[i].x = lead_prob
         else:
           self.lead_prob_filters[i].update(lead_prob)
 
       if self.use_voacc:
-        self.radar_state.leadOne = get_lead(self.v_ego, self.ready, {}, leads_v3[0], model_v_ego,
+        self.radar_state.leadOne = get_lead(self.v_ego, self.ready, {}, leads[0], model_v_ego,
                                           self.lead_prob_filters[0].x, low_speed_override=False)
-        self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, {}, leads_v3[1], model_v_ego,
+        self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, {}, leads[1], model_v_ego,
                                           self.lead_prob_filters[1].x, low_speed_override=False)
       elif self.honda_bosch_a is not None:
         self.radar_state.leadOne, self.radar_state.leadTwo = self.honda_bosch_a.leads(sm, self, model_v_ego)
       elif self.tesla_preap is not None:
         self.radar_state.leadOne, self.radar_state.leadTwo = self.tesla_preap.leads(sm, self, model_v_ego, get_RadarState_from_vision)
       else:
-        lead_one = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x,
-                            low_speed_override=True,
-                            path=model_path(sm['modelV2']) if self.path_aware_low_speed else None)
-        lead_two = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego,
+        low_speed = self.v_ego < V_EGO_STATIONARY and bool(self.tracks)
+        lead_one = get_lead(self.v_ego, self.ready, self.tracks, leads[0], model_v_ego, self.lead_prob_filters[0].x,
+                            low_speed_override=low_speed,
+                            path=model_path(model) if low_speed and self.path_aware_low_speed else None)
+        lead_two = get_lead(self.v_ego, self.ready, self.tracks, leads[1], model_v_ego,
                             self.lead_prob_filters[1].x, low_speed_override=False)
-        if self.ford_raw_radar:
+        if self.ford_raw_lead:
           self.ford_lead_memory[0].update(lead_one)
           self.ford_lead_memory[1].update(lead_two)
-          lead_one = raw_radar_lead(lead_one, self.v_ego, leads_v3[0], self.lead_prob_filters[0].x,
+          lead_one = raw_radar_lead(lead_one, self.v_ego, leads[0], self.lead_prob_filters[0].x,
                                     self.raw_tracks, self.tracks, self.raw_lead_holds[0], self.ford_lead_memory[0])
-          lead_two = raw_radar_lead(lead_two, self.v_ego, leads_v3[1], self.lead_prob_filters[1].x,
+          lead_two = raw_radar_lead(lead_two, self.v_ego, leads[1], self.lead_prob_filters[1].x,
                                     self.raw_tracks, self.tracks, self.raw_lead_holds[1], self.ford_lead_memory[1])
         self.radar_state.leadOne = lead_one
         self.radar_state.leadTwo = lead_two
@@ -592,15 +596,14 @@ def main() -> None:
   from openpilot.starpilot.car.honda.xcp_radar_assist import enabled as xcp_assist_enabled
   honda_bosch_a_xcp = honda_bosch_a and xcp_assist_enabled(params, CP)
   if honda_bosch_a_xcp:
-    # Alpha lead policy + anchor-only mode on top of the assist: their own settings, read once at start-up
+    # Lead policy (radar.py XCP_LEAD_POLICY) follows the same combined toggle, read once at start-up
     from openpilot.starpilot.car.honda import radar as honda_radar
     from openpilot.starpilot.car.honda.xcp_radar_assist import anchor_only_enabled, lead_policy_enabled
-    honda_radar.arm_lead_policy(lead_policy_enabled(params))
+    honda_radar.arm_lead_policy(lead_policy_enabled(params, CP))
     honda_radar.arm_anchor_only(honda_radar.XCP_LEAD_POLICY and anchor_only_enabled(params))
-    cloudlog.warning(
-      f"radard xcp lead policy: {'on' if honda_radar.XCP_LEAD_POLICY else 'off'}, "
-      f"anchor-only: {'on' if honda_radar.XCP_ANCHOR_ONLY else 'off'}"
-    )
+    policy_state = 'on' if honda_radar.XCP_LEAD_POLICY else 'off'
+    anchor_state = 'on' if honda_radar.XCP_ANCHOR_ONLY else 'off'
+    cloudlog.warning(f"radard xcp lead policy: {policy_state}, anchor-only: {anchor_state}")
 
   # *** setup messaging
   # Honda Bosch-A: card's starpilotCarState carries the camera-bank points' F0 STATUS (radar_point_status); not a validity input
@@ -616,7 +619,8 @@ def main() -> None:
     adjacent_leads = False
   # starpilotRadarState runs for Conditional mode, or for the V-ASM radar pass hold whenever the car has radar.
   from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active, planner_cp
-  adjacent_enabled = ((feature_enabled(params, planner_cp(CP) if icbm_planner_active(CP, params) else CP, 'conditional', os.environ) or (adjacent_leads and not CP.radarUnavailable))
+  conditional_cp = planner_cp(CP) if icbm_planner_active(CP, params) else CP
+  adjacent_enabled = ((feature_enabled(params, conditional_cp, 'conditional', os.environ) or (adjacent_leads and not CP.radarUnavailable))
                       and 'REPLAY' not in os.environ)
   xcp_alead_log = honda_bosch_a_xcp and 'REPLAY' not in os.environ
   pm = messaging.PubMaster(['radarState', 'starpilotRadarState'] if (adjacent_enabled or xcp_alead_log) else ['radarState'])
@@ -626,7 +630,7 @@ def main() -> None:
               honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP), adjacent_leads=adjacent_leads,
               honda_bosch_a_xcp_assist=honda_bosch_a_xcp, xcp_alead_log=xcp_alead_log,
               path_aware_low_speed=corolla_eligible(CP), ford_raw_radar=CP.brand == "ford" and raw_radar_enabled(CP),
-              tesla_preap_radar=is_preap_radar(CP))
+              ford_raw_lead=CP.brand == "ford" and raw_radar_lead_enabled(CP), tesla_preap_radar=is_preap_radar(CP))
   set_core_affinity([3, 5])
 
   while 1:

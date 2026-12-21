@@ -144,7 +144,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["Honda-PTM-Testing", "Honda-ATM-Angle-Testing"]'), github.base_ref)) && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["Honda-PTM-Testing", "Honda-ATM-Angle-Testing", "Honda-ATM-Testing"]'), github.base_ref)) && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -174,7 +174,7 @@ jobs:
   build_mac:
     name: build macOS
     # No macOS run on PRs into PTM or ATM: hosted macOS runners are often unavailable; pushes still build it.
-    if: ${{ !(github.event_name == 'pull_request' && contains(fromJSON('["Honda-PTM-Testing", "Honda-ATM-Angle-Testing"]'), github.base_ref)) }}
+    if: ${{ !(github.event_name == 'pull_request' && contains(fromJSON('["Honda-PTM-Testing", "Honda-ATM-Angle-Testing", "Honda-ATM-Testing"]'), github.base_ref)) }}
     runs-on: ${{ ((github.repository == 'commaai/openpilot') && ((github.event_name != 'pull_request') || (github.event.pull_request.head.repo.full_name == 'commaai/openpilot'))) && 'namespace-profile-macos-8x14' || 'macos-latest' }}
     steps:
     - uses: actions/checkout@v7

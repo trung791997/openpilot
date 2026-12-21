@@ -27,12 +27,12 @@ from openpilot.starpilot.spot_monitor.radar_pass_hold import RadarPassHold
 from openpilot.starpilot.spot_monitor.run12 import inference as run12_inference
 from openpilot.starpilot.spot_monitor.run12.policy import WarningPolicy as Run12Policy
 from openpilot.starpilot.vision_cpu import LITTLE_CORES, VASM_WITH_VISION
+from openpilot.starpilot.drive_state.forward import vision_drive_ready
 
 
 TICK_SECONDS = 0.05
 SETTINGS_REFRESH_NS = 2_000_000_000
 SOURCE_TTL_NS = 500_000_000
-DEVICE_TTL_NS = 1_500_000_000  # hardwared publishes at 2 Hz; allow one missed sample.
 RESUME_SKEW_NS = 5_000_000
 DSP_THRESHOLD = 0.85  # ATM's tune-selected trigger; release is half of it
 BASE_INTERVAL_NS = 100_000_000  # 10 Hz
@@ -330,19 +330,7 @@ class VASMRuntime:
                        self.last_side_mono_ns["left"], self.last_side_mono_ns["right"])
 
   def _fresh_authority(self, now_ns: int) -> bool:
-    from opendbc.car.structs import car
-
-    sm = self.messages
-    for name in ("deviceState", "carState"):
-      ttl_ns = DEVICE_TTL_NS if name == "deviceState" else SOURCE_TTL_NS
-      stamp = int(sm.logMonoTime[name])
-      receipt = int(float(sm.recv_time[name]) * 1e9)
-      if (not sm.seen[name] or not sm.alive[name] or not sm.valid[name] or
-          not 0 < stamp <= now_ns or not 0 < receipt <= now_ns or
-          now_ns - stamp > ttl_ns or now_ns - receipt > ttl_ns):
-        return False
-    return (bool(sm["deviceState"].started) and bool(sm["carState"].canValid) and
-            sm["carState"].gearShifter == car.CarState.GearShifter.drive)
+    return vision_drive_ready(self.messages, now_ns)
 
   def _settings_current(self) -> bool:
     current = read_preferences(self.params)

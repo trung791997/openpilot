@@ -34,6 +34,98 @@ def setup_case(cleanup):
   return sd, controls, drive, card, receive
 
 
+def test_pe_expired_output_then_native_zero_then_pedal_denial_keeps_only_intent():
+  with ExitStack() as cleanup:
+    sd, _, drive, card, receive = setup_case(cleanup)
+    old = sd.pm.messages['aolAxisState']
+    before = card.aol_transport_feedback.lateral_source_ns
+    axis, _, command = drive(159, gas=True, observed_state=state(gas=True), allowed=False,
+                            native_request_lat=False, native_request_long=False)
+    assert not axis.lateralActive and not command.latActive and not command.longActive
+    assert receive(11_590_000_000, axis=old, event=sd.pm.messages['onroadEvents'], state=state(gas=True))
+    assert receive(11_591_000_000, axis=sd.pm.messages['aolAxisState'], state=state(gas=True))
+    for tick in (160, 161):
+      axis, _, command = drive(tick, gas=True, observed_state=state(gas=True), allowed=False,
+                              native_request_lat=True, native_request_long=False)
+      assert axis.desiredLateral and not axis.lateralActive
+      assert not command.latActive and not command.longActive
+      assert receive(10_000_000_000 + tick * 10_000_000, axis=sd.pm.messages['aolAxisState'],
+                     event=sd.pm.messages['onroadEvents'], state=state(gas=True))
+      assert card.aol_transport_feedback.lateral_source_ns == before
+    axis, _, command = drive(162, observed_state=state(), native_request_lat=True, native_request_long=False)
+    assert axis.lateralActive and command.latActive and not command.longActive
+    assert receive(11_620_000_000, axis=sd.pm.messages['aolAxisState'], event=sd.pm.messages['onroadEvents'], state=state())
+
+
+def test_pe_native_denial_precedes_first_card_eps_sample_and_host_event():
+  with ExitStack() as cleanup:
+    sd, _, drive, card, receive = setup_case(cleanup)
+    axis, _, command = drive(152, gas=True, observed_state=state(gas=True), allowed=False,
+                            native_request_lat=True, native_request_long=False)
+    assert axis.desiredLateral and not axis.lateralActive and not command.latActive
+    eps = state(gas=True, eps=True)
+    eps.steeringPressed = True
+    eps.steeringTorque = 549.
+    eps.steeringAngleDeg = 166.2
+    assert receive(11_520_000_000, axis=sd.pm.messages['aolAxisState'],
+                   event=sd.pm.messages['onroadEvents'], state=eps)
+    for tick in (153, 154):
+      axis, _, command = drive(tick, gas=True, observed_state=eps, allowed=False,
+                              native_request_lat=True, native_request_long=False)
+      assert not axis.lateralActive and not command.latActive and not command.longActive
+      assert receive(10_000_000_000 + tick * 10_000_000, axis=sd.pm.messages['aolAxisState'],
+                     event=sd.pm.messages['onroadEvents'], state=eps)
+    axis, _, command = drive(155, observed_state=state(), native_request_lat=True, native_request_long=False)
+    assert axis.lateralActive and command.latActive and not command.longActive
+    assert receive(11_550_000_000, axis=sd.pm.messages['aolAxisState'], event=sd.pm.messages['onroadEvents'], state=state())
+
+
+def test_pe_duplicate_native_first_eps_cannot_extend_original_output_deadline():
+  with ExitStack() as cleanup:
+    sd, _, drive, card, receive = setup_case(cleanup)
+    drive(152, gas=True, observed_state=state(gas=True), allowed=False,
+          native_request_lat=True, native_request_long=False)
+    eps = state(gas=True, eps=True)
+    proof, event = sd.pm.messages['aolAxisState'], sd.pm.messages['onroadEvents']
+    assert receive(11_520_000_000, axis=proof, event=event, state=eps)
+    deadline = card.aol_transport_feedback.hkg_eps_join_until_ns
+    assert deadline == 11_540_000_000
+    assert receive(deadline, axis=proof, event=event, state=eps)
+    assert card.aol_transport_feedback.hkg_eps_join_until_ns == deadline
+    assert not receive(deadline + 1, axis=proof, event=event, state=eps)
+
+
+def test_pe_experimental_preference_survives_exact_long_stock_long_restart():
+  import json
+  from pathlib import Path
+  from unittest.mock import patch
+  from openpilot.common.params import Params
+  from openpilot.selfdrive.selfdrived import selfdrived
+  from openpilot.starpilot.conditional_mode.actions import stock_document
+  from opendbc.car.hyundai.ioniq5pe_long_profile import candidate
+  from opendbc.car.hyundai.tests.test_ioniq5pe_stock import params
+  with OpenpilotPrefix():
+    saved = Params()
+    saved.put('ConditionalModeConfig', json.loads(stock_document()), block=True)
+    saved.put_bool('ExperimentalMode', True, block=True)
+    saved.put_bool('AlphaLongitudinalEnabled', True, block=True)
+    stock = params()
+    long = candidate(stock, enabled=True, is_release=False)
+    for cp, expected in ((long, True), (stock, False), (long, True)):
+      before = cp.to_dict()
+      with patch.object(selfdrived, 'Params', return_value=saved), \
+           patch.object(selfdrived.messaging, 'PubMaster'), \
+           patch.object(selfdrived.messaging, 'SubMaster'), \
+           patch.object(selfdrived.messaging, 'sub_sock'), \
+           patch.object(selfdrived, 'feature_enabled', return_value=False):
+        drive = selfdrived.SelfdriveD(CP=cp.as_reader())
+      drive.refresh_saved_driving_mode(1_000_000_000)
+      assert drive.requested_experimental_mode == expected
+      assert Path(saved.get_param_path('ExperimentalMode')).read_bytes() == b'1'
+      assert saved.get_bool('AlphaLongitudinalEnabled')
+      assert cp.to_dict() == before
+
+
 def test_pe_native_first_eps_preserves_fault_identity_and_source_vetoes():
   from dataclasses import replace
   from openpilot.cereal import log

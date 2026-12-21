@@ -160,6 +160,7 @@ def test_pandad_enumeration_and_recovery(device, failure):
                'HARDWARE': SimpleNamespace(get_device_type=lambda: device, reset_internal_panda=events.reset,
                                            recover_internal_panda=events.recover),
                'time': SimpleNamespace(sleep=events.sleep), 'cloudlog': Mock(), 'signal': Mock(),
+               'Path': lambda _: SimpleNamespace(is_file=lambda: False),  # no paired-F4 marker file
                'usb1': SimpleNamespace(USBErrorNoDevice=OSError, USBErrorPipe=BrokenPipeError), 'PandaProtocolMismatch': RuntimeError,
                'Params': Mock(return_value=SimpleNamespace(put_bool=events.put_bool)),
                'flash_panda': flash, 'subprocess': SimpleNamespace(Popen=launch), 'BASEDIR': 'base',

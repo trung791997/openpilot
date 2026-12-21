@@ -285,7 +285,7 @@ class PortTests(SavedSettingTests):
 
 
 class PlannerdDriveIdTests(unittest.TestCase):
-  def subscriptions(self, *, op_long, conditional=False):
+  def subscriptions(self, *, op_long, slc=False):
     """Run plannerd.main() up to its SubMaster and return the services and the alive-ignore list."""
     from openpilot.starpilot.longitudinal.upstream import plannerd
     captured = {}
@@ -297,20 +297,22 @@ class PlannerdDriveIdTests(unittest.TestCase):
       captured.update(services=list(services), ignore_alive=list(kwargs.get('ignore_alive', [])))
       raise Stop
     cp = NS(brand='honda', openpilotLongitudinalControl=op_long)
+    # the SLC port (slc_port.create) is None unless the car carries SLC transport; a hosted one adds its optional inputs
+    fake_slc = NS(services=lambda: ['deviceState', 'starpilotNavigation']) if slc else None
     mod = 'openpilot.starpilot.longitudinal.upstream.plannerd.'
     with (patch(mod + 'config_realtime_process'), patch(mod + 'Params'),
           patch(mod + 'messaging.log_from_bytes', return_value=cp),
           patch('openpilot.starpilot.car.honda.icbm_planner.icbm_planner_active', return_value=False),
           patch('openpilot.starpilot.longitudinal.developer_tuning.read_tuning', return_value=None),
           patch(mod + 'TakeoffPreferences'), patch(mod + 'OpLeadTakeoff'), patch(mod + 'LongitudinalPlanner'),
-          patch(mod + 'LaneDepartureWarning'), patch(mod + 'feature_enabled', return_value=conditional),
-          patch(mod + 'ConditionalPlannerHost'), patch(mod + 'messaging.PubMaster'),  # bob's plannerd has no SLC lifecycle (not ported)
+          patch(mod + 'LaneDepartureWarning'), patch(mod + 'slc_port.create', return_value=fake_slc),
+          patch(mod + 'messaging.PubMaster'),
           patch(mod + 'messaging.SubMaster', side_effect=submaster)):
       with self.assertRaises(Stop):
         plannerd.main()
     return captured
 
-  def test_takeoff_port_gets_device_state_with_conditional_and_slc_off(self):
+  def test_takeoff_port_gets_device_state_with_slc_off(self):
     got = self.subscriptions(op_long=True)
     self.assertIn('deviceState', got['services'])
     self.assertIn('deviceState', got['ignore_alive'])  # optional: never holds the native inputs back
@@ -319,8 +321,8 @@ class PlannerdDriveIdTests(unittest.TestCase):
   def test_no_device_state_without_the_port(self):
     self.assertNotIn('deviceState', self.subscriptions(op_long=False)['services'])
 
-  def test_conditional_on_subscribes_device_state_once(self):
-    self.assertEqual(self.subscriptions(op_long=True, conditional=True)['services'].count('deviceState'), 1)
+  def test_slc_on_subscribes_device_state_once(self):
+    self.assertEqual(self.subscriptions(op_long=True, slc=True)['services'].count('deviceState'), 1)
 
 
 if __name__ == "__main__":

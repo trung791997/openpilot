@@ -12,6 +12,7 @@ import tempfile
 
 
 PLAN = 'scripts/branch-migration.json'
+CHANNELS = (('Dom', 'testing'), ('StarPilot', 'stable'), ('Honda-ATM-Angle-Testing', 'Honda-ATM-Testing'))
 
 
 def git(repo, *args):
@@ -50,7 +51,7 @@ def migrate(repo, params, checkpoint=lambda step: None):
   plan = json.loads(plan_path.read_text())
   if (type(plan) is not dict or set(plan) != {'source', 'destination', 'parent', 'token'} or
       any(type(value) is not str for value in plan.values()) or
-      (plan['source'], plan['destination']) not in (('Dom', 'testing'), ('StarPilot', 'stable')) or
+      (plan['source'], plan['destination']) not in CHANNELS or
       not re.fullmatch('[0-9a-f]{40}', plan['parent']) or not re.fullmatch('[0-9a-f]{32}', plan['token'])):
     raise ValueError('Invalid channel migration plan')
   head = git(repo, 'rev-parse', '--verify', 'HEAD')

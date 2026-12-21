@@ -1,5 +1,6 @@
 import numpy as np
 import math
+import time
 from collections import defaultdict
 
 from opendbc.can import CANDefine, CANParser
@@ -106,6 +107,13 @@ class CarState(CarStateBase):
     self.icbm_v_target = 0.0
     self.v_cruise_pcm_prev = 0
     self.dashboard_limit = LimitTracker()
+    # Steer-threshold learner (steer_threshold_learner.py, ported from mvl-boston/opendbc c950f161): None unless openpilot attaches
+    # one (controller_extensions, HondaSteerThresholdLearner toggle, off by default). steer_control_active is whether the EPS
+    # is reacting to steering messages: the STEER_STATUS.STEER_CONTROL_ACTIVE bit where the car's DBC has it (as MVL's carstate
+    # reads it), else the car controller's request of this tick (steer_control_from_eps False; the d_ext DBCs: Accord 9G, MDX 3G, TLX 1G).
+    self.steer_threshold_learner = None
+    self.steer_control_active = False
+    self.steer_control_from_eps = False
 
     # When available we use cp.vl["CAR_SPEED"]["ROUGH_CAR_SPEED_2"] to populate vEgoCluster
     # However, on cars without a digital speedometer this is not always present (HRV, FIT, CRV 2016, ILX and RDX)
@@ -183,6 +191,10 @@ class CarState(CarStateBase):
       # NO_TORQUE_ALERT_2 can be caused by bump or steering nudge from driver
       # FIXME: the stock camera stops steering on NO_TORQUE_ALERT_1
       ret.steerFaultTemporary = steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_2")
+
+    if "STEER_CONTROL_ACTIVE" in cp.vl["STEER_STATUS"]:
+      self.steer_control_from_eps = True
+      self.steer_control_active = bool(cp.vl["STEER_STATUS"]["STEER_CONTROL_ACTIVE"])
 
     if (self.CP.carFingerprint == CAR.ACURA_MDX_4G) and (steer_status == "TJA_LOW_SPEED_LOCKOUT"):
       ret.steerFaultPermanent = False
@@ -286,6 +298,9 @@ class CarState(CarStateBase):
         ret.steerFaultTemporary = True
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
+      if self.steer_threshold_learner is not None:
+        self.steer_threshold_learner.update(ret.steeringTorque, steer_threshold, self.steer_control_active, time.monotonic())
+        steer_threshold = self.steer_threshold_learner.effective_threshold(steer_threshold)
       ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold
     # gateway car: the EPS's own angle-loop faults show in no stock frame, so watch the wheel follow the target
     if self.eps_cal_status.stock and self.eps_cal_status.update_tracking(

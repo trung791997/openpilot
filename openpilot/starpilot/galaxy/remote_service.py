@@ -12,6 +12,7 @@ FRPC_LOG_MAX_BYTES = 256 * 1024
 
 from openpilot.starpilot.galaxy.remote import RemotePairing
 from openpilot.starpilot.galaxy.frpc_asset import bundled_frpc_path
+from openpilot.starpilot.galaxy.window_scaling import WindowScaling
 
 
 def frpc_binary() -> str | None:
@@ -39,16 +40,30 @@ def _open_log(root: Path):
   return os.fdopen(fd, 'ab', buffering=0)
 
 
-def supervise_tunnel(stop: threading.Event, pairing: RemotePairing, *, remote_port: int = 8084, auth_port: int = 8083) -> None:
+def supervise_tunnel(stop: threading.Event, pairing: RemotePairing, *, remote_port: int = 8084, auth_port: int = 8083,
+                     scaling: WindowScaling | None = None, interval: float = 1) -> None:
+  scaling = scaling if scaling is not None else WindowScaling()
+  reconnect = threading.Event()
+
+  # the probe can take seconds, so it stays out of the tunnel loop
+  def guard():
+    while not stop.wait(interval):
+      if scaling.update():
+        reconnect.set()
+
+  guard_thread = threading.Thread(target=guard, name='galaxy-window-scaling', daemon=True)
+  guard_thread.start()
   process = None
   active_slug = None
   config_path = None
   _remove_stale_configs(pairing.root)
   try:
-    while not stop.wait(1):
+    while not stop.wait(interval):
+      restart = reconnect.is_set()
+      reconnect.clear()
       record = pairing.read()
       slug = record['slug'] if record else None
-      if process is not None and (slug != active_slug or process.poll() is not None):
+      if process is not None and (restart or slug != active_slug or process.poll() is not None):
         if process.poll() is None:
           process.terminate()
           try:
@@ -79,6 +94,7 @@ def supervise_tunnel(stop: threading.Event, pairing: RemotePairing, *, remote_po
             log.close()
         active_slug = slug
   finally:
+    guard_thread.join(timeout=6)
     if process is not None and process.poll() is None:
       process.terminate()
       try:

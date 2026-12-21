@@ -1449,7 +1449,7 @@ class TestHondaNidecProfileAngleSafety(_HondaAngleStandardTests, TestHondaNidecP
 
 class TestHondaNidecCivicLinearAngleSafety(TestHondaNidecProfileAngleSafety):
   """
-    Civic (Nidec, 2016-18: TBA-A030, TEG-A010) on the SH-2A linear-angle EPS build 0x0C, its own row 2 (on-center ratio
+    Civic (Nidec, 2016-18: TBA-A030, TBG-A030, TEG-A010) on the SH-2A linear-angle EPS build 0x0C, its own row 2 (on-center ratio
     14.99 from paramsd on 16 TEG routes). Every Nidec PCM test still runs.
   """
   DBC = "honda_civic_touring_2016_can_generated"
@@ -1712,7 +1712,7 @@ class TestHondaBoschAccordLongLinearAngle(unittest.TestCase):
 
 class TestHondaNidecFitAngleSafety(_HondaAngleStandardTests, TestHondaNidecPcmAltSafety):
   """
-    Fit (T5R-C030) on angle-profile row 7 (PROVISIONAL: its CarSpecs model, no Fit routes): the profile rule (0x6A2 the RX
+    Fit (T5R-C020, T5R-C030) on angle-profile row 7 (PROVISIONAL: its CarSpecs model, no Fit routes): the profile rule (0x6A2 the RX
     check, the vehicle model) on the Nidec hooks with alt SCM messages. Every Nidec alt PCM test still runs.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_FIT]

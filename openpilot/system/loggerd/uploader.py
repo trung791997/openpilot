@@ -58,9 +58,15 @@ def listdir_by_creation(d: str) -> list[str]:
     return []
 
   try:
-    paths = [f for f in os.listdir(d) if os.path.isdir(os.path.join(d, f))]
-    paths = sorted(paths, key=get_directory_sort)
-    return paths
+    paths = []
+    with os.scandir(d) as entries:
+      for entry in entries:
+        try:
+          if entry.is_dir():
+            paths.append(entry.name)
+        except OSError:
+          continue
+    return sorted(paths, key=get_directory_sort)
   except OSError:
     cloudlog.exception("listdir_by_creation failed")
     return []
@@ -186,15 +192,22 @@ class Uploader:
         self.settled[logdir] = dir_mtime
 
   def next_file_to_upload(self, metered: bool) -> tuple[str, str, str] | None:
-    upload_files = list(self.list_upload_files(metered))
-
-    for name, key, fn in upload_files:
-      if any(f in fn for f in self.immediate_folders):
-        return name, key, fn
-
-    for name, key, fn in upload_files:
-      if name in self.immediate_priority:
-        return name, key, fn
+    # Finish the scan so the generator can settle completed routes.
+    priority = immediate = None
+    rlogs = []
+    for candidate in self.list_upload_files(metered):
+      if candidate[0] in self.rlog_names:
+        rlogs.append(candidate)
+      if immediate is not None:
+        continue
+      for folder in self.immediate_folders:
+        if folder in candidate[2]:
+          immediate = candidate
+          break
+      if priority is None and candidate[0] in self.immediate_priority:
+        priority = candidate
+    if immediate or priority:
+      return immediate or priority
 
     # StarPilot: UploadRlogs sends rlogs on any drive state; with it off they still go up whenever the device is parked
     if self.rlogs_allowed():
@@ -202,9 +215,9 @@ class Uploader:
       if anchor != self.scan_anchor:
         # the anchor was just set: routes settled without it may hold rlogs in the window
         self.settled.clear()
-        upload_files = list(self.list_upload_files(metered))
-      for name, key, fn in upload_files:
-        if name in self.rlog_names and in_upload_window(key.split('/')[0], anchor):
+        rlogs = [candidate for candidate in self.list_upload_files(metered) if candidate[0] in self.rlog_names]
+      for name, key, fn in rlogs:
+        if in_upload_window(key.split('/')[0], anchor):
           return name, key, fn
 
     return None

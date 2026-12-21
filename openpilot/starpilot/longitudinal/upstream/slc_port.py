@@ -11,7 +11,7 @@ StarPilot-only mode owner), and the
 same ceiling, which LongitudinalPlanner.update(cruise_ceiling=) qualifies with select_cruise_ceiling exactly as the
 StarPilot planner does (the OP planner already had that parameter). The planner math is untouched.
 
-Switch: the same saved SLC settings the StarPilot planner honours (feature_enabled 'slc' inside the lifecycle). create()
+Switch: the same saved SLC settings the StarPilot planner honors (feature_enabled 'slc' inside the lifecycle). create()
 returns None, and plannerd stays exactly as before, unless the car can carry SLC transport (slc_transport_capable). With the
 transport the lifecycle has a runtime while SpeedLimitController (control) or ShowSpeedLimits (display) is saved on, and
 display-only is the default on a capable car: slcState is then published every model frame, with no ceiling unless control is

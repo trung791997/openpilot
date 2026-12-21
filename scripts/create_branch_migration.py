@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import uuid
 
+CHANNELS = (('Dom', 'testing'), ('StarPilot', 'stable'), ('Honda-ATM-Angle-Testing', 'Honda-ATM-Testing'))
+
 
 HOOK = '''
 if [ -f "$DIR/scripts/branch-migration.json" ]; then
@@ -20,8 +22,8 @@ fi
 
 def prepare(repo, source, destination, base, review_ref, token=None):
   repo = Path(repo).resolve()
-  if (source, destination) not in (('Dom', 'testing'), ('StarPilot', 'stable')):
-    raise ValueError('Only Dom -> testing and StarPilot -> stable are supported')
+  if (source, destination) not in CHANNELS:
+    raise ValueError('Only Dom -> testing, StarPilot -> stable and Honda-ATM-Angle-Testing -> Honda-ATM-Testing are supported')
   token = token or uuid.uuid4().hex
   with tempfile.TemporaryDirectory(prefix='branch-migration-index-') as temporary:
     env = dict(os.environ, GIT_INDEX_FILE=str(Path(temporary) / 'index'))
@@ -46,10 +48,15 @@ def prepare(repo, source, destination, base, review_ref, token=None):
     git('read-tree', parent)
     launch = git('show', parent + ':launch_chffrplus.sh') + '\n'
     anchor = 'source "$DIR/launch_env.sh"\n'
-    if launch.count(anchor) != 1 or 'scripts/branch-migration.json' in launch:
+    if launch.count(anchor) != 1:
+      raise ValueError('Review the source launcher before creating its migration')
+    if 'scripts/branch-migration.json' not in launch:
+      launch = launch.replace(anchor, anchor + HOOK)
+    elif launch.count(anchor + HOOK) != 1 or launch.count('scripts/branch-migration.json') != 1:
+      # a source that already ships the hook (it came with a StarPilot sync) must run it right after launch_env.sh
       raise ValueError('Review the source launcher before creating its migration')
     files = {
-      'launch_chffrplus.sh': ('100755', launch.replace(anchor, anchor + HOOK)),
+      'launch_chffrplus.sh': ('100755', launch),
       'scripts/branch_migration.py': ('100644', Path(__file__).with_name('branch_migration.py').read_text()),
       'scripts/branch-migration.json': ('100644', json.dumps({
         'source': source, 'destination': destination, 'parent': parent, 'token': token,
@@ -80,8 +87,8 @@ def prepare(repo, source, destination, base, review_ref, token=None):
 if __name__ == '__main__':
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--repo', type=Path, default=Path.cwd())
-  parser.add_argument('--source', choices=['Dom', 'StarPilot'], required=True)
-  parser.add_argument('--destination', choices=['testing', 'stable'], required=True)
+  parser.add_argument('--source', choices=[source for source, _ in CHANNELS], required=True)
+  parser.add_argument('--destination', choices=[destination for _, destination in CHANNELS], required=True)
   parser.add_argument('--base', required=True, help='Exact reviewed source commit')
   parser.add_argument('--review-ref', required=True)
   args = parser.parse_args()

@@ -41,7 +41,7 @@ class TestUpstreamPlanner(unittest.TestCase):
         method(acceleration_jerk=0.25)
       with self.assertRaises(TypeError):
         method = getattr(stock, 'up' + 'date')
-        method(None, follow_seconds=3.)
+        method(None, follow_distance=3.)
 
   def test_actual_stock_planner_uses_isolated_mpc_and_preserves_cp(self):
     cp = SimpleNamespace(openpilotLongitudinalControl=True, pcmCruise=False)

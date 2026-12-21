@@ -125,7 +125,6 @@ def test_fast_assist_publishes_xcp_radar_mid_epoch_without_shm_or_duplicate_clou
     shm_path=None,
     assist_shm_path=None,
     assist_fast_publish=True,
-    probe_wayb=False,
   )
   logger.state = "READY"
   logger._tx_armed = True

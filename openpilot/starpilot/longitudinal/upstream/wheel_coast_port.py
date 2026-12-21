@@ -11,7 +11,7 @@ the plan to the OP planner's cruise target: ceiling -> min(v_cruise), force_dece
 acceleration floor. Parts of the StarPilot planner's use of the plan that have no OP counterpart (curve, navigation, Set
 Speed Assist and Conditional gating) are not hosted.
 
-Switch: the same saved wheel-button mapping and SafeMode checks the StarPilot planner honours; they sit inside
+Switch: the same saved wheel-button mapping and SafeMode checks the StarPilot planner honors; they sit inside
 CoastRuntime.receive. create() returns None, and plannerd stays exactly as before, unless the car has openpilot longitudinal
 control, is a wheel-button eligible car, and the planner is not the ICBM stock-ACC one (stock ACC must never be coasted).
 Traffic mode (wheel action 6) has no OP owner: its toggles are discarded.

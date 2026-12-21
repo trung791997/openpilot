@@ -1,7 +1,7 @@
 """Based on Edward (EdwardApollo)'s XCP Lead Policy, Biscuit-Labs/openpilot PR #283.
 
 Alpha lead policy for the Bosch-A XCP assist (radar.py XCP_LEAD_POLICY): the R1-R6 speed rules, lead tweaks, Bosch hold, early
-confirm and lead vote. Armed by radard only when the XCP Lead Policy (Alpha) setting is on (xcp_radar_assist.lead_policy_enabled); with it off,
+confirm and lead vote. Armed by radard only when the combined XCP Radar Assist toggle is on and unlocked (lead_policy_enabled); with it off,
 none of this runs and radar.py is the upstream assist exactly. Kept out of radar.py for the 120 KiB file limit. Every radar.py
 constant is read through R (radar.py binds it at the end of its import), so tests and radard set them on radar as before."""
 from __future__ import annotations

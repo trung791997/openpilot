@@ -1,4 +1,4 @@
-"""Tests for Beta XCP Radar Assist toggle, XcpRadarLogger shm export, and BoschALeadPolicy fusion."""
+"""Tests for XCP Radar Assist toggle, XcpRadarLogger shm export, and BoschALeadPolicy fusion."""
 from __future__ import annotations
 
 from collections import deque
@@ -12,6 +12,7 @@ from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
 from openpilot.common.params import Params
 from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
+from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
 from openpilot.starpilot.car.honda.xcp_radar_assist import KEY, LABEL, capability, enabled
 from openpilot.starpilot.car.honda.xcp_radar_logger import XcpRadarLogger
 from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsGateway
@@ -29,14 +30,14 @@ class _DummyKalman:
 
 
 def _civic_cp(*, radar_unavailable: bool = False):
-  return HondaInterface.get_params(
+  return cp_with_radar_fw(HondaInterface.get_params(  # radar FW = the one in the conftest unlock state, which enabled() must match
     HondaCAR.HONDA_CIVIC_BOSCH,
     gen_empty_fingerprint(),
     [],
     True,
     False,
     radar_unavailable,
-  )
+  ))
 
 
 def _dummy_radar():
@@ -74,8 +75,12 @@ def _make_point(track_id: int = 22, d_rel: float = 28.0, y_rel: float = 0.2, v_r
 def test_alpha_toggle_gate_and_galaxy_integration(tmp_path):
   params = Params(str(tmp_path))
   cp = _civic_cp()
-  assert not enabled(params, cp)
+  assert enabled(params, cp)  # default on; the autouse conftest fixture provides the completed-unlock state that still gates it
   assert capability(cp, params) is not None
+  params.put_bool(KEY, False, block=True)
+  assert not enabled(params, cp)
+  params.put_bool(KEY, True, block=True)
+  assert enabled(params, cp)
 
   # Unsupported variants must remain hidden/disabled.
   radarless = _civic_cp(radar_unavailable=True)
@@ -92,7 +97,7 @@ def test_alpha_toggle_gate_and_galaxy_integration(tmp_path):
   )
   assert capability(other, params) is None
 
-  # Galaxy gateway surfaces Alpha row on both Vehicle Settings and Long Planner (profiles), default Off.
+  # Galaxy gateway surfaces Alpha row on both Vehicle Settings and Long Planner (profiles), default On.
   ctx_holder = SimpleNamespace(cp=cp, raw=cp.to_bytes(), parked=True, saved=False)
   ctx_src = Mock(sample=lambda: AuthorityContext(
     ctx_holder.parked, ctx_holder.cp, ctx_holder.raw, editing_saved_vehicle=ctx_holder.saved
@@ -102,7 +107,7 @@ def test_alpha_toggle_gate_and_galaxy_integration(tmp_path):
     for page_name in ("vehicle", "profiles"):
       page = gateway.page(page_name, "sess", b"gen")
       row = next(r for r in page["rows"] if r["label"] == LABEL)
-      assert row["value"] == "Off" and row["defaultValue"] == "Off"
+      assert row["value"] == "On" and row["defaultValue"] == "On"
       assert row["choices"] == ["Off", "On"]
       assert row["available"] is True
 
@@ -110,8 +115,14 @@ def test_alpha_toggle_gate_and_galaxy_integration(tmp_path):
     page = gateway.page("vehicle", "sess", b"gen")
     idx = next(i for i, r in enumerate(page["rows"]) if r["label"] == LABEL)
     intent = gateway.preview(page["view"], idx, 1, "sess", b"gen")
+    assert intent["proposed"] == "Off"  # default on, so the next step is Off
+    assert "reader" not in intent["question"].lower() and "XCP Radar Assist (Bosch-A)" in intent["question"]
+    assert gateway.confirm(intent["intent"], "sess", b"gen")
+    assert enabled(params, cp) is False
+    page = gateway.page("vehicle", "sess", b"gen")
+    idx = next(i for i, r in enumerate(page["rows"]) if r["label"] == LABEL)
+    intent = gateway.preview(page["view"], idx, 1, "sess", b"gen")
     assert intent["proposed"] == "On"
-    assert "reader" not in intent["question"].lower() and "XCP Radar Assist (Beta)" in intent["question"]
     assert gateway.confirm(intent["intent"], "sess", b"gen")
     assert enabled(params, cp) is True
 
@@ -197,13 +208,69 @@ def test_policy_xcp_off_is_strictly_stock_and_on_removes_lag(tmp_path):
 def test_policy_gates_reject_stale_coasting_ghost_lowconf_and_clutter():
   t0 = 20_000_000_000
   cases = [
-    ("stale_snapshot", t0 - 250_000_000, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xE0C0, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": True}, -2.0),
-    ("stale_kin", t0, {"stage": "measured", "kin_age_ms": 250.0, "ghost": False, "flags": 0xE0C0, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": True}, -2.0),
-    ("coasting", t0, {"stage": "coasting", "kin_age_ms": 20.0, "ghost": False, "flags": 0xA0C0, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
-    ("ghost", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": True, "flags": 0xE0E0, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
-    ("ghost_flag_bit", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xF060, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
-    ("immature_age", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xE0C0, "age": 4, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
-    ("stationary_clutter", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xE0C0, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -19.8, "ax_mps2": 0.0, "trust_accel": True}, -1.5),
+    (
+      "stale_snapshot",
+      t0 - 250_000_000,
+      {
+        "stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xE0C0, "age": 30,
+        "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": True,
+      },
+      -2.0,
+    ),
+    (
+      "stale_kin",
+      t0,
+      {
+        "stage": "measured", "kin_age_ms": 250.0, "ghost": False, "flags": 0xE0C0, "age": 30,
+        "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": True,
+      },
+      -2.0,
+    ),
+    (
+      "coasting",
+      t0,
+      {
+        "stage": "coasting", "kin_age_ms": 20.0, "ghost": False, "flags": 0xA0C0, "age": 30,
+        "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False,
+      },
+      -2.0,
+    ),
+    (
+      "ghost",
+      t0,
+      {
+        "stage": "measured", "kin_age_ms": 20.0, "ghost": True, "flags": 0xE0E0, "age": 30,
+        "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False,
+      },
+      -2.0,
+    ),
+    (
+      "ghost_flag_bit",
+      t0,
+      {
+        "stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xF060, "age": 30,
+        "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False,
+      },
+      -2.0,
+    ),
+    (
+      "immature_age",
+      t0,
+      {
+        "stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xE0C0, "age": 4,
+        "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False,
+      },
+      -2.0,
+    ),
+    (
+      "stationary_clutter",
+      t0,
+      {
+        "stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xE0C0, "age": 30,
+        "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -19.8, "ax_mps2": 0.0, "trust_accel": True,
+      },
+      -1.5,
+    ),
   ]
   for name, snap_mono, target, op_vrel in cases:
     pol = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
@@ -216,7 +283,8 @@ def test_policy_gates_reject_stale_coasting_ghost_lowconf_and_clutter():
   # Bit 0x1000 (low cls_conf band, 0xF040) without ghost bit 0x0020 is accepted.
   pol_lc = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
   rad_lc = _dummy_radar()
-  low_conf_ok = {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xF040, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": True}
+  low_conf_ok = {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xF040, "age": 30, "dRel_m": 28.0,
+                 "yRel_m": 0.1, "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": True}
   pol_lc.set_xcp_snapshot({"mono_ns": t0, "tracks_by_op_id": {"22": low_conf_ok}, "targets": [low_conf_ok]})
   pol_lc.update_tracks(_make_sm(t0, frame=1), SimpleNamespace(points=[_make_point(22, 28.0, 0.1, -2.0, measured=True)]), rad_lc)
   assert rad_lc.tracks[22].xcp_active is True

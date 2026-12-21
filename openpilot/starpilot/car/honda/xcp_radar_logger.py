@@ -255,6 +255,114 @@ _RX_LISTEN_LAYOUT_BY_FW: dict[bytes, _RxListenLayout] = {
 }
 
 
+@dataclass(frozen=True)
+class _ArrayBLayout:
+  array_b_base: int
+  rec0: int
+  kin_offset: int
+  lat_offset: int
+
+
+# Two Honda Bosch-A Array B record families (verified via PowerPC VLE disassembly):
+# - 16-byte bank header (TBA/TGH): REC0 = ARRAY_B_BASE + 16; kin=+16 (X/Vx/Ax), lat=+22 (Y/sentinel/Vy).
+# - 8-byte bank header (TLA/TVA/TWA/TGG/TJB/TXM): REC0 = ARRAY_B_BASE + 8; all 6 kinematic channels
+#   shift +2 bytes to kin=+18 (X/+18, Vx/+20, Ax/+22) and lat=+24 (Y/+24, sentinel/+26, Vy/+28),
+#   verified in 36802TLA_A070 state unpacker @ 0x10f3d0..0x10f436 and ctor @ 0xa7700 / 0x8530e.
+_CIVIC_TBA_LAYOUT = _ArrayBLayout(
+  ARRAY_B_BASE,
+  REC0,
+  16,
+  22,
+)
+_CRV_TLA_LAYOUT = _ArrayBLayout(
+  0x40034CA8,
+  0x40034CB0,
+  18,
+  24,
+)
+_ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
+  "36802-TBA-A150": _CIVIC_TBA_LAYOUT,
+  "36802-TBA-A160": _ArrayBLayout(
+    0x400371C4, 0x400371D4, 16, 22,
+  ),
+  "36802-TGH-A140": _ArrayBLayout(
+    0x4003695C, 0x4003696C, 16, 22,
+  ),
+  # CR-V 5G MY17 A050 (banner SYSB_PLUS_HONDA_MY17_R7.0_I16_CRV_P1_NA_SERIES). From a parked flash survey
+  # (2026-12-20, 1 ctor page 0xa7000, no failed pages): anchor e_li r4,5456 at 0xa770e clears the 0x1550 B bank
+  # via -0x78e0(r13), which 0xa75b8/0xa75c0 and 0xa7646/0xa7652 set to 0x40034478 (3 flash refs; next candidate 2).
+  # Static only; not yet read live on a drive.
+  "36802-TLA-A050": _ArrayBLayout(
+    0x40034478, 0x40034480, 18, 24,
+  ),
+  "36802-TLA-A070": _CRV_TLA_LAYOUT,
+  # CR-V 5G A080 (dealer recall update over A070). Base from a 2026-12-10 parked XCP flash survey:
+  # anchor li r4,5456 at 0xa77a2 clears the struct whose pointer 0xa764c/0xa76da build as 0x400333E8.
+  # Read live on a drive and verified. FD07 47 B, byte[6].
+  "36802-TLA-A080": _ArrayBLayout(
+    0x400333E8, 0x400333F0, 18, 24,
+  ),
+  # Accord 10G A160. From a flash survey (2026-12-17, 2 ctor pages, no failed pages): anchor e_li r4,5456 at
+  # 0xa871c clears the 0x1550 B bank at 0x40034F94 (3 flash refs; next candidate 2), same base as A170.
+  # Read live on a drive and verified.
+  "36802-TVA-A160": _ArrayBLayout(
+    0x40034F94, 0x40034F9C, 18, 24,
+  ),
+  "36802-TVA-A170": _ArrayBLayout(
+    0x40034F94, 0x40034F9C, 18, 24,
+  ),
+  "36802-TVA-A180": _ArrayBLayout(
+    0x40034FB4, 0x40034FBC, 18, 24,
+  ),
+  # Accord 10G A080. From a complete flash survey (2026-12-12, 121 pages, no failed pages): ctor anchor
+  # e_li r4,5456 at 0xa8880 clears the 0x1550 B bank at 0x40035074 (3 flash refs; next candidate 2).
+  # Read live on a drive and verified.
+  "36802-TWA-A080": _ArrayBLayout(
+    0x40035074, 0x4003507C, 18, 24,
+  ),
+  "36802-TWA-A210": _ArrayBLayout(
+    0x400350B4, 0x400350BC, 18, 24,
+  ),
+  # Accord 11G (MY21) A330. From a complete flash survey (2026-12-11, 127 pages, no failed pages): ctor
+  # e_lwz r3,-0x7870(r13) at 0xae44e then e_li r4,5464 clears the 16 B-header bank; that pointer is set to
+  # 0x400363AC at 0xae2f8 and 0xae398 (3 flash refs; next candidate 2). Read live on a
+  # drive and verified.
+  "36802-TWA-A330": _ArrayBLayout(
+    0x400363AC, 0x400363BC, 16, 22,
+  ),
+  "36802-TGG-A070": _ArrayBLayout(
+    0x40033968, 0x40033970, 18, 24,
+  ),
+  "36802-TGG-G060": _ArrayBLayout(
+    0x40034C48, 0x40034C50, 18, 24,
+  ),
+  "36802-TJB-A050": _ArrayBLayout(
+    0x400350B4, 0x400350BC, 18, 24,
+  ),
+  "36802-TXM-A080": _ArrayBLayout(
+    0x40036094, 0x4003609C, 18, 24,
+  ),
+  # Acura TLX 2G A060 (banner SYSB_PLUS_HONDA_MY20_TGVA_M_FullDecel_R83I12.1). From a flash survey (2026-12-18,
+  # 10 ctor pages, no failed pages): anchor e_li r4,5464 at 0xafa4e clears the 16 B-header bank at 0x400381AC
+  # (3 flash ha/lo refs at 0xaf746/0xaf8f6/0xaf998; next candidate 2). FD07 48 B, enable byte[7], factory value 0. Read live on a drive and verified.
+  "36802-TGV-A060": _ArrayBLayout(
+    0x400381AC, 0x400381BC, 16, 22,
+  ),
+  "36802-TNY-A030": _ArrayBLayout(
+    0x400360FC, 0x4003610C, 16, 22,
+  ),
+  # Odyssey. From a parked flash survey (2026-12-11): ctor anchor 0xaf71e, 3 of 4 flash refs to the base sit
+  # in the ctor, and base+5460 is also referenced (end of the 5464 B bank). Read live on a drive and verified.
+  "36802-THR-A220": _ArrayBLayout(
+    0x4003928C, 0x4003929C, 16, 22,
+  ),
+}
+_ARRAY_B_LAYOUT_BY_FINGERPRINT = {
+  "HONDA_CRV_5G": _CRV_TLA_LAYOUT,
+  "HONDA_CRV_HYBRID": _CRV_TLA_LAYOUT,
+}
+
+
 def _radar_fw_is_a150(CP) -> bool:
   """True when some fwdRadar entry in CP.carFw is exactly 36802-TBA-A150 and no fwdRadar entry names a
   different 36802- part number. Non-part-number entries (the radar also answers a serial-like query,
@@ -278,6 +386,47 @@ def _radar_fw_part(CP) -> bytes | None:
   except Exception:
     pass
   return None
+
+def _extract_fwd_radar_fw(CP) -> str | None:
+  for fw in getattr(CP, "carFw", ()) or ():
+    if str(getattr(fw, "ecu", "")).lower() != "fwdradar":
+      continue
+    ver = getattr(fw, "fwVersion", b"")
+    if isinstance(ver, (bytes, bytearray)):
+      ver_str = bytes(ver).split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
+    else:
+      ver_str = str(ver).split("\x00", 1)[0].strip()
+    if ver_str:
+      return ver_str
+  return None
+
+
+def _derived_layout(fw: str) -> _ArrayBLayout | None:
+  """Layout the on-car survey derived for an unmapped FW, only while its status is candidate or verified (xcp_derived_layout).
+
+  The static table always wins (callers reach this only when it has no entry). Any failure reads as "no layout" (fails closed).
+  """
+  try:
+    from openpilot.starpilot.car.honda import xcp_derived_layout
+
+    found = xcp_derived_layout.load_usable(fw)
+  except Exception:
+    return None
+  return None if found is None else _ArrayBLayout(*found)
+
+
+def _resolve_array_b_layout_optional(CP) -> _ArrayBLayout | None:
+  fw = _extract_fwd_radar_fw(CP)
+  if fw is not None:
+    layout = _ARRAY_B_LAYOUT_BY_FW.get(fw)
+    if layout is None:
+      layout = _derived_layout(fw)
+    return layout
+  fp = getattr(CP, "carFingerprint", "")
+  if fp in ("", "HONDA_CIVIC_BOSCH"):
+    return _CIVIC_TBA_LAYOUT
+  return _ARRAY_B_LAYOUT_BY_FINGERPRINT.get(fp)
+
 
 XCP_UI_SHM_PATH = Path("/dev/shm/xcp_radar_points.json") if Path("/dev/shm").is_dir() else None
 XCP_ASSIST_SHM_PATH = Path("/dev/shm/xcp_radar_assist.json") if Path("/dev/shm").is_dir() else None
@@ -317,6 +466,24 @@ def key_for_seed(seed_be: bytes) -> bytes:
       break
     value ^= 0xFB312378
   return value.to_bytes(4, "little")
+
+
+def decode_kin6(data: bytes) -> tuple[int, int, int]:
+  """(X_raw, Vx_raw, Ax_raw): three big-endian s16 from the 6-byte kinematic read of one Array B slot."""
+  return (
+    int.from_bytes(data[0:2], "big", signed=True),
+    int.from_bytes(data[2:4], "big", signed=True),
+    int.from_bytes(data[4:6], "big", signed=True),
+  )
+
+
+def decode_lat6(data: bytes) -> tuple[int, int, int]:
+  """(Y_raw, raw24, Vy_raw) from the 6-byte lateral read of one Array B slot."""
+  return (
+    int.from_bytes(data[0:2], "big", signed=True),
+    int.from_bytes(data[2:4], "big", signed=False),
+    int.from_bytes(data[4:6], "big", signed=True),
+  )
 
 
 def decode_flags(flags: int, subflags: int, age: int) -> dict:
@@ -423,6 +590,13 @@ class XcpRadarLogger:
     listen_rx: bool | None = None,
     pipeline_depth: int | None = None,
   ) -> None:
+    resolved_layout = _resolve_array_b_layout_optional(CP)
+    layout = resolved_layout if resolved_layout is not None else _CIVIC_TBA_LAYOUT
+    self._array_b_base = layout.array_b_base
+    self._rec0 = layout.rec0
+    self._kin_offset = layout.kin_offset
+    self._lat_offset = layout.lat_offset
+    self._widen_offsets = frozenset({2, self._kin_offset, self._lat_offset, 106, 127})
     if assist_fast_publish is not None:
       self._assist_fast_publish_enabled = bool(assist_fast_publish)
     elif params is not None:
@@ -433,6 +607,7 @@ class XcpRadarLogger:
         self._assist_fast_publish_enabled = False
     else:
       self._assist_fast_publish_enabled = False
+    self.frame_observer = None  # optional callable(event_kwargs) run on every published xcpRadar frame (xcpd's drive verifier)
     self.enabled = False
     self.state = "DISABLED"
     self.in_flight = None  # oldest outstanding request (cmd_type, slot, offset, size, sent_ns)
@@ -495,7 +670,7 @@ class XcpRadarLogger:
     if sender_lock_path is _DEFAULT_SENDER_LOCK_PATH:
       resolved_lock_path = _default_sender_lock_path() if self._pm is not None else None
     else:
-      resolved_lock_path = Path(sender_lock_path) if sender_lock_path is not None else None
+      resolved_lock_path = Path(sender_lock_path) if isinstance(sender_lock_path, (str, Path)) else None
     self._wayb_probe_enabled = WAYB_PROBE_ENABLED and bool(probe_wayb if probe_wayb is not None else (pm is not None))
     self._wayb_queue: deque[tuple[str, int, int]] = deque()
     self._wayb_last_round_ns = 0
@@ -562,6 +737,7 @@ class XcpRadarLogger:
         and bool(CP.flags & HondaFlags.BOSCH)
         and not bool(CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD))
         and not bool(CP.passive)
+        and resolved_layout is not None
       ):
         if resolved_lock_path is not None:
           fd = os.open(resolved_lock_path, os.O_CREAT | os.O_RDWR, 0o644)
@@ -625,13 +801,13 @@ class XcpRadarLogger:
   def _enqueue_init_locked(self, slot: int, *, moving: bool = True) -> None:
     if moving or self.last_v_ego < 3.0:
       # Push moving targets to front so Y/Vy + age arrive before flags unlocks emission
-      for task in ((slot, 106, 2), (slot, 2, 6), (slot, 22, 6)):
+      for task in ((slot, 106, 2), (slot, 2, 6), (slot, self._lat_offset, 6)):
         if task not in self._init_queued:
           self._init_queued.add(task)
           self._init_queue.appendleft(task)
     else:
       # Queue lateral read first; only near/in-path stationary targets enqueue age+flags to protect moving bandwidth
-      task = (slot, 22, 6)
+      task = (slot, self._lat_offset, 6)
       if task not in self._init_queued:
         self._init_queued.add(task)
         self._init_queue.append(task)
@@ -965,10 +1141,8 @@ class XcpRadarLogger:
     rec["last_rtt_ns"] = rtt_ns
 
     kin_changed = False
-    if offset == 16 and size == 6:
-      new_x = int.from_bytes(data[0:2], "big", signed=True)
-      new_vx = int.from_bytes(data[2:4], "big", signed=True)
-      new_ax = int.from_bytes(data[4:6], "big", signed=True)
+    if offset == self._kin_offset and size == 6:
+      new_x, new_vx, new_ax = decode_kin6(data)
       if (
         rec["kin_changed_ns"] == 0
         or new_x != rec["X_raw"]
@@ -982,10 +1156,8 @@ class XcpRadarLogger:
       rec["Vx_raw"] = new_vx
       rec["Ax_raw"] = new_ax
       rec["kin_updated_ns"] = now_ns
-    elif offset == 22 and size == 6:
-      rec["Y_raw"] = int.from_bytes(data[0:2], "big", signed=True)
-      rec["raw24"] = int.from_bytes(data[2:4], "big", signed=False)
-      rec["Vy_raw"] = int.from_bytes(data[4:6], "big", signed=True)
+    elif offset == self._lat_offset and size == 6:
+      rec["Y_raw"], rec["raw24"], rec["Vy_raw"] = decode_lat6(data)
       rec["lat_updated_ns"] = now_ns
       if slot in self.active_slots and not self._is_moving_target_locked(rec):
         if rec["X_raw"] > 0 and (bool(rec["subflags"] & 0x0400) or abs(rec["Y_raw"]) < STATIONARY_IN_PATH_Y_RAW):
@@ -1037,13 +1209,13 @@ class XcpRadarLogger:
         self._reset_slot_locked(slot)
       elif flags_read and not is_valid_bit13 and rec["flags_updated_ns"] >= rec["kin_updated_ns"]:
         self._reset_slot_locked(slot)
-      elif offset == 16 and not nonzero_kin and (slot, 106, 2) not in self._init_queued:
+      elif offset == self._kin_offset and not nonzero_kin and (slot, 106, 2) not in self._init_queued:
         task = (slot, 106, 2)
         self._init_queued.add(task)
         self._init_queue.append(task)
 
     if (
-      offset == 16
+      offset == self._kin_offset
       and size == 6
       and kin_changed
       and slot in self.active_slots
@@ -1383,7 +1555,7 @@ class XcpRadarLogger:
     if len(prio_slots) > 1 and self._is_near_cutin_candidate_locked(prio_slots[1]):
       s = prio_slots[1]
       if now_ns - self.slot_cache[s]["kin_updated_ns"] >= CUTIN_WAYB_YIELD_NS:
-        return (s, 16, 6)
+        return (s, self._kin_offset, 6)
     return None
 
   def _next_wayb_task_locked(self, now_ns: int, exclude: frozenset = frozenset()) -> tuple[str, int, int] | None:
@@ -1404,11 +1576,11 @@ class XcpRadarLogger:
   def _next_inactive_probe_locked(self, exclude: frozenset = frozenset()) -> tuple[int, int, int] | None:
     for _ in range(NUM_SLOTS):
       s = self.scan_cursor
-      if s not in self.active_slots and REC0 + STRIDE * s + 16 in exclude:
+      if s not in self.active_slots and self._rec0 + STRIDE * s + self._kin_offset in exclude:
         return None  # outstanding on this slot: keep the cursor here so the slot is not skipped
       self.scan_cursor = (self.scan_cursor + 1) % NUM_SLOTS
       if s not in self.active_slots:
-        return (s, 16, 6)
+        return (s, self._kin_offset, 6)
     return None
 
   def _select_priority_slots_locked(self) -> list[int]:
@@ -1521,7 +1693,7 @@ class XcpRadarLogger:
         continue
       if not allow_stationary and not self._is_moving_target_locked(self.slot_cache[front[0]]):
         return None
-      if exclude and REC0 + STRIDE * front[0] + front[1] in exclude:
+      if exclude and self._rec0 + STRIDE * front[0] + front[1] in exclude:
         return None  # blocked: leave it queued for a later call
       self._init_queue.popleft()
       self._init_queued.discard(front)
@@ -1558,7 +1730,7 @@ class XcpRadarLogger:
 
     def _consider(ratio: float, task: tuple[int, int, int]) -> None:
       nonlocal best_ratio, best_task
-      if exclude and REC0 + STRIDE * task[0] + task[1] in exclude:
+      if exclude and self._rec0 + STRIDE * task[0] + task[1] in exclude:
         return
       if ratio > best_ratio:
         best_ratio = ratio
@@ -1567,17 +1739,17 @@ class XcpRadarLogger:
     stale_kin_slot = min(group, key=lambda s: (self.slot_cache[s]["kin_updated_ns"], s))
     kin_age = now_ns - self.slot_cache[stale_kin_slot]["kin_updated_ns"]
     if kin_age >= max_stale_ns:
-      _consider(kin_age / max_stale_ns, (stale_kin_slot, 16, 6))
+      _consider(kin_age / max_stale_ns, (stale_kin_slot, self._kin_offset, 6))
 
     if lat_stale_ns is not None:
       stale_lat_slot = min(group, key=lambda s: (self.slot_cache[s]["lat_updated_ns"], s))
       lat_ts = self.slot_cache[stale_lat_slot]["lat_updated_ns"]
       if lat_ts == 0:
-        _consider(2_000_000.0, (stale_lat_slot, 22, 6))
+        _consider(2_000_000.0, (stale_lat_slot, self._lat_offset, 6))
       else:
         lat_age = now_ns - lat_ts
         if lat_age >= lat_stale_ns:
-          _consider(lat_age / lat_stale_ns, (stale_lat_slot, 22, 6))
+          _consider(lat_age / lat_stale_ns, (stale_lat_slot, self._lat_offset, 6))
 
     if fast_newborn_age:
       newborn = [
@@ -1608,7 +1780,7 @@ class XcpRadarLogger:
     meta_age = now_ns - min(rec["age_updated_ns"], rec["flags_updated_ns"])
     if meta_age >= meta_stale_ns:
       task = (stale_meta_slot, 2, 6) if rec["age_updated_ns"] <= rec["flags_updated_ns"] else (stale_meta_slot, 106, 2)
-      if not exclude or REC0 + STRIDE * task[0] + task[1] not in exclude:
+      if not exclude or self._rec0 + STRIDE * task[0] + task[1] not in exclude:
         return task
 
     return None
@@ -1624,7 +1796,7 @@ class XcpRadarLogger:
     if rec["age_updated_ns"] == 0 or (rec["age"] < 3 and now_ns - rec["age_updated_ns"] >= NEWBORN_AGE_REFRESH_NS):
       return (oldest_kin_slot, 2, 6)
     for field_key, interval_ns, task in (
-      ("lat_updated_ns", OTHER_LAT_INTERVAL_NS, (oldest_kin_slot, 22, 6)),
+      ("lat_updated_ns", OTHER_LAT_INTERVAL_NS, (oldest_kin_slot, self._lat_offset, 6)),
       ("flags_updated_ns", OTHER_META_INTERVAL_NS, (oldest_kin_slot, 106, 2)),
       ("age_updated_ns", OTHER_META_INTERVAL_NS, (oldest_kin_slot, 2, 6)),
       ("qual_updated_ns", OTHER_QUAL_INTERVAL_NS, (oldest_kin_slot, 127, 2)),
@@ -1632,7 +1804,7 @@ class XcpRadarLogger:
       ts = rec[field_key]
       if ts == 0 or (now_ns - ts >= interval_ns and ts < kin_ts):
         return task
-    return (oldest_kin_slot, 16, 6)
+    return (oldest_kin_slot, self._kin_offset, 6)
 
   def _secondary_lead_task_locked(
     self,
@@ -1643,13 +1815,13 @@ class XcpRadarLogger:
   ) -> tuple[int, int, int] | None:
     rec = self.slot_cache[slot]
     if now_ns - rec["kin_updated_ns"] >= LEAD2_KIN_INTERVAL_NS:
-      return (slot, 16, 6)
+      return (slot, self._kin_offset, 6)
     if rec["age_updated_ns"] == 0 or (rec["age"] < 3 and now_ns - rec["age_updated_ns"] >= NEWBORN_AGE_REFRESH_NS):
       return (slot, 2, 6)
     if rec["flags_updated_ns"] == 0:
       return (slot, 106, 2)
     if rec["lat_updated_ns"] == 0 or now_ns - rec["lat_updated_ns"] >= LEAD2_LAT_INTERVAL_NS:
-      return (slot, 22, 6)
+      return (slot, self._lat_offset, 6)
     if not include_meta:
       return None
     if now_ns - max(rec["age_updated_ns"], rec["flags_updated_ns"]) >= LEAD2_META_INTERVAL_NS:
@@ -1662,7 +1834,7 @@ class XcpRadarLogger:
     # exclude: start addresses of outstanding requests; blocked tasks are skipped for the next-best one.
     # An empty set leaves the selection unchanged (depth 1).
     def blocked(t: tuple[int, int, int]) -> bool:
-      return bool(exclude) and REC0 + STRIDE * t[0] + t[1] in exclude
+      return bool(exclude) and self._rec0 + STRIDE * t[0] + t[1] in exclude
 
     self._read_seq += 1
 
@@ -1679,8 +1851,8 @@ class XcpRadarLogger:
         # A lead whose value has not changed for LEAD_KIN_HOLD_MAX_NS is polled plainly.
         since_change = now_ns - rec["kin_changed_ns"]
         if (rec["kin_changed_ns"] == 0 or since_change >= LEAD_KIN_HOLD_NS or since_change >= LEAD_KIN_HOLD_MAX_NS) \
-            and not blocked((s, 16, 6)):
-          return (s, 16, 6)
+            and not blocked((s, self._kin_offset, 6)):
+          return (s, self._kin_offset, 6)
       if (rec["age_updated_ns"] == 0 or (rec["age"] < 3 and now_ns - rec["age_updated_ns"] >= NEWBORN_AGE_REFRESH_NS)) \
           and not blocked((s, 2, 6)):
         return (s, 2, 6)
@@ -1695,7 +1867,7 @@ class XcpRadarLogger:
       if now_ns - max(rec["age_updated_ns"], rec["flags_updated_ns"]) >= LEAD_META_INTERVAL_NS:
         lead_task = (s, 2, 6) if rec["age_updated_ns"] <= rec["flags_updated_ns"] else (s, 106, 2)
       elif now_ns - rec["lat_updated_ns"] >= LEAD_LAT_INTERVAL_NS:
-        lead_task = (s, 22, 6)
+        lead_task = (s, self._lat_offset, 6)
       elif now_ns - rec["qual_updated_ns"] >= LEAD_QUAL_INTERVAL_NS:
         lead_task = (s, 127, 2)
       if lead_task is not None and not blocked(lead_task):
@@ -1715,8 +1887,8 @@ class XcpRadarLogger:
       for s in self._cutin_protect_slots_locked(prio_slots):
         rec = self.slot_cache[s]
         for ratio, off in (
-          ((now_ns - rec["kin_updated_ns"]) / CUTIN_PROTECT_KIN_NS, 16),
-          ((now_ns - rec["lat_updated_ns"]) / CUTIN_PROTECT_LAT_NS, 22),
+          ((now_ns - rec["kin_updated_ns"]) / CUTIN_PROTECT_KIN_NS, self._kin_offset),
+          ((now_ns - rec["lat_updated_ns"]) / CUTIN_PROTECT_LAT_NS, self._lat_offset),
         ):
           if ratio >= 1.0 and not blocked((s, off, 6)) and (best is None or (-ratio, s) < best[0]):
             best = ((-ratio, s), (s, off, 6))
@@ -1823,8 +1995,8 @@ class XcpRadarLogger:
         self._last_probe_seq = self._read_seq
         return probe
 
-    if prio_slots and not blocked((prio_slots[0], 16, 6)):
-      return (prio_slots[0], 16, 6)
+    if prio_slots and not blocked((prio_slots[0], self._kin_offset, 6)):
+      return (prio_slots[0], self._kin_offset, 6)
     return None
 
   def _build_next_cto_locked(self, now_ns: int) -> bytes | None:
@@ -1945,12 +2117,11 @@ class XcpRadarLogger:
       else:
         obj.extend(v)
 
-  @staticmethod
-  def _entry_addr(entry: tuple) -> int:
-    """Absolute start address of an outstanding request entry (F4: slot/offset, WAYB: raw addr)."""
+  def _entry_addr(self, entry: tuple) -> int:
+    """Absolute start address of an outstanding request entry (F4: slot/offset, WAYB/RXL: raw addr)."""
     if entry[0] in ("WAYB", "RXL"):
       return entry[2]
-    return REC0 + STRIDE * entry[1] + entry[2]
+    return self._rec0 + STRIDE * entry[1] + entry[2]
 
   def _build_ready_cto_locked(self, now_ns: int) -> bytes | None:
     """Pick and arm the next READY-state SHORT_UPLOAD.
@@ -1984,8 +2155,9 @@ class XcpRadarLogger:
                   else {self._last_done_wire})
     if entry[3] in wire_sizes:
       _, slot, off, size, _ = entry
-      if entry[0] == "F4" and off in XCP_WIDEN_OFFSETS and size <= 6 and size + 1 not in wire_sizes:
-        pkt = bytes([0xF4, size + 1, 0x00, 0x00]) + (REC0 + STRIDE * slot + off - 1).to_bytes(4, "big")
+      can_widen = bool(XCP_WIDEN_OFFSETS) and (off in XCP_WIDEN_OFFSETS if self._kin_offset == 16 else off in self._widen_offsets)
+      if entry[0] == "F4" and can_widen and size <= 6 and size + 1 not in wire_sizes:
+        pkt = bytes([0xF4, size + 1, 0x00, 0x00]) + (self._rec0 + STRIDE * slot + off - 1).to_bytes(4, "big")
         self._strip_entries.add(entry)
         self.pipeline_widened_count += 1
       else:
@@ -2019,7 +2191,7 @@ class XcpRadarLogger:
     # noisy (parallel runs); aarch64 not measured. See longsim_frames/xcp_assist/budget/step1_table_s1.out.
     if self._wayb_pending_locked(now_ns) and not self._primary_lead_urgent_locked(now_ns):
       task = self._cutin_wayb_yield_task_locked(now_ns)
-      if task is not None and exclude and REC0 + STRIDE * task[0] + task[1] in exclude:
+      if task is not None and exclude and self._rec0 + STRIDE * task[0] + task[1] in exclude:
         task = None
       if task is None:
         wb_task = self._next_wayb_task_locked(now_ns, exclude)
@@ -2044,7 +2216,7 @@ class XcpRadarLogger:
     if task is None:
       return None
     slot, offset, size = task
-    addr = REC0 + STRIDE * slot + offset
+    addr = self._rec0 + STRIDE * slot + offset
     pkt = bytes([0xF4, size, 0x00, 0x00]) + addr.to_bytes(4, "big")
     return _done(("F4", slot, offset, size, now_ns), pkt)
 
@@ -2333,19 +2505,19 @@ class XcpRadarLogger:
       else:
         lead = None
     consecutive_f4_timeouts, f4_timeouts, wayb_timeouts, handshake_timeouts, drain_discards = counts
-    event_kwargs = dict(
-      mono_ns=now_ns,
-      v_ego=round(v_ego, 3),
-      lead=lead,
-      targets=targets,
-      op_tracks=op_tracks,
-      consecutive_f4_timeouts=consecutive_f4_timeouts,
-      f4_timeouts=f4_timeouts,
-      wayb_timeouts=wayb_timeouts,
-      handshake_timeouts=handshake_timeouts,
-      drain_discards=drain_discards,
-      debug=True,
-    )
+    event_kwargs: dict[str, object] = {
+      "mono_ns": now_ns,
+      "v_ego": round(v_ego, 3),
+      "lead": lead,
+      "targets": targets,
+      "op_tracks": op_tracks,
+      "consecutive_f4_timeouts": consecutive_f4_timeouts,
+      "f4_timeouts": f4_timeouts,
+      "wayb_timeouts": wayb_timeouts,
+      "handshake_timeouts": handshake_timeouts,
+      "drain_discards": drain_discards,
+      "debug": True,
+    }
     if wayb_probe is not None:
       event_kwargs["wayb_probe"] = wayb_probe
     return event_kwargs
@@ -2459,6 +2631,12 @@ class XcpRadarLogger:
 
   def _publish_xcp_radar(self, event_kwargs: dict, *, boot_offset_ns: int | None = None) -> None:
     """Publish one xcpRadar message per snapshot. Never raises into the read loop."""
+    observer = self.frame_observer
+    if observer is not None:
+      try:
+        observer(event_kwargs)
+      except Exception:
+        cloudlog.exception("xcp_radar_logger: frame observer failed")
     if self._pm is None or self._radar_topic is None:
       return
     try:

@@ -35,6 +35,7 @@ class TestVisionProducer(unittest.TestCase):
     self.sm.logMonoTime = {'drivingModelData': 0}
     self.sm.__getitem__ = Mock(return_value=self.model)
     for patcher in (patch.object(messaging, 'SubMaster', return_value=self.sm),
+                    patch.object(producer, 'vision_drive_ready', return_value=True),
                     patch.object(producer, '_requested_tasks', return_value=(True, True)),
                     patch.object(producer, '_configure_process'), patch.object(producer, '_place_inference', return_value=False)):
       patcher.start()
@@ -69,7 +70,7 @@ class TestVisionProducer(unittest.TestCase):
 
     return next_pair
 
-  def run_frame(self, streams, *, completion_age_ns=10_000_000, model_states=None, metric=False, number=55, speed_enabled=True, stops=()):
+  def run_frame(self, streams, *, completion_age_ns=10_000_000, model_states=None, metric=False, number=55, speed_enabled=True, stops=(), on_sleep=None):
     core = Mock(last_published_support_at=1., last_detection_at=0., stop_detections=stops)
     core.observe.return_value = (number, 0.9, 2, 1) if speed_enabled else None
     client = Mock()
@@ -88,11 +89,12 @@ class TestVisionProducer(unittest.TestCase):
          patch('msgq.visionipc.VisionIpcClient', camera), \
          patch('openpilot.common.params.Params', return_value=SimpleNamespace(get_bool=lambda _: metric)), \
          patch.object(messaging, 'PubMaster', return_value=SimpleNamespace(send=send)), \
-         patch.object(producer, 'VisionModelCore', return_value=core), \
+         patch.object(producer, 'AcceleratedSignCore', return_value=core), \
+         patch.object(producer, 'TrafficSignModelCore', return_value=core), \
          patch.object(producer, '_camera_buffer', return_value=(object(), 5_000_000_000, 12)), \
          patch.object(producer, '_convert_camera_buffer', return_value=(np.zeros((2, 2, 3)), 5_000_000_000, 12)) as convert, \
          patch.object(producer, 'clock_pair_ns', side_effect=self.clock_pairs(clocks, model_states)), \
-         patch.object(producer.time, 'sleep'), \
+         patch.object(producer.time, 'sleep', side_effect=on_sleep), \
          self.assertRaises(EndProducer):
       producer.main()
     if model_states is not None and len(model_states) == 1:
@@ -161,6 +163,19 @@ class TestVisionProducer(unittest.TestCase):
         self.assertEqual(messages[0].speedMps, 0)
         self.assertEqual(messages[0].validUntilMonoTime, 0)
 
+  def test_park_pauses_before_camera_and_resumes_in_forward_gear(self):
+    self.sm.logMonoTime['drivingModelData'] = 1_000_000_000
+    with patch.object(producer, 'vision_drive_ready', side_effect=[False], return_value=True) as ready:
+      def resume_after_park(_):
+        ready.side_effect = None
+
+      # Let the parked pause return to the main loop before the first road frame.
+      camera, core, messages = self.run_frame({VisionStreamType.VISION_STREAM_NARROW_ROAD},
+                                              on_sleep=resume_after_park)
+    camera.assert_called_once()
+    core.observe.assert_called_once()
+    self.assertEqual([str(message.status) for message in messages], ['unavailable', 'valid'])
+
   def test_model_loss_during_inference_cannot_renew_result(self):
     healthy = (True, True, 0, 0)
     _, core, messages = self.run_frame({VisionStreamType.VISION_STREAM_NARROW_ROAD},
@@ -225,7 +240,8 @@ class TestVisionProducer(unittest.TestCase):
     with patch('msgq.visionipc.VisionIpcClient', camera), \
          patch('openpilot.common.params.Params', return_value=SimpleNamespace(get_bool=lambda _: False)), \
          patch.object(messaging, 'PubMaster', return_value=SimpleNamespace(send=send)), \
-         patch.object(producer, 'VisionModelCore', return_value=core), \
+         patch.object(producer, 'AcceleratedSignCore', return_value=core), \
+         patch.object(producer, 'TrafficSignModelCore', return_value=core), \
          patch.object(producer, 'cv2', opencv), \
          patch.object(producer, 'clock_pair_ns', side_effect=self.clock_pairs(clocks, states)), \
          patch.object(producer.time, 'sleep'), \
@@ -260,7 +276,8 @@ class TestVisionProducer(unittest.TestCase):
     with patch('msgq.visionipc.VisionIpcClient', camera), \
          patch('openpilot.common.params.Params', return_value=SimpleNamespace(get_bool=lambda _: False)), \
          patch.object(messaging, 'PubMaster', return_value=SimpleNamespace(send=send)), \
-         patch.object(producer, 'VisionModelCore', return_value=core), \
+         patch.object(producer, 'AcceleratedSignCore', return_value=core), \
+         patch.object(producer, 'TrafficSignModelCore', return_value=core), \
          patch.object(producer, '_camera_buffer', side_effect=buffers), \
          patch.object(producer, '_convert_camera_buffer', return_value=(np.zeros((2, 2, 3)), 5_000_000_000, 12)) as convert, \
          patch.object(producer, 'clock_pair_ns', side_effect=self.clock_pairs(clocks)), \
@@ -297,7 +314,8 @@ class TestVisionProducer(unittest.TestCase):
     with patch('msgq.visionipc.VisionIpcClient', camera), \
          patch('openpilot.common.params.Params', return_value=SimpleNamespace(get_bool=lambda _: False)), \
          patch.object(messaging, 'PubMaster', return_value=SimpleNamespace(send=send)), \
-         patch.object(producer, 'VisionModelCore', return_value=core), \
+         patch.object(producer, 'AcceleratedSignCore', return_value=core), \
+         patch.object(producer, 'TrafficSignModelCore', return_value=core), \
          patch.object(producer, '_camera_buffer', side_effect=buffers), \
          patch.object(producer, '_convert_camera_buffer', side_effect=frames) as convert, \
          patch.object(producer, 'clock_pair_ns', side_effect=self.clock_pairs(clocks)), \
@@ -351,7 +369,8 @@ class TestVisionProducer(unittest.TestCase):
         with patch('msgq.visionipc.VisionIpcClient', camera), \
              patch('openpilot.common.params.Params', return_value=SimpleNamespace(get_bool=lambda _: False)), \
              patch.object(messaging, 'PubMaster', return_value=SimpleNamespace(send=send)), \
-             patch.object(producer, 'VisionModelCore', return_value=core), \
+             patch.object(producer, 'AcceleratedSignCore', return_value=core), \
+             patch.object(producer, 'TrafficSignModelCore', return_value=core), \
              patch.object(producer, '_camera_buffer', side_effect=receive), \
              patch.object(producer, '_convert_camera_buffer', side_effect=lambda buffer, frames=frames: frames[buffer[2]]), \
              patch.object(producer, 'clock_pair_ns', side_effect=clock_pair), \
@@ -504,7 +523,8 @@ class TestVisionProducer(unittest.TestCase):
          patch('msgq.visionipc.VisionIpcClient', camera), \
          patch('openpilot.common.params.Params', return_value=SimpleNamespace(get_bool=lambda _: metric)), \
          patch.object(messaging, 'PubMaster', return_value=SimpleNamespace(send=send)), \
-         patch.object(producer, 'VisionModelCore', return_value=core), \
+         patch.object(producer, 'AcceleratedSignCore', return_value=core), \
+         patch.object(producer, 'TrafficSignModelCore', return_value=core), \
          patch.object(producer, '_camera_buffer', side_effect=receive), \
          patch.object(producer, '_convert_camera_buffer', side_effect=lambda buffer: frames[buffer[2]]) as convert, \
          patch.object(producer, 'clock_pair_ns', side_effect=clock_pair), \
@@ -605,7 +625,8 @@ class TestVisionProducer(unittest.TestCase):
     with patch('msgq.visionipc.VisionIpcClient', camera), \
          patch('openpilot.common.params.Params', return_value=params), \
          patch.object(messaging, 'PubMaster', return_value=SimpleNamespace(send=send)), \
-         patch.object(producer, 'VisionModelCore', return_value=core), \
+         patch.object(producer, 'AcceleratedSignCore', return_value=core), \
+         patch.object(producer, 'TrafficSignModelCore', return_value=core), \
          patch.object(producer, '_camera_buffer', side_effect=receive), \
          patch.object(producer, '_convert_camera_buffer', side_effect=lambda buffer: (np.zeros((2, 2, 3)), *buffer[1:])), \
          patch.object(producer, 'clock_pair_ns', side_effect=clock_pair), \
@@ -702,7 +723,8 @@ class TestVisionProducer(unittest.TestCase):
     with patch('msgq.visionipc.VisionIpcClient', camera), \
          patch('openpilot.common.params.Params', return_value=SimpleNamespace(get_bool=lambda _: False)), \
          patch.object(messaging, 'PubMaster', return_value=SimpleNamespace(send=send)), \
-         patch.object(producer, 'VisionModelCore', return_value=core), \
+         patch.object(producer, 'AcceleratedSignCore', return_value=core), \
+         patch.object(producer, 'TrafficSignModelCore', return_value=core), \
          patch.object(producer, '_camera_buffer', side_effect=[(object(), item[1], item[2]) for item in frames]), \
          patch.object(producer, '_convert_camera_buffer', side_effect=frames), \
          patch.object(producer, 'clock_pair_ns', side_effect=self.clock_pairs(clocks)), \
@@ -736,11 +758,11 @@ class TestVisionProducer(unittest.TestCase):
     detector = Mock(stops=np.zeros((1, 5, 4096), np.float32), rgb256=None)
     detector.forward.return_value = np.zeros((1, 5, 1344), np.float32)
     from openpilot.starpilot.speed_limits.vision.tests import _identity_fixture as projection_fixture
-    with patch.object(producer.VisionModelCore, '_verified_model_path'), \
+    with patch.object(producer.AcceleratedSignCore, '_verified_model_path'), \
          patch('openpilot.starpilot.speed_limits.vision.traffic_signs.SpeedFaceVerifier', side_effect=lambda _: projection_fixture.fake_identity()), \
-         patch.object(producer.VisionModelCore, '_load_net', side_effect=[detector, reader]), \
-         patch.object(producer.VisionModelCore, '_validate_model_abi'):
-      core = producer.VisionModelCore(is_metric=False)
+         patch.object(producer.AcceleratedSignCore, '_load_net', side_effect=[detector, reader]), \
+         patch.object(producer.AcceleratedSignCore, '_validate_model_abi'):
+      core = producer.AcceleratedSignCore(is_metric=False)
     self.assertIsNotNone(core.classifier_net)
     core.published_speed_limit_mph = 55
     core.published_support_count = 3
@@ -765,7 +787,8 @@ class TestVisionProducer(unittest.TestCase):
          patch('msgq.visionipc.VisionIpcClient', camera), \
          patch('openpilot.common.params.Params', return_value=SimpleNamespace(get_bool=lambda _: False)), \
          patch.object(messaging, 'PubMaster', return_value=SimpleNamespace(send=send)), \
-         patch.object(producer, 'VisionModelCore', return_value=core), \
+         patch.object(producer, 'AcceleratedSignCore', return_value=core), \
+         patch.object(producer, 'TrafficSignModelCore', return_value=core), \
          patch.object(producer, '_camera_buffer', return_value=(object(), 5_000_000_000, 12)), \
          patch.object(producer, '_convert_camera_buffer', return_value=(np.zeros((2, 2, 3), np.uint8), 5_000_000_000, 12)), \
          patch.object(producer, 'clock_pair_ns', side_effect=self.clock_pairs(clocks)), \

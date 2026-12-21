@@ -377,7 +377,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
           real_new = messaging.new_message
 
           def stamped(service, size=None, _new=real_new, _now=now, **kwargs):
-            return _new(service, size, **({'logMonoTime': _now} | kwargs))
+            kwargs.setdefault('logMonoTime', _now)
+            return _new(service, size, **kwargs)
 
           card_can = buffered_can + [(now, incoming)]
           buffered_can.clear()

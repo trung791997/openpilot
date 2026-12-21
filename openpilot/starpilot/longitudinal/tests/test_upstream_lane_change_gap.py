@@ -135,8 +135,8 @@ class BoschAHumanPathTests(unittest.TestCase):
     base = float(get_T_FOLLOW(messages()[0]['selfdriveState'].personality))
     sentinel = object()
     planner = UpstreamPlanner(cp, init_v=20.0)
-    planner.bosch_a_model_leads = object()  # the Bosch-A human path is active
-    planner.bosch_a_human = (
+    planner.bosch_a_model_leads = object()  # ty: ignore[invalid-assignment]  # the Bosch-A human path is active
+    planner.bosch_a_human = (  # ty: ignore[invalid-assignment]
       SimpleNamespace(upstream_lead_paths=lambda model, radar, x0: sentinel),
       SimpleNamespace(get_max_accel=lambda v: 1.0, applies=lambda personality: False, cap=lambda *a: 1.0),
       lambda sm, now, history: None,
@@ -168,11 +168,11 @@ class PortSwitchTests(unittest.TestCase):
     with tempfile.TemporaryDirectory() as path:
       params = Params(path)
       port = lane_change_gap_port.create(params, cp)
-      self.assertEqual(port.sample(BASE_NS), LaneChangePolicy())  # nothing saved: default On
+      self.assertEqual(port.sample(BASE_NS), LaneChangePolicy())  # ty: ignore[missing-union-attribute]  # nothing saved: default On
       params.put(KEY, to_value(LaneChangePolicy(close_gap=False)), block=True)
-      self.assertIsNone(port.sample(BASE_NS + 2_000_000_000))
+      self.assertIsNone(port.sample(BASE_NS + 2_000_000_000))  # ty: ignore[missing-union-attribute]
       params.put(KEY, to_value(POLICY), block=True)
-      self.assertEqual(port.sample(BASE_NS + 4_000_000_000), POLICY)
+      self.assertEqual(port.sample(BASE_NS + 4_000_000_000), POLICY)  # ty: ignore[missing-union-attribute]
 
 
 class DefaultTests(unittest.TestCase):
@@ -182,7 +182,7 @@ class DefaultTests(unittest.TestCase):
       saved = read_saved(params)
       self.assertTrue(saved.valid and saved.readable)
       self.assertTrue(saved.policy.close_gap)
-      self.assertTrue(LaneGapPreferences(params).sample(BASE_NS).close_gap)
+      self.assertTrue(LaneGapPreferences(params).sample(BASE_NS).close_gap)  # ty: ignore[missing-union-attribute]
       params.put(KEY, to_value(LaneChangePolicy(close_gap=False)), block=True)
       self.assertFalse(read_saved(params).policy.close_gap)
       self.assertIsNone(LaneGapPreferences(params).sample(BASE_NS))
@@ -201,9 +201,9 @@ class XcpDataFlowTests(unittest.TestCase):
     lead.radarTrackId = 7
     now = stamp_frame(sm, 0)
     frame = project(sm, now)
-    self.assertTrue(frame.lead_present)
-    self.assertAlmostEqual(frame.lead_accel_mps2, -1.1, places=5)
-    self.assertEqual(frame.radar_ns, sm.logMonoTime['radarState'])
+    self.assertTrue(frame.lead_present)  # ty: ignore[missing-union-attribute]
+    self.assertAlmostEqual(frame.lead_accel_mps2, -1.1, places=5)  # ty: ignore[missing-union-attribute]
+    self.assertEqual(frame.radar_ns, sm.logMonoTime['radarState'])  # ty: ignore[missing-union-attribute]
     sm.logMonoTime['radarState'] = now - 400_000_000  # radar older than 250 ms: no frame, so no reduction
     self.assertIsNone(project(sm, now))
     upstream = UpstreamPlanner(CarInterface.get_non_essential_params(CAR.HONDA_CIVIC), init_v=20.0)

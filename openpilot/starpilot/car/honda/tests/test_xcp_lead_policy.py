@@ -1,4 +1,4 @@
-"""Tests for the Alpha XCP lead policy (radar.py XCP_LEAD_POLICY, setting HondaXcpLeadPolicy), XcpRadarLogger shm export,
+"""Tests for the Alpha XCP lead policy (radar.py XCP_LEAD_POLICY, combined toggle AlphaHondaXcpRadarAssist), XcpRadarLogger shm export,
 and BoschALeadPolicy fusion with the policy armed. Grown from the maintainer's XCP assist test (commit 86bac14fef).
 """
 from __future__ import annotations
@@ -144,12 +144,12 @@ def _make_point(track_id: int = 22, d_rel: float = 28.0, y_rel: float = 0.2, v_r
 
 @pytest.fixture(autouse=True)
 def _armed_lead_policy(monkeypatch):
-  """These tests cover the Alpha lead policy, which radard arms only when the XCP Lead Policy (Alpha) setting is on."""
+  """These tests cover the Alpha lead policy, which radard arms only when the combined XCP Radar Assist toggle is on."""
   from openpilot.starpilot.car.honda import radar as _radar
   monkeypatch.setattr(_radar, "XCP_LEAD_POLICY", True)
 
 
-def test_assist_flag_file_gate(tmp_path):
+def test_assist_flag_file_gate(tmp_path, monkeypatch):
   # capability: supported Civic Bosch; hidden for unsupported vehicles (unchanged upstream gate).
   cp = _civic_cp()
   assert capability(cp) is not None
@@ -157,20 +157,32 @@ def test_assist_flag_file_gate(tmp_path):
   other = SimpleNamespace(brand="toyota", carFingerprint="TOYOTA_RAV4_TSS2_2023", radarUnavailable=False, notCar=False,
                           passive=False, dashcamOnly=False)
   assert capability(other) is None
-  # the lead policy follows its own saved setting, file-level like the other StarPilot rows; missing = off
-  from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY, lead_policy_enabled
+  # the lead policy follows the combined XCP Radar Assist toggle (file-level like the other StarPilot rows); default on
+  from openpilot.starpilot.car.honda import xcp_radar_assist as assist_mod
+  from openpilot.starpilot.car.honda.xcp_radar_assist import KEY, LEAD_POLICY_KEY, lead_policy_enabled
 
   class SavedParams:
     def get_param_path(self, key=""):
       return str(tmp_path / key)
 
   params = SavedParams()
+  from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
+  cp = cp_with_radar_fw(_civic_cp())
   assert lead_policy_enabled(None) is False
-  assert lead_policy_enabled(params) is False
-  (tmp_path / LEAD_POLICY_KEY).write_bytes(b"1")
-  assert lead_policy_enabled(params) is True
-  (tmp_path / LEAD_POLICY_KEY).write_bytes(b"0")
-  assert lead_policy_enabled(params) is False
+  assert lead_policy_enabled(params) is False  # no CarParams = no connected radar FW to match: off
+  reads = []
+  with monkeypatch.context() as m:
+    m.setattr(assist_mod, "read_saved", lambda *a, **k: reads.append(a) or (None, True))
+    m.setattr(assist_mod, "runtime_unlocked", lambda *a, **k: reads.append(a) or True)
+    assert lead_policy_enabled(params) is False and reads == []  # no CarParams: off before any state read
+  assert lead_policy_enabled(params, cp) is True  # nothing saved = the default, on (conftest provides the unlock)
+  (tmp_path / KEY).write_bytes(b"1")
+  assert lead_policy_enabled(params, cp) is True
+  (tmp_path / KEY).write_bytes(b"0")
+  assert lead_policy_enabled(params, cp) is False
+  (tmp_path / KEY).write_bytes(b"1")
+  (tmp_path / LEAD_POLICY_KEY).write_bytes(b"0")  # the deprecated key is ignored
+  assert lead_policy_enabled(params, cp) is True
   # arm_lead_policy is the only switch radard flips
   radar_mod.arm_lead_policy(False)
   assert radar_mod.XCP_LEAD_POLICY is False
@@ -1775,6 +1787,16 @@ def test_r2_far_cluster_speed_reference_is_the_tracks_last_xcp_speed():
   assert cost_prev < cost_cam  # paired by the R2 far cluster (zero range score), not by the fallback
 
 
+def test_lead_policy_key_is_a_listed_param():
+  """Params::clearAll unlinks every file in the params directory whose name is not in params_keys.h (manager start and each
+  onroad/offroad transition), so an unlisted setting is deleted before radard reads it."""
+  import re
+  from pathlib import Path
+  from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY
+  listed = set(re.findall(r'\{"([A-Za-z0-9_]+)",\s*\{', (Path(__file__).resolve().parents[4] / 'common' / 'params_keys.h').read_text()))
+  assert KEY in listed and LEAD_POLICY_KEY in listed
+
+
 def test_r2_far_cluster_upper_bound_16m():
   assert radar_mod.XCP_R2_FAR_HI_M == 16.0
   pt = _make_point(22, 40.0, 0.1, -2.0, measured=True)
@@ -1784,9 +1806,6 @@ def test_r2_far_cluster_upper_bound_16m():
   assert _qual(_target(x=56.5, y=0.1, vx=-2.5), pt)[0] is False
   # X - d_cam = +12.0 m with |Vx - v_ref| = 3.5 > 2.0 -> rejected (speed check still enforced)
   assert _qual(_target(x=52.0, y=0.1, vx=1.5), pt)[0] is False
-
-
-
 
 
 def test_snapshot_drops_emptied_slot():
@@ -1844,7 +1863,7 @@ def test_anchor_only_toggle_arm_and_candidates(monkeypatch, tmp_path):
       return str(self.root / key)
 
   params = _FakeParams(tmp_path)
-  assert anchor_only_enabled(params) is False
+  assert anchor_only_enabled(params) is True  # default on: no saved file
   (tmp_path / ANCHOR_ONLY_KEY).write_bytes(b"1")
   assert anchor_only_enabled(params) is True
   (tmp_path / ANCHOR_ONLY_KEY).write_bytes(b"0")
@@ -2103,7 +2122,7 @@ def test_native_lead_gate_release_needs_range_disagreement_and_faster():
 
   n = lp.XCP_NATIVE_GATE_RELEASE_FRAMES + 2
   nid = lp.XCP_NATIVE_TRACK_ID_BASE + 30
-  # Route 000001ca seg 37 t=2235: creeping, ranges agree within a few metres, native +4 m/s over a vision lead that
+  # Route 000001ca seg 37 t=2235: creeping, ranges agree within a few meters, native +4 m/s over a vision lead that
   # reads stopped (vision is the one that is wrong there). Not released.
   rd = _native_gate_policy(1.5)
   for _ in range(n):

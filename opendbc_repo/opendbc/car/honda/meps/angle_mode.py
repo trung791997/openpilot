@@ -105,6 +105,26 @@ def declare_angle_eps(CP, declared: bool):
   return CP
 
 
+# Force angle-based steering mode (FORCE_ANGLE_TEST_PARAM, default off): a TEMPORARY test aid for 2018-22 Accords without
+# comma power, whose EPS gives no firmware answer (interface.py sets EPS_FW_UNREAD, a permanent steer fault). Valid only with
+# the ATM Apollo angle image (39990+TVA+A150 / +A160 / +A340), which it then assumes: the Accord's gateway hides 0x6A4, so
+# nothing on this car can confirm the build. On any other EPS firmware the angle frames are inert (request bit 0,
+# meps/protocol.py): nothing steers, 0x18F STEER_CONTROL_ACTIVE never rises and the stock-frame interlock
+# (meps/stock_status.py) faults "loop_not_running" 2 s after each engage. It acts only on an unread EPS and only with angle
+# mode on: a firmware that answered keeps its own path, and with angle mode off the unread fault stays (no torque frames to
+# an EPS nobody identified). Remove it once the firmware can be read without comma power.
+FORCE_ANGLE_TEST_PARAM = "HondaAccordForceAngleMode"   # BOOL, default "0" (params_keys.h); read once at car start
+FORCE_ANGLE_TEST_CARS = frozenset((CAR.HONDA_ACCORD,))
+
+
+def force_angle_test(CP, forced: bool, requested: bool):
+  """Startup, before apply_angle_mode: an Accord whose EPS gave no firmware answer is taken as the ATM Apollo angle image."""
+  if forced and requested and CP.carFingerprint in FORCE_ANGLE_TEST_CARS and CP.flags & HondaFlags.EPS_FW_UNREAD:
+    CP.flags &= ~HondaFlags.EPS_FW_UNREAD.value
+    CP.flags |= HondaFlags.EPS_MODIFIED.value | HondaFlags.EPS_DECLARED.value
+  return CP
+
+
 def apply_angle_mode(CP, requested: bool):
   """Startup choice. Only a car with an angle profile on its angle PTM image can run the angle build; every other car is
   untouched."""

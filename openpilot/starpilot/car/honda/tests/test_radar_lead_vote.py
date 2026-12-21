@@ -154,7 +154,7 @@ def _cycle(pol: BoschALeadPolicy, rad, t: int, *, point_vrel: float, lead_v: flo
 
 @pytest.fixture(autouse=True)
 def _armed_lead_policy(monkeypatch):
-  """These tests cover the Alpha lead policy, which radard arms only when the XCP Lead Policy (Alpha) setting is on."""
+  """These tests cover the Alpha lead policy, which radard arms only when the combined XCP Radar Assist toggle is on."""
   from openpilot.starpilot.car.honda import radar as _radar
   monkeypatch.setattr(_radar, "XCP_LEAD_POLICY", True)
 

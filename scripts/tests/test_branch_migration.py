@@ -30,14 +30,14 @@ class BranchMigrationTest(unittest.TestCase):
     return subprocess.check_output(['git', '-c', 'core.hooksPath=/dev/null', '-C', str(repo), *args],
                                    stderr=subprocess.STDOUT, text=True).strip()
 
-  def fixture(self, source='Dom', destination='testing', modern=None):
+  def fixture(self, source='Dom', destination='testing', modern=None, launcher=None):
     modern = source == 'Dom' if modern is None else modern
     remote = self.root / ('remote-' + source)
     remote.mkdir()
     self.git(remote, 'init', '-b', source)
     self.git(remote, 'config', 'user.name', 'Migration test')
     self.git(remote, 'config', 'user.email', 'test@example.invalid')
-    (remote / 'launch_chffrplus.sh').write_text('#!/bin/bash\nDIR="."\nsource "$DIR/launch_env.sh"\n')
+    (remote / 'launch_chffrplus.sh').write_text(launcher or '#!/bin/bash\nDIR="."\nsource "$DIR/launch_env.sh"\n')
     (remote / 'launch_chffrplus.sh').chmod(0o755)
     (remote / 'payload').write_text('existing software and data')
     (remote / 'prebuilt').write_text('')
@@ -253,6 +253,51 @@ class BranchMigrationTest(unittest.TestCase):
     with self.assertRaisesRegex(ValueError, 'Invalid channel'):
       runtime.migrate(repo, params)
     self.assertEqual(self.git(repo, 'symbolic-ref', '--short', 'HEAD'), 'Dom')
+
+
+  def test_honda_atm_testing_channel_with_a_launcher_that_already_runs_the_hook(self):
+    # the Honda ATM source already ships the hook (StarPilot sync), so the creator keeps its launcher as it is
+    launcher = '#!/bin/bash\nDIR="."\nsource "$DIR/launch_env.sh"\n' + creator.HOOK + '\necho rest\n'
+    remote, repo, params, migration = self.fixture('Honda-ATM-Angle-Testing', 'Honda-ATM-Testing', modern=True, launcher=launcher)
+    self.assertEqual(self.git(remote, 'show', migration['commit'] + ':launch_chffrplus.sh') + '\n', launcher)
+    self.assertEqual(self.git(repo, 'log', '-1', '--format=%B').splitlines(),
+                     [f"Branch-Migration: Honda-ATM-Angle-Testing -> Honda-ATM-Testing ({migration['token']})"])
+    self.git(repo, 'remote', 'set-url', 'origin', str(self.root / 'offline'))
+    self.assertEqual(runtime.migrate(repo, params), 'migrated to Honda-ATM-Testing')
+    self.assert_migrated(repo, params, migration)
+    self.assertEqual(runtime.migrate(repo, params), 'already migrated')
+
+  def test_honda_atm_testing_device_fetches_the_new_branch_after_migration(self):
+    remote, repo, params, migration = self.fixture('Honda-ATM-Angle-Testing', 'Honda-ATM-Testing', modern=True)
+    self.git(remote, 'checkout', 'Honda-ATM-Testing')
+    (remote / 'payload').write_text('first Honda-ATM-Testing release')
+    self.git(remote, 'commit', '-am', 'Later Honda-ATM-Testing release')
+    latest = self.git(remote, 'rev-parse', 'HEAD')
+    self.assertEqual(runtime.migrate(repo, params), 'migrated to Honda-ATM-Testing')
+    self.git(repo, 'fetch', 'origin')
+    self.assertEqual(self.git(repo, 'rev-parse', '@{upstream}'), latest)
+    # the frozen source never moves again, and a rollback onto it does not migrate twice
+    self.git(repo, 'checkout', 'Honda-ATM-Angle-Testing')
+    (params / 'UpdaterTargetBranch').write_text('Honda-ATM-Angle-Testing')
+    self.assertEqual(runtime.migrate(repo, params), 'already migrated')
+    self.assertEqual(self.git(repo, 'symbolic-ref', '--short', 'HEAD'), 'Honda-ATM-Angle-Testing')
+
+  def test_honda_atm_testing_launcher_in_this_tree_is_accepted(self):
+    launcher = (SCRIPTS.parent / 'launch_chffrplus.sh').read_text()
+    self.assertEqual(launcher.count('source "$DIR/launch_env.sh"\n' + creator.HOOK), 1)
+    remote, _, _, migration = self.fixture('Honda-ATM-Angle-Testing', 'Honda-ATM-Testing', modern=True, launcher=launcher)
+    self.assertEqual(self.git(remote, 'show', migration['commit'] + ':launch_chffrplus.sh') + '\n', launcher)
+
+  def test_generator_refuses_a_launcher_with_a_misplaced_hook(self):
+    launcher = '#!/bin/bash\nDIR="."\nsource "$DIR/launch_env.sh"\necho first\n' + creator.HOOK
+    with self.assertRaisesRegex(ValueError, 'Review the source launcher'):
+      self.fixture('Honda-ATM-Angle-Testing', 'Honda-ATM-Testing', modern=True, launcher=launcher)
+
+  def test_honda_atm_testing_plan_is_refused_for_other_pairs(self):
+    with self.assertRaisesRegex(ValueError, 'Only Dom'):
+      creator.prepare(self.root, 'Honda-ATM-Angle-Testing', 'testing', 'HEAD', 'refs/heads/review/bad')
+    with self.assertRaisesRegex(ValueError, 'Only Dom'):
+      creator.prepare(self.root, 'Dom', 'Honda-ATM-Testing', 'HEAD', 'refs/heads/review/bad')
 
 
 if __name__ == '__main__':

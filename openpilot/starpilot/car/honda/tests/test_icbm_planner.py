@@ -77,7 +77,7 @@ def test_long_inactive_cases():
 
 def test_planner_cp_accepts_capnp_builder_and_reader():
   # card holds CI.CP as a builder after a fresh fingerprint; builders have no as_builder() (crashed card at startup)
-  from cereal import log
+  from openpilot.cereal import log
   from opendbc.car import structs
   builder = log.Event.new_message().init('carParams')
   builder.openpilotLongitudinalControl = False

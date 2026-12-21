@@ -8,7 +8,7 @@ LEAD_BRAKE_ABORT, same freshness gates) and passes the result to the OP MPC (ups
 ever takes it when it is shorter than the personality's follow time.
 
 Inputs are the same as the StarPilot path: radarState leadOne/leadTwo (present, aLeadK), which on this car already carry the
-XCP-assisted values radard publishes when XCP radar assist / the XCP Lead Policy pair a target, stamped by radarState's own
+XCP-assisted values radard publishes when XCP Radar Assist (with its lead policy) pair a target, stamped by radarState's own
 logMonoTime (radar_ns, 250 ms freshness gate). No lead is removed or ignored; only the MPC follow time moves.
 
 Switch: the saved lane_change:close_gap setting (inside LaneGapPreferences; default On). create() returns None, and plannerd stays

@@ -36,7 +36,8 @@ def projection():
   return functions(GALAXY / "settings.py", {"_alpha_long_rows", "_alpha_marks", "alpha_long_off"},
                    FeatureRow=FeatureRow, is_heading=is_heading, replace=replace, SOURCE_PRIORITY_KEYS=("SLCPriority1",),
                    SYNC="TeslaSpeedSync", LONG_MISSING="Needs Alpha Longitudinal", CLOSE="lane_change:close_gap",
-                   GAP="lane_change:close_gap_seconds", VOACC_KEY="UseVOACC", HOLD_KEY="AlwaysHoldEnhancedStops")
+                   GAP="lane_change:close_gap_seconds", VOACC_KEY="UseVOACC", HOLD_KEY="AlwaysHoldEnhancedStops",
+                   icbm_planner_active=lambda *_: False)
 
 
 @pytest.mark.parametrize("offroad", (False, True))
@@ -92,7 +93,8 @@ def test_offroad_speed_limit_control_needs_an_independent_cruise_path(independen
                      replace=replace, is_heading=is_heading, SOURCE_PRIORITY_KEYS=("SLCPriority1",),
                      SYNC="TeslaSpeedSync", CLOSE="close", GAP="gap", VOACC_KEY="voacc", HOLD_KEY="hold",
                      software_cruise_settings=SimpleNamespace(slc_configurable=lambda *_: independent == "software"),
-                     stock_slc_settings=SimpleNamespace(slc_configurable=lambda *_: independent == "stock"))
+                     stock_slc_settings=SimpleNamespace(slc_configurable=lambda *_: independent == "stock"),
+                     icbm_planner_active=lambda *_: False)
   ctx = SimpleNamespace(configuration_longitudinal=True, cp=object())
   rows = tuple(FeatureRow(key, key, "Off", choices=("Off", "On"), available=True)
                for key in ("SpeedLimitController", "ShowSpeedLimits", "SLCPriority1"))
@@ -110,7 +112,7 @@ def test_offroad_speed_limit_control_needs_an_independent_cruise_path(independen
   ("relaxed", "long_reset:relaxed", True), ("curve", "curve_reset", False),
   ("slc", "ShowSpeedLimits", False), ("slc", "SLCPriority1", False),
   ("lane_change", "lane_change:close_gap", True), ("lane_change", "lane_change:auto", False),
-  ("developer", "UseVOACC", True), ("conditional", "conditional:mode", True),
+  ("developer", "UseVOACC", True),
   ("traffic", "profile:traffic", True), ("vehicle", "TeslaCoopSteering", False),
 ])
 @pytest.mark.parametrize("enabled", (True, False))

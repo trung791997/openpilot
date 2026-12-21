@@ -209,21 +209,21 @@ XCP_TRAILER_OFFSET_M = 434.0 / 128.0
 #     (measured, not ghost, kin age, age, |dy| to the last published yRel, in lane) AND the vision lead's dRel agrees with the XCP dRel within
 #     max(XCP_BRIDGE_VISION_ABS_M, XCP_BRIDGE_VISION_FRAC * dRel): keep publishing a radar lead from XCP (yRel from XCP). The XCP Doppler KF
 #     state is carried over, never reseeded from the bank (C-015). Without vision agreement nothing new happens; XCP never creates a lead.
-XCP_RANGE_AUTHORITY = True
+XCP_RANGE_AUTHORITY: bool = True
 XCP_RANGE_BLEND_FRAMES = 10
 XCP_MIN_PUBLISHED_D_M = 0.1  # floor of the published dRel on the XCP-authority path (m); a published lead distance is never negative
 XCP_RANGE_FARTHER_STEP_BLEND_M = 3.5  # blend same-source XCP jumps farther by more than this (m); never delays nearer targets
 #   XCP_BLEND_SKIP_NEARER (replay-only variant, default False = the blend above unchanged): a handoff whose new source reads NEARER than the
 #     currently published dRel by more than XCP_BLEND_SKIP_MARGIN_M jumps to the new source at once (the blend would delay the planner seeing
 #     the closer lead by up to 0.5 s); farther or near-equal handoffs keep the blend.
-XCP_BLEND_SKIP_NEARER = False
+XCP_BLEND_SKIP_NEARER: bool = False
 XCP_BLEND_SKIP_MARGIN_M = 0.5
 #   XCP_LOWSPEED_NEARER (replay only): behind a slow/stopped lead whose dRel is XCP's, publish min(XCP dRel, vision dRel). Replay of route A (CR-V)
 #     stopped leads: XCP read 5-10 m FARTHER than vision at 4-11 m (one episode frozen at 10.2 m for 24 s); route B (Civic) XCP reads ~1.4 m nearer.
 #     Holds when the lead is XCP-sourced, a vision lead has prob > XCP_LOWSPEED_PROB_MIN, the lead's absolute speed (vision, else XCP) is below
 #     XCP_LOWSPEED_VLEAD and min(XCP, vision) dRel < XCP_LOWSPEED_MAX_D. Only dRel changes, and never beyond what the authority alone would publish
 #     (a bound, D-041/D-042). Entering/leaving the guard is a source change, so it goes through the same XCP_RANGE_BLEND_FRAMES blend.
-XCP_LOWSPEED_NEARER = True
+XCP_LOWSPEED_NEARER: bool = True
 XCP_LOWSPEED_VLEAD = 1.5      # m/s, tunable
 XCP_LOWSPEED_MAX_D = 25.0     # m, tunable
 XCP_LOWSPEED_PROB_MIN = 0.5
@@ -232,10 +232,10 @@ XCP_LOWSPEED_PROB_MIN = 0.5
 #   None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source
 #   switch happens,
 #   the stop bound is min-only on dRel.
-LEAD_STAB_BLEND_RESET = True   # lead absent: reset all blend state (n, start_d, src), not just src, so a new lead starts fresh
-LEAD_STAB_VISION_HYST = True   # relaxed vision<->preferred-track lateral gate: a track already published keeps its match to threshold + margin
+LEAD_STAB_BLEND_RESET: bool = True   # lead absent: reset all blend state (n, start_d, src), not just src, so a new lead starts fresh
+LEAD_STAB_VISION_HYST: bool = True   # relaxed vision<->preferred-track lateral gate: a track already published keeps its match to threshold + margin
 LEAD_STAB_VISION_HYST_M = 0.5
-LEAD_STAB_XCP_HYST = True      # XCP qualify: an already locked target uses the exit thresholds below
+LEAD_STAB_XCP_HYST: bool = True      # XCP qualify: an already locked target uses the exit thresholds below
 LEAD_STAB_XCP_DD_EXIT_ABS_M = 3.5
 LEAD_STAB_XCP_DD_EXIT_FRAC = 0.18
 LEAD_STAB_XCP_HYST_NEAR_RELEASE_M = 5.0  # no exit hysteresis when the camera point (or the vision lead) is this much nearer than XCP (never hold a farther XCP)
@@ -249,11 +249,11 @@ LEAD_STAB_XCP_DY_EXIT_ADD_M = 0.5
 # re-qualifies on the next frames through the normal entry band (max(2.5, 0.12*pd) scale-alias / max(2.5, 0.08*pd)), so the release did nothing and the farther
 # XCP range kept publishing. With this flag a released target is refused re-entry while the instantaneous near-release condition still holds for it.
 # D-041/D-042: refusing a farther XCP target hands the point to the nearer camera/vision source; it publishes a bound, it never drops the point or coasts.
-LEAD_STAB_XCP_RELEASED_NO_REENTRY = True
-LEAD_STAB_DWELL = True         # leadOne source change (vision/camera/xcp) takes effect after DWELL_FRAMES consecutive wins ...
+LEAD_STAB_XCP_RELEASED_NO_REENTRY: bool = True
+LEAD_STAB_DWELL: bool = True         # leadOne source change (vision/camera/xcp) takes effect after DWELL_FRAMES consecutive wins ...
 LEAD_STAB_DWELL_FRAMES = 3
 LEAD_STAB_DWELL_NEARER_M = 2.0  # ... unless the new source's dRel is nearer than the published one by more than this
-LEAD_STAB_STOP_BOUND = True    # rule R2: stopped behind a vision-confirmed lead, dRel never farther than stable vision x - RADAR_TO_CAMERA
+LEAD_STAB_STOP_BOUND: bool = True    # rule R2: stopped behind a vision-confirmed lead, dRel never farther than stable vision x - RADAR_TO_CAMERA
 #   LEAD_STAB_KIN_BLEND (replay prototype, not road tested; R1 00000019--9fe113d354 242.1-242.2 s): dRel is blended on a lead-source handoff but
 #     vRel/vLead/vLeadK/aLeadK were not, so a stale vRel (-3.1) catching up to the new source (-4.5) published one 0.05 s step and aLeadK jumped
 #     -1.27 -> -3.00 (the clamp). For LEAD_STAB_KIN_ARM_FRAMES cycles after any source change, a published step larger than LEAD_STAB_KIN_STEP_V
@@ -434,7 +434,7 @@ XCP_VOTE_RESEED_S = 1.0             # the re-seed window after first_seen_ns (s)
 XCP_LOW_SIDE_MODEL_FAR = True       # T1c: allow T1b model-witnessed low-side pairing beyond XCP_LOW_SIDE_MAX_D_M
 XCP_HIGH_SIDE_NEWBORN = True        # T1d: allow model-witnessed high-side pairing on newborn non-urgent tracks
 XCP_LEAD_POLICY: bool = False
-XCP_ANCHOR_ONLY: bool = False       # Alpha toggle: only XCP-anchored tracks (or 1 s bounded hold) enter get_lead
+XCP_ANCHOR_ONLY: bool = False       # Beta toggle: only XCP-anchored tracks (or 1 s bounded hold) enter get_lead
 XCP_ANCHOR_HOLD_S = 1.0
 XCP_ANCHOR_HOLD_CAM_DV_MPS = 1.5
 
@@ -818,17 +818,18 @@ class Track:
     return ret
 
 
-def laplacian_pdf(x: float, mu: float, b: float):
-  b = max(b, 0.0001)
-  return math.exp(-abs(x - mu) / b)
+def _vision_scorer(lead: capnp._DynamicStructReader, v_ego: float):
+  distance = lead.x[0] - RADAR_TO_CAMERA
+  lateral, speed = -lead.y[0], lead.v[0]
+  x_std, y_std, v_std = max(lead.xStd[0], 1e-4), max(lead.yStd[0], 1e-4), max(lead.vStd[0], 1e-4)
 
+  def score(track: Track) -> float:
+    prob_d = math.exp(-abs(track.dRel - distance) / x_std)
+    prob_y = math.exp(-abs(track.yRel - lateral) / y_std)
+    prob_v = math.exp(-abs(track.vRel + v_ego - speed) / v_std)
+    return prob_d * prob_y * prob_v
 
-def vision_track_probability(track: Track, lead: capnp._DynamicStructReader, v_ego: float) -> float:
-  offset_vision_dist = lead.x[0] - RADAR_TO_CAMERA
-  prob_d = laplacian_pdf(track.dRel, offset_vision_dist, lead.xStd[0])
-  prob_y = laplacian_pdf(track.yRel, -lead.y[0], lead.yStd[0])
-  prob_v = laplacian_pdf(track.vRel + v_ego, lead.v[0], lead.vStd[0])
-  return prob_d * prob_y * prob_v
+  return score
 
 
 def honda_bosch_a_low_speed_radar_lead_sane(track: Track, v_ego: float) -> bool:
@@ -1282,7 +1283,7 @@ def match_vision_to_track(
 ):
   if not tracks:
     return None
-  track = max(tracks.values(), key=lambda candidate: vision_track_probability(candidate, lead, v_ego))
+  track = max(tracks.values(), key=_vision_scorer(lead, v_ego))
   if track_matches_vision(track, lead, v_ego, dist_scale=0.25, dist_floor=5.0, vel_limit=10.0, y_std_scale=1.0, y_floor=1.0):
     return track
   preferred_track = tracks.get(preferred_track_id)
@@ -1416,9 +1417,10 @@ class BoschALeadPolicy(LeadPolicyMixin):
     if relaxed_match:
       self.preferred_challenger_stale_counts[lead_index] = 0
     else:
-      best_track = max(self.tracks.values(), key=lambda candidate: vision_track_probability(candidate, lead, self.v_ego))
-      preferred_score = vision_track_probability(preferred_track, lead, self.v_ego)
-      best_score = vision_track_probability(best_track, lead, self.v_ego)
+      score = _vision_scorer(lead, self.v_ego)
+      best_track = max(self.tracks.values(), key=score)
+      preferred_score = score(preferred_track)
+      best_score = score(best_track)
       # A challenger that only scores better (no strict match) must not retire a track the in-path keep holds; a
       # challenger that matches strictly already wins in match_vision_to_track.
       if best_track.identifier != preferred_id and best_score > preferred_score and not in_path_radar_keep(preferred_track, lead):
