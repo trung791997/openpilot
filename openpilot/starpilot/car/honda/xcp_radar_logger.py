@@ -200,8 +200,10 @@ AEB_ROUND = (("aeb:demand", AEB_DEMAND_ADDR, 3), ("aeb:decel", AEB_DECEL_ADDR, 2
 # groups and the receive group. Poll that mask; when it reads exactly the silenced value, run one strictly
 # single-in-flight sequence: drain, check the firmware bytes the analysis relied on (once), re-read the mask and, only
 # if RX_LISTEN_WRITES_ALLOWED, unlock the write resource, SET_MTA to the mask's low byte, DOWNLOAD one byte, read back.
+# The read-only A150 poll also sweeps a u32 group-flag table, 4 words per cycle.
 RX_LISTEN_POLL_NS = 1_000_000_000
 RX_LISTEN_STEP_TIMEOUT_NS = 300_000_000
+RX_LISTEN_TABLE_WORDS_PER_POLL = 4  # read-only table sweep: u32 words per 1 Hz poll cycle, round-robin
 RX_LISTEN_MAX_ERRORS = 3   # refusals/timeouts before the feature turns itself off for the rest of the drive
 RX_LISTEN_MAX_WRITES = 5   # writes per drive (the radar is normally silenced once)
 RX_LISTEN_WRITE_RESOURCE = 0x01
@@ -219,6 +221,8 @@ class _RxListenLayout:
   flash_checks: tuple        # (address, size, crc32) of the firmware code and tables the analysis relied on
   aux_addr: int | None = None
   aux_size: int = 0
+  table_addr: int | None = None  # poll-only: u32 words swept round-robin, RX_LISTEN_TABLE_WORDS_PER_POLL per cycle
+  table_words: int = 0
 
 
 _RX_LISTEN_LAYOUT_BY_FW: dict[bytes, _RxListenLayout] = {
@@ -234,9 +238,12 @@ _RX_LISTEN_LAYOUT_BY_FW: dict[bytes, _RxListenLayout] = {
      (0x00163350, 18, 0x90E3A012))), # Com group table: groups 0..6 transmit, 7 and 8 receive
   # Read-only 1 Hz diagnostic poll for 36802-TBA-A150 (parked un-silenced baseline 2026-12-20:
   # 0x40017764 = 0x80000000, 0x4001B19E = 0x0001). Never enters the check/write state machine.
+  # Also sweeps table_addr..+4*(table_words-1), 4 words per cycle: candidate per-group running-flag table
+  # (static A160 trace region shifted -4; unconfirmed), to see which group words drop to 0 when silenced.
   b"36802-TBA-A150": _RxListenLayout(
     0x40017764, None, None, (),
     aux_addr=0x4001B19E, aux_size=2,
+    table_addr=0x40017730, table_words=17,
   ),
 }
 
@@ -513,6 +520,8 @@ class XcpRadarLogger:
     self._rxl_stage: str | None = None
     self._rxl_last_poll_ns = 0
     self._rxl_aux_pending = False
+    self._rxl_tbl_pending = 0       # table words still to read this poll cycle
+    self._rxl_tbl_idx = 0           # next table word (round-robin)
     self._rxl_flash_ok = False
     self._rxl_flash_idx = 0
     self._rxl_flash_off = 0
@@ -521,7 +530,7 @@ class XcpRadarLogger:
     self._rxl_errors = 0
     self._rxl_deaf_warned = False
     self._rxl_state: dict = {"state": ("poll_only" if self._rxl_poll_only else "polling") if self._rxl_enabled else "off",
-                             "mask": None, "aux": None, "writes": 0, "errors": 0,
+                             "mask": None, "aux": None, "table": {}, "table_sweeps": 0, "writes": 0, "errors": 0,
                              "last_err": None, "updated_ns": 0, "listening_ns": 0}
     self._shm_path = Path(shm_path) if shm_path is not None else None
     if assist_shm_path is _DEFAULT_ASSIST_SHM_PATH:
@@ -669,6 +678,13 @@ class XcpRadarLogger:
         return None
       self._rxl_aux_pending = False
       return ("rxl:aux", rxl.aux_addr, rxl.aux_size)
+    if self._rxl_tbl_pending > 0 and rxl.table_addr is not None and rxl.table_words > 0:
+      addr = rxl.table_addr + 4 * self._rxl_tbl_idx
+      if addr in exclude:
+        return None
+      self._rxl_tbl_pending -= 1
+      self._rxl_tbl_idx = (self._rxl_tbl_idx + 1) % rxl.table_words
+      return ("rxl:tbl", addr, 4)
     if self._rxl_last_poll_ns != 0 and now_ns - self._rxl_last_poll_ns < RX_LISTEN_POLL_NS:
       return None
     if rxl.mask_addr in exclude:
@@ -676,12 +692,15 @@ class XcpRadarLogger:
     self._rxl_last_poll_ns = now_ns
     if rxl.aux_addr is not None and rxl.aux_size > 0:
       self._rxl_aux_pending = True
+    if self._rxl_poll_only and rxl.table_addr is not None and rxl.table_words > 0:
+      self._rxl_tbl_pending = min(RX_LISTEN_TABLE_WORDS_PER_POLL, rxl.table_words)
     return ("rxl:mask", rxl.mask_addr, 4)
 
   def _rxl_fail_locked(self, why: str, now_ns: int) -> None:
     self._rxl_active = False
     self._rxl_stage = None
     self._rxl_aux_pending = False
+    self._rxl_tbl_pending = 0
     self._rxl_errors += 1
     st = self._rxl_state
     st["errors"] = self._rxl_errors
@@ -693,7 +712,7 @@ class XcpRadarLogger:
       st["state"] = "disabled"
     cloudlog.warning(f"xcp_radar_logger: receive re-enable: {why}" + ("" if self._rxl_enabled else ", turned off for this drive"))
 
-  def _handle_rxl_poll_locked(self, tag: str, size: int, payload: bytes, now_ns: int) -> None:
+  def _handle_rxl_poll_locked(self, tag: str, addr: int, size: int, payload: bytes, now_ns: int) -> None:
     rxl = self._rxl
     if rxl is None or len(payload) < 1 + size:
       return
@@ -701,6 +720,15 @@ class XcpRadarLogger:
     if tag == "rxl:aux":
       aux = int.from_bytes(payload[1 : 1 + size], "big")
       st["aux"] = f"0x{aux:0{2 * size}x}"
+      st["updated_ns"] = now_ns
+      return
+    if tag == "rxl:tbl":
+      if rxl.table_addr is None or size != 4:
+        return
+      word = int.from_bytes(payload[1:5], "big")
+      st["table"][f"0x{addr:08x}"] = f"0x{word:08x}"
+      if addr == rxl.table_addr + 4 * (rxl.table_words - 1):
+        st["table_sweeps"] += 1
       st["updated_ns"] = now_ns
       return
     mask = int.from_bytes(payload[1:5], "big")
@@ -888,6 +916,7 @@ class XcpRadarLogger:
     self._rxl_seed = None
     self._rxl_last_poll_ns = 0
     self._rxl_aux_pending = False
+    self._rxl_tbl_pending = 0
     if self._rxl_state["state"] in ("writing", "checking"):
       self._rxl_state["state"] = "polling"
     self._wayb_lead_slot = None
@@ -1094,7 +1123,7 @@ class XcpRadarLogger:
       if slot.startswith("aeb:"):
         self._handle_aeb_reply_locked(slot, size, data, now_ns)
       elif slot.startswith("rxl:"):
-        self._handle_rxl_poll_locked(slot, size, data, now_ns)
+        self._handle_rxl_poll_locked(slot, offset, size, data, now_ns)
       else:
         self._handle_wayb_reply_locked(slot, size, data, now_ns)
     elif cmd_type == "RXL":
@@ -1869,7 +1898,7 @@ class XcpRadarLogger:
   # A pipelined (tail) pick that is rejected for targeting an outstanding address is rolled back
   # over exactly these, so the rejection leaves no trace (no lost init task, no cursor drift).
   _SCHED_SCALARS = ("_read_seq", "_last_probe_seq", "scan_cursor", "_stationary_init_skip_count", "_wayb_last_round_ns", "_aeb_last_round_ns",
-                   "_rxl_last_poll_ns", "_rxl_aux_pending")
+                   "_rxl_last_poll_ns", "_rxl_aux_pending", "_rxl_tbl_pending", "_rxl_tbl_idx")
   _SCHED_CONTAINERS = ("_protect_hist", "_init_queue", "_init_queued", "_init_stamp", "_wayb_queue", "_aeb_queue", "_aeb_round")
 
   def _sched_snapshot_locked(self) -> tuple[dict, dict]:
@@ -2320,6 +2349,8 @@ class XcpRadarLogger:
         else None
       )
       rx_listen = dict(self._rxl_state) if self._rxl_state["updated_ns"] > 0 else None
+      if rx_listen is not None:
+        rx_listen["table"] = dict(rx_listen["table"])
       counts = self._snapshot_counts_locked()
       if self._assist_shm_path is not None or (self._pm is not None and self._radar_topic is not None):
         self._last_assist_shm_ns = now_ns

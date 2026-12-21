@@ -160,6 +160,86 @@ def test_a150_poll_only_reads_mask_and_aux_never_writes(monkeypatch):
   assert last["rx_listen"]["aux"] == "0x0001"
 
 
+A150_TBL = 0x40017730
+A150_TBL_ADDRS = [A150_TBL + 4 * i for i in range(17)]
+
+
+def _a150_table_mem() -> dict[int, bytes]:
+  tbl = bytearray(b"".join((0x11110000 + i).to_bytes(4, "big") for i in range(17)))
+  tbl[A150_MASK_ADDR - A150_TBL:A150_MASK_ADDR - A150_TBL + 4] = (0x80000000).to_bytes(4, "big")
+  return {A150_TBL: bytes(tbl), A150_AUX_ADDR: (0x0001).to_bytes(2, "big")}
+
+
+def test_a150_table_sweep_reads_all_words_read_only(monkeypatch):
+  monkeypatch.setattr(xcp_mod, "RX_LISTEN_WRITES_ALLOWED", True)
+  logger, radar, _ = _setup(monkeypatch, TBA, SILENCED, extra_mem=_a150_table_mem())
+  _run(logger, radar, 1500)
+  st = logger._rxl_state
+  assert st["state"] == "poll_only"
+  assert st["table_sweeps"] >= 2
+  reads = [(int.from_bytes(p[4:8], "big"), p[1]) for p in radar.sent if p[0] == 0xF4]
+  for a in A150_TBL_ADDRS:
+    assert (a, 4) in reads
+  addrs = [a for a, _ in reads]
+  n_mask, n_aux = addrs.count(A150_MASK_ADDR), addrs.count(A150_AUX_ADDR)
+  n_tbl = len([a for a in addrs if a in A150_TBL_ADDRS and a != A150_MASK_ADDR]) + n_mask
+  assert n_aux <= n_mask + 1
+  assert n_tbl <= 5 * n_mask  # mask read + up to 4 table words per cycle; the mask word is also in the table
+  assert len(st["table"]) == 17
+  for i, a in enumerate(A150_TBL_ADDRS):
+    want = 0x80000000 if a == A150_MASK_ADDR else 0x11110000 + i
+    assert st["table"][f"0x{a:08x}"] == f"0x{want:08x}"
+  assert not logger._rxl_active
+  _no_write_frames(radar)
+
+
+def test_a150_table_value_change_shows_after_next_sweep(monkeypatch):
+  logger, radar, _ = _setup(monkeypatch, TBA, SILENCED, extra_mem=_a150_table_mem())
+  t = _run(logger, radar, 1000)
+  assert logger._rxl_state["table"]["0x40017764"] == "0x80000000"
+  radar.mem[A150_TBL][A150_MASK_ADDR - A150_TBL:A150_MASK_ADDR - A150_TBL + 4] = bytes(4)
+  _run(logger, radar, 800, t)
+  assert logger._rxl_state["table"]["0x40017764"] == "0x00000000"
+  assert logger._rxl_state["mask"] == "0x00000000"
+  _no_write_frames(radar)
+
+
+def test_a150_table_refused_counts_error_never_writes(monkeypatch):
+  monkeypatch.setattr(xcp_mod, "RX_LISTEN_WRITES_ALLOWED", True)
+  logger, radar, _ = _setup(monkeypatch, TBA, SILENCED, extra_mem=_a150_table_mem())
+  real = radar.reply
+
+  def reply(pkt):
+    if pkt[0] == 0xF4 and int.from_bytes(pkt[4:8], "big") == A150_TBL:
+      radar.sent.append(pkt)
+      return b"\xFE\x25"
+    return real(pkt)
+  radar.reply = reply
+  _run(logger, radar, 300)
+  assert logger._rxl_state["errors"] >= 1
+  assert not logger._rxl_active
+  _no_write_frames(radar)
+
+
+def test_tgv_never_reads_table(monkeypatch):
+  logger, radar, _ = _setup(monkeypatch, TGV, SILENCED)
+  _run(logger, radar, 800)
+  assert logger._rxl_state["table"] == {}
+  assert logger._rxl_state["table_sweeps"] == 0
+  assert not [a for a in radar.f4_addrs() if A150_TBL <= a <= A150_TBL + 0x40]
+
+
+def test_a150_table_in_20hz_event(monkeypatch):
+  rows = []
+  logger, radar, _ = _setup(monkeypatch, TBA, SILENCED, extra_mem=_a150_table_mem())
+  monkeypatch.setattr(xcp_mod.cloudlog, "event", lambda name, **k: rows.append((name, k)))
+  _run(logger, radar, 1000)
+  last = [k for n, k in rows if n == "xcp_array_b_20hz" and "rx_listen" in k][-1]
+  assert len(last["rx_listen"]["table"]) == 17
+  assert last["rx_listen"]["table"] is not logger._rxl_state["table"]
+  assert last["rx_listen"]["table_sweeps"] >= 1
+
+
 def test_listen_rx_false_is_off_even_with_layout(monkeypatch):
   logger, radar, _ = _setup(monkeypatch, TGV, SILENCED, listen_rx=False)
   _run(logger, radar, 400)
