@@ -2,7 +2,6 @@ package com.starpilot.aaroad;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -19,15 +18,13 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 
-// Android Auto "Cielo" (Material 3 Expressive) Climate Control Bar for MY16ADA (800x480 main screen).
-// Adapts CarPlay Ultra's persistent climate bar concept into Android Auto's 2026 Cielo design language:
-//   - Floating pill tray with subtle tonal elevation and expressive rounded chips
-//   - Systemwide Dark & Light mode toggle right on the bar (signature Cielo feature)
-//   - Dynamic thermal color tinting on temperature pill (cool sky-blue -> neutral -> warm coral)
-//   - Expressive 7-segment graduated pill fan meter
-//   - Collapsible into a compact floating Cielo pill ("72° · A/C") to reclaim 100% of Android Auto
-// Talks to Honda's VehicleCoordinationService via @"aaroad.climate" (or @"rg_climate" fallback),
-// with an interactive demo mode for off-car emulator testing.
+// Authentic Android Auto "Cielo" (18.x Material 3 Expressive) Climate Pill Bar for MY16ADA (800x480).
+// Matches real Cielo design principles:
+//   - Borderless frosted translucent floating capsule (no hard strokes/outlines)
+//   - Warm/cool monet pastel active pills with dark ink on light fills
+//   - Continuous rounded pill fan slider (replaces boxy segments)
+//   - Smooth 260ms ease-out Dark <-> Light crossfade
+//   - Collapsible into a minimal floating pill to reclaim 100% of Android Auto
 final class CieloClimateBar extends View {
 
   interface ThemeListener {
@@ -42,13 +39,13 @@ final class CieloClimateBar extends View {
     boolean connected;
     boolean powerOn = true;
     boolean celsius = false;
-    int tempF = 71;       // 57..87, 1=HI, 2=LO
-    int tempHalfC = 43;   // 30..64 (15.0..32.0C in 0.5C steps)
-    int fan = 3;          // 0..7
+    int tempF = 71;
+    int tempHalfC = 43;
+    int fan = 4;          // 0..7
     boolean ac = true;
     boolean auto = true;
     boolean defrost = false;
-    int mode = 5;         // airflow mode
+    int mode = 5;
   }
 
   enum Key {
@@ -61,7 +58,6 @@ final class CieloClimateBar extends View {
     HitZone(RectF r, Key k) { rect = r; key = k; }
   }
 
-  // MY16ADA VehicleCoordination command IDs
   private static final int CMD_AUTO = 1;
   private static final int CMD_POWER_TOGGLE = 2;
   private static final int CMD_FAN_1 = 15;
@@ -73,6 +69,7 @@ final class CieloClimateBar extends View {
 
   private static final long POLL_MS = 850L;
   private static final long PENDING_HOLD_MS = 3500L;
+  private static final long THEME_ANIM_MS = 260L;
 
   private final Handler ui = new Handler(Looper.getMainLooper());
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -85,11 +82,10 @@ final class CieloClimateBar extends View {
 
   private final State state = new State();
   private volatile boolean lightMode = false;
-  private float themeBlend = 0f; // 0 = dark, 1 = light (smooth crossfade, Tarmac-inspired)
+  private float themeBlend = 0f;
   private float themeStart = 0f;
   private long themeAnimStartMs = 0L;
-  private static final long THEME_ANIM_MS = 260L;
-  private int accentRgb = 0xFF4C8DF6; // album-art ambient accent tint
+  private int accentRgb = 0xFFFFD8B5; // warm Cielo peach default (overrides via album art)
   private volatile boolean collapsed = false;
   private volatile boolean demoMode = false;
   private volatile boolean running = false;
@@ -105,7 +101,6 @@ final class CieloClimateBar extends View {
       float target = lightMode ? 1f : 0f;
       long elapsed = System.currentTimeMillis() - themeAnimStartMs;
       float t = Math.min(1f, Math.max(0f, elapsed / (float) THEME_ANIM_MS));
-      // Smooth ease-out cubic
       float e = 1f - (1f - t) * (1f - t) * (1f - t);
       themeBlend = themeStart + (target - themeStart) * e;
       invalidate();
@@ -135,9 +130,7 @@ final class CieloClimateBar extends View {
     }
   }
 
-  void setLightMode(boolean light) {
-    setLightMode(light, true);
-  }
+  void setLightMode(boolean light) { setLightMode(light, true); }
 
   void setLightMode(boolean light, boolean animate) {
     if (this.lightMode != light) {
@@ -155,31 +148,26 @@ final class CieloClimateBar extends View {
     }
   }
 
-  // Softly tints active fan bars and floating tray hairline using album art / media palette.
   void setAccentColor(int argb) {
     this.accentRgb = argb | 0xFF000000;
     postInvalidate();
   }
+
+  boolean isLightMode() { return lightMode; }
+  boolean isCollapsed() { return collapsed; }
+  void setThemeListener(ThemeListener l) { this.themeListener = l; }
+  void setCollapseListener(CollapseListener l) { this.collapseListener = l; }
 
   static int blendColor(int a, int b, float t) {
     if (t <= 0f) return a;
     if (t >= 1f) return b;
     int aa = (a >>> 24) & 0xFF, ar = (a >>> 16) & 0xFF, ag = (a >>> 8) & 0xFF, ab = a & 0xFF;
     int ba = (b >>> 24) & 0xFF, br = (b >>> 16) & 0xFF, bg = (b >>> 8) & 0xFF, bb = b & 0xFF;
-    int oa = aa + Math.round((ba - aa) * t);
-    int or = ar + Math.round((br - ar) * t);
-    int og = ag + Math.round((bg - ag) * t);
-    int ob = ab + Math.round((bb - ab) * t);
-    return (oa << 24) | (or << 16) | (og << 8) | ob;
+    return ((aa + Math.round((ba - aa) * t)) << 24)
+        | ((ar + Math.round((br - ar) * t)) << 16)
+        | ((ag + Math.round((bg - ag) * t)) << 8)
+        | (ab + Math.round((bb - ab) * t));
   }
-
-  boolean isLightMode() { return lightMode; }
-
-  boolean isCollapsed() { return collapsed; }
-
-  void setThemeListener(ThemeListener l) { this.themeListener = l; }
-
-  void setCollapseListener(CollapseListener l) { this.collapseListener = l; }
 
   State snapshotState() {
     State s = new State();
@@ -299,9 +287,9 @@ final class CieloClimateBar extends View {
     }
   }
 
-  void handleKey(final Key k) {
+  void handleKey(Key k) {
     if (k == Key.THEME) {
-      setLightMode(!lightMode);
+      setLightMode(!lightMode, true);
       return;
     }
     if (k == Key.COLLAPSE) {
@@ -317,74 +305,49 @@ final class CieloClimateBar extends View {
       switch (k) {
         case TEMP_DOWN:
           state.powerOn = true;
-          if (state.celsius) {
-            state.tempHalfC = Math.max(30, state.tempHalfC - 1);
-            wireCmd = "cmd " + (CMD_CELSIUS_15 + state.tempHalfC - 30);
-          } else {
-            state.tempF = Math.max(57, state.tempF - 1);
-            wireCmd = "cmd " + (CMD_FAHRENHEIT_57 + state.tempF - 57);
-          }
+          if (state.celsius) { state.tempHalfC = Math.max(30, state.tempHalfC - 1); wireCmd = "cmd " + (CMD_CELSIUS_15 + state.tempHalfC - 30); }
+          else { state.tempF = Math.max(57, state.tempF - 1); wireCmd = "cmd " + (CMD_FAHRENHEIT_57 + state.tempF - 57); }
           break;
         case TEMP_UP:
           state.powerOn = true;
-          if (state.celsius) {
-            state.tempHalfC = Math.min(64, state.tempHalfC + 1);
-            wireCmd = "cmd " + (CMD_CELSIUS_15 + state.tempHalfC - 30);
-          } else {
-            state.tempF = Math.min(87, state.tempF + 1);
-            wireCmd = "cmd " + (CMD_FAHRENHEIT_57 + state.tempF - 57);
-          }
+          if (state.celsius) { state.tempHalfC = Math.min(64, state.tempHalfC + 1); wireCmd = "cmd " + (CMD_CELSIUS_15 + state.tempHalfC - 30); }
+          else { state.tempF = Math.min(87, state.tempF + 1); wireCmd = "cmd " + (CMD_FAHRENHEIT_57 + state.tempF - 57); }
           break;
         case FAN_DOWN:
-          state.powerOn = true;
-          state.auto = false;
-          state.fan = Math.max(1, state.fan - 1);
+          state.powerOn = true; state.auto = false; state.fan = Math.max(1, state.fan - 1);
           wireCmd = "cmd " + (CMD_FAN_1 + state.fan - 1);
           break;
         case FAN_UP:
-          state.powerOn = true;
-          state.auto = false;
-          state.fan = Math.min(7, state.fan + 1);
+          state.powerOn = true; state.auto = false; state.fan = Math.min(7, state.fan + 1);
           wireCmd = "cmd " + (CMD_FAN_1 + state.fan - 1);
           break;
         case AC:
-          state.powerOn = true;
-          state.ac = !state.ac;
+          state.powerOn = true; state.ac = !state.ac;
           wireCmd = "input " + (state.ac ? INPUT_AC_ON : INPUT_AC_OFF);
           break;
         case AUTO:
-          state.powerOn = true;
-          state.auto = !state.auto;
-          if (state.auto && state.fan == 0) state.fan = 3;
+          state.powerOn = true; state.auto = !state.auto;
+          if (state.auto && state.fan == 0) state.fan = 4;
           wireCmd = "cmd " + CMD_AUTO;
           break;
         case DEFROST:
-          state.powerOn = true;
-          state.defrost = !state.defrost;
+          state.powerOn = true; state.defrost = !state.defrost;
           wireCmd = "cmd " + CMD_DEFROST_TOGGLE;
           break;
         case POWER:
           state.powerOn = !state.powerOn;
-          if (!state.powerOn) {
-            state.fan = 0;
-            state.ac = false;
-            state.auto = false;
-            state.defrost = false;
-          } else if (state.fan == 0) {
-            state.fan = 3;
-          }
+          if (!state.powerOn) { state.fan = 0; state.ac = false; state.auto = false; state.defrost = false; }
+          else if (state.fan == 0) state.fan = 4;
           wireCmd = "cmd " + CMD_POWER_TOGGLE;
           break;
-        default:
-          break;
+        default: break;
       }
     }
     invalidate();
     if (!demoMode && wireCmd != null) {
       final String sendStr = wireCmd;
       Thread t = new Thread(new Runnable() {
-        @Override
-        public void run() { rpc(sendStr); }
+        @Override public void run() { rpc(sendStr); }
       }, "cielo-climate-cmd");
       t.setDaemon(true);
       t.start();
@@ -396,12 +359,9 @@ final class CieloClimateBar extends View {
     Key hit = null;
     for (int i = 0; i < zones.size(); i++) {
       HitZone z = zones.get(i);
-      if (z.rect.contains(e.getX(), e.getY())) {
-        hit = z.key;
-        break;
-      }
+      if (z.rect.contains(e.getX(), e.getY())) { hit = z.key; break; }
     }
-    if (collapsed && hit == null) return false; // pass touches outside collapsed pill to Android Auto
+    if (collapsed && hit == null) return false;
     switch (e.getActionMasked()) {
       case MotionEvent.ACTION_DOWN:
         pressedKey = hit;
@@ -433,167 +393,154 @@ final class CieloClimateBar extends View {
     float tb = themeBlend;
     boolean light = (tb >= 0.5f);
 
-    // Tarmac-inspired asphalt-dark / pale-concrete Cielo Material 3 Expressive palette
-    // Smoothly crossfaded via themeBlend (0.0 = dark, 1.0 = light) + subtle album-art accent tint
-    int trayBg = blendColor(0xF0141821, 0xF7F5F7FC, tb);
-    int baseStroke = blendColor(0xFF2B3242, 0xFFD2DAE8, tb);
-    int trayStroke = blendColor(baseStroke, accentRgb, 0.24f);
-    int chipBg = blendColor(0xFF212735, 0xFFE6ECF7, tb);
-    int chipPressed = blendColor(0xFF333D52, 0xFFD0DCF0, tb);
-    int fgPrimary = blendColor(0xFFF1F4FA, 0xFF131823, tb);
-    int fgMuted = blendColor(0xFF9AA5BA, 0xFF5D687D, tb);
+    // Authentic Android Auto Cielo (18.x Material 3 Expressive) borderless frosted palette
+    int frostedBg = blendColor(0xD9101318, 0xEBF8F9FD, tb);
+    int softSurface = blendColor(0x28FFFFFF, 0x16000000, tb);
+    int softPressed = blendColor(0x40FFFFFF, 0x26000000, tb);
+    int fgPrimary = blendColor(0xFFF3F4F6, 0xFF1A1C20, tb);
+    int fgMuted = blendColor(0xB8E1E3E8, 0x993C4043, tb);
 
-    // Expressive active containers
-    int coolBg = blendColor(0xFF1A3A63, 0xFFD3E3FD, tb);
-    int coolFg = blendColor(blendColor(0xFFA8C7FA, accentRgb, 0.35f), 0xFF0842A0, tb);
-    int autoBg = blendColor(0xFF2B3263, 0xFFE0E0FF, tb);
-    int autoFg = blendColor(0xFFC5CCFF, 0xFF343D99, tb);
-    int warmBg = blendColor(0xFF5B251F, 0xFFFFDAD4, tb);
-    int warmFg = blendColor(0xFFFFB4A9, 0xFFB3261E, tb);
-    int powerOffBg = blendColor(0xFF1D222D, 0xFFECEFF4, tb);
+    // Expressive monet pastel active fills with high-contrast dark ink (like Cielo's Play pill)
+    int activePeachBg = blendColor(accentRgb, blendColor(accentRgb, 0xFF1A1C20, 0.10f), tb);
+    int activePeachFg = 0xFF1F1610;
+    int activeCoolBg = blendColor(0xFFBFD7FF, 0xFF0B57D0, tb);
+    int activeCoolFg = blendColor(0xFF0B2545, 0xFFFFFFFF, tb);
+    int activeWarmBg = blendColor(0xFFFFB4AB, 0xFFB3261E, tb);
+    int activeWarmFg = blendColor(0xFF3E0A07, 0xFFFFFFFF, tb);
+    int sliderTrack = blendColor(0x30FFFFFF, 0x22000000, tb);
 
-    float padX = Math.max(6f, h * 0.12f);
-    float padY = Math.max(4f, h * 0.09f);
+    float padX = Math.max(12f, h * 0.18f);
+    float padY = Math.max(6f, h * 0.11f);
     float innerH = h - padY * 2f;
     float pillR = innerH * 0.5f;
 
     if (collapsed) {
-      // Compact floating Cielo pill in bottom-right corner
-      float pillW = Math.min(w * 0.28f, 188f);
+      // Minimal borderless floating frosted pill (matches Cielo Search / speed badge style)
+      float pillW = Math.min(w * 0.24f, 176f);
       RectF pr = new RectF(w - pillW - padX, padY, w - padX, h - padY);
-      drawPill(c, pr, pillR, trayBg, trayStroke, 1.5f);
+      fillPill(c, pr, pillR, frostedBg);
       zones.add(new HitZone(new RectF(pr), Key.COLLAPSE));
-      String label = s.powerOn ? (formatTemp(s) + (s.ac ? "  A/C" : "") + "  F" + s.fan) : "CLIMATE OFF";
-      drawCenteredText(c, label, pr.centerX(), pr.centerY(), Math.min(16f, innerH * 0.38f), fgPrimary, tfBold);
+      String label = s.powerOn ? (formatTemp(s) + (s.ac ? "  ·  A/C" : "")) : "Climate off";
+      drawCenteredText(c, label, pr.centerX(), pr.centerY(), Math.min(18f, innerH * 0.34f), fgPrimary, tfMed);
       return;
     }
 
-    // Outer floating Cielo dock container
+    // Borderless frosted outer dock capsule
     RectF tray = new RectF(padX, padY, w - padX, h - padY);
-    drawPill(c, tray, pillR, trayBg, trayStroke, 1.4f);
+    fillPill(c, tray, pillR, frostedBg);
 
     float x = tray.left + 8f;
     float rightEdge = tray.right - 8f;
     float availW = rightEdge - x;
-    float gap = Math.max(5f, availW * 0.009f);
-    float chipTop = tray.top + 5f;
-    float chipBot = tray.bottom - 5f;
+    float gap = Math.max(8f, availW * 0.011f);
+    float chipTop = tray.top + 6f;
+    float chipBot = tray.bottom - 6f;
     float chipH = chipBot - chipTop;
     float chipR = chipH * 0.5f;
 
-    // 1. Driver Temp Pill (22% width): [-] 71° [+]
+    // 1. Expressive Temp Control Pill (22%): [-] 71° [+] (monet peach/cool/warm fill)
     float tempW = availW * 0.22f;
     RectF tempPill = new RectF(x, chipTop, x + tempW, chipBot);
-    int tempContainerBg = chipBg;
-    int tempFg = fgPrimary;
-    if (s.powerOn && s.connected) {
+    int tempBg = activePeachBg;
+    int tempFg = activePeachFg;
+    if (!s.powerOn) { tempBg = softSurface; tempFg = fgMuted; }
+    else if (s.connected) {
       int eqF = s.celsius ? Math.round(s.tempHalfC * 0.9f + 32f) : s.tempF;
-      if (eqF <= 68) { tempContainerBg = coolBg; tempFg = coolFg; }
-      else if (eqF >= 74) { tempContainerBg = warmBg; tempFg = warmFg; }
+      if (eqF <= 68) { tempBg = activeCoolBg; tempFg = activeCoolFg; }
+      else if (eqF >= 75) { tempBg = activeWarmBg; tempFg = activeWarmFg; }
     }
-    drawPill(c, tempPill, chipR, tempContainerBg, 0, 0);
-    float btnW = tempW * 0.29f;
+    fillPill(c, tempPill, chipR, tempBg);
+    float btnW = tempW * 0.30f;
     RectF tMinus = new RectF(tempPill.left, chipTop, tempPill.left + btnW, chipBot);
     RectF tPlus = new RectF(tempPill.right - btnW, chipTop, tempPill.right, chipBot);
     zones.add(new HitZone(tMinus, Key.TEMP_DOWN));
     zones.add(new HitZone(tPlus, Key.TEMP_UP));
-    if (pressedKey == Key.TEMP_DOWN) drawPill(c, tMinus, chipR, chipPressed, 0, 0);
-    if (pressedKey == Key.TEMP_UP) drawPill(c, tPlus, chipR, chipPressed, 0, 0);
-    drawCenteredText(c, "−", tMinus.centerX(), tMinus.centerY(), chipH * 0.56f, tempFg, tfBold);
-    drawCenteredText(c, formatTemp(s), tempPill.centerX(), tempPill.centerY(), chipH * 0.48f, tempFg, tfBold);
-    drawCenteredText(c, "+", tPlus.centerX(), tPlus.centerY(), chipH * 0.52f, tempFg, tfBold);
+    if (pressedKey == Key.TEMP_DOWN) fillPill(c, tMinus, chipR, softPressed);
+    if (pressedKey == Key.TEMP_UP) fillPill(c, tPlus, chipR, softPressed);
+    drawCenteredText(c, "−", tMinus.centerX(), tMinus.centerY(), chipH * 0.50f, tempFg, tfMed);
+    drawCenteredText(c, formatTemp(s), tempPill.centerX(), tempPill.centerY(), chipH * 0.44f, tempFg, tfBold);
+    drawCenteredText(c, "+", tPlus.centerX(), tPlus.centerY(), chipH * 0.46f, tempFg, tfMed);
     x += tempW + gap;
 
-    // 2. Expressive Fan Speed Pill (25% width): [-] ||||||| [+]
-    float fanW = availW * 0.25f;
+    // 2. Smooth Continuous Fan Pill Slider (26%): [-] (====------) [+]
+    float fanW = availW * 0.26f;
     RectF fanPill = new RectF(x, chipTop, x + fanW, chipBot);
-    drawPill(c, fanPill, chipR, chipBg, 0, 0);
-    float fBtnW = fanW * 0.24f;
+    fillPill(c, fanPill, chipR, softSurface);
+    float fBtnW = fanW * 0.22f;
     RectF fMinus = new RectF(fanPill.left, chipTop, fanPill.left + fBtnW, chipBot);
     RectF fPlus = new RectF(fanPill.right - fBtnW, chipTop, fanPill.right, chipBot);
     zones.add(new HitZone(fMinus, Key.FAN_DOWN));
     zones.add(new HitZone(fPlus, Key.FAN_UP));
-    if (pressedKey == Key.FAN_DOWN) drawPill(c, fMinus, chipR, chipPressed, 0, 0);
-    if (pressedKey == Key.FAN_UP) drawPill(c, fPlus, chipR, chipPressed, 0, 0);
-    drawCenteredText(c, "−", fMinus.centerX(), fMinus.centerY(), chipH * 0.52f, fgPrimary, tfBold);
-    drawCenteredText(c, "+", fPlus.centerX(), fPlus.centerY(), chipH * 0.50f, fgPrimary, tfBold);
-    // 7 graduated expressive pill bars
-    float barsL = fMinus.right + 4f;
-    float barsR = fPlus.left - 4f;
-    float barsW = barsR - barsL;
-    float barGap = 3f;
-    float segW = (barsW - barGap * 6f) / 7f;
-    float baseLine = chipBot - chipH * 0.22f;
-    float maxBarH = chipH * 0.56f;
-    for (int i = 0; i < 7; i++) {
-      float frac = 0.38f + (0.62f * i / 6f);
-      float bh = maxBarH * frac;
-      float bx = barsL + i * (segW + barGap);
-      tmpRect.set(bx, baseLine - bh, bx + segW, baseLine);
-      boolean lit = s.powerOn && (i < s.fan);
-      paint.setStyle(Paint.Style.FILL);
-      paint.setColor(lit ? coolFg : (light ? 0xFFC8D2E3 : 0xFF394256));
-      c.drawRoundRect(tmpRect, segW * 0.5f, segW * 0.5f, paint);
+    if (pressedKey == Key.FAN_DOWN) fillPill(c, fMinus, chipR, softPressed);
+    if (pressedKey == Key.FAN_UP) fillPill(c, fPlus, chipR, softPressed);
+    drawFanIcon(c, fMinus.centerX(), fMinus.centerY(), chipH * 0.20f, fgMuted);
+    drawFanIcon(c, fPlus.centerX(), fPlus.centerY(), chipH * 0.26f, fgPrimary);
+
+    // Smooth capsule track + filled progress thumb
+    float trL = fMinus.right + 4f;
+    float trR = fPlus.left - 4f;
+    float trH = Math.max(8f, chipH * 0.24f);
+    float cy = fanPill.centerY();
+    tmpRect.set(trL, cy - trH * 0.5f, trR, cy + trH * 0.5f);
+    fillPill(c, tmpRect, trH * 0.5f, sliderTrack);
+    if (s.powerOn && s.fan > 0) {
+      float frac = Math.max(0.14f, Math.min(1f, s.fan / 7f));
+      tmpRect.right = trL + (trR - trL) * frac;
+      fillPill(c, tmpRect, trH * 0.5f, fgPrimary);
     }
     x += fanW + gap;
 
-    // 3. Mode Tonal Chips: A/C, AUTO, DEFROST, POWER, THEME, COLLAPSE
+    // 3. Minimal borderless Cielo chips: A/C, Auto, Defrost, Power, Theme, Collapse
     float remW = rightEdge - x;
-    float wAc = remW * 0.18f;
-    float wAuto = remW * 0.21f;
-    float wDef = remW * 0.19f;
+    float wAc = remW * 0.175f;
+    float wAuto = remW * 0.205f;
+    float wDef = remW * 0.165f;
     float wPwr = remW * 0.14f;
     float wTheme = remW * 0.14f;
     float wCol = remW - (wAc + wAuto + wDef + wPwr + wTheme + gap * 5f);
 
-    // A/C chip
     RectF rAc = new RectF(x, chipTop, x + wAc, chipBot);
     zones.add(new HitZone(rAc, Key.AC));
-    boolean acActive = s.powerOn && s.ac;
-    drawPill(c, rAc, chipR, pressedKey == Key.AC ? chipPressed : (acActive ? coolBg : chipBg), 0, 0);
-    drawCenteredText(c, "A/C", rAc.centerX(), rAc.centerY(), chipH * 0.38f, acActive ? coolFg : fgMuted, tfBold);
+    boolean acOn = s.powerOn && s.ac;
+    fillPill(c, rAc, chipR, pressedKey == Key.AC ? softPressed : (acOn ? activeCoolBg : softSurface));
+    drawCenteredText(c, "A/C", rAc.centerX(), rAc.centerY(), chipH * 0.36f, acOn ? activeCoolFg : fgMuted, tfMed);
     x += wAc + gap;
 
-    // AUTO chip
     RectF rAuto = new RectF(x, chipTop, x + wAuto, chipBot);
     zones.add(new HitZone(rAuto, Key.AUTO));
-    boolean autoActive = s.powerOn && s.auto;
-    drawPill(c, rAuto, chipR, pressedKey == Key.AUTO ? chipPressed : (autoActive ? autoBg : chipBg), 0, 0);
-    drawCenteredText(c, "AUTO", rAuto.centerX(), rAuto.centerY(), chipH * 0.36f, autoActive ? autoFg : fgMuted, tfBold);
+    boolean autoOn = s.powerOn && s.auto;
+    fillPill(c, rAuto, chipR, pressedKey == Key.AUTO ? softPressed : (autoOn ? activePeachBg : softSurface));
+    drawCenteredText(c, "Auto", rAuto.centerX(), rAuto.centerY(), chipH * 0.36f, autoOn ? activePeachFg : fgMuted, tfMed);
     x += wAuto + gap;
 
-    // DEFROST chip (crisp vector windshield + wavy lines)
     RectF rDef = new RectF(x, chipTop, x + wDef, chipBot);
     zones.add(new HitZone(rDef, Key.DEFROST));
-    boolean defActive = s.powerOn && s.defrost;
-    drawPill(c, rDef, chipR, pressedKey == Key.DEFROST ? chipPressed : (defActive ? warmBg : chipBg), 0, 0);
-    drawDefrostIcon(c, rDef.centerX(), rDef.centerY(), chipH * 0.32f, defActive ? warmFg : fgMuted);
+    boolean defOn = s.powerOn && s.defrost;
+    fillPill(c, rDef, chipR, pressedKey == Key.DEFROST ? softPressed : (defOn ? activeWarmBg : softSurface));
+    drawDefrostIcon(c, rDef.centerX(), rDef.centerY(), chipH * 0.28f, defOn ? activeWarmFg : fgMuted);
     x += wDef + gap;
 
-    // POWER chip
     RectF rPwr = new RectF(x, chipTop, x + wPwr, chipBot);
     zones.add(new HitZone(rPwr, Key.POWER));
-    drawPill(c, rPwr, chipR, pressedKey == Key.POWER ? chipPressed : (s.powerOn ? chipBg : powerOffBg), 0, 0);
-    drawPowerIcon(c, rPwr.centerX(), rPwr.centerY(), chipH * 0.25f, s.powerOn ? fgPrimary : warmFg);
+    fillPill(c, rPwr, chipR, pressedKey == Key.POWER ? softPressed : softSurface);
+    drawPowerIcon(c, rPwr.centerX(), rPwr.centerY(), chipH * 0.22f, s.powerOn ? fgPrimary : fgMuted);
     x += wPwr + gap;
 
-    // THEME toggle chip (Cielo Dark / Light)
     RectF rTheme = new RectF(x, chipTop, x + wTheme, chipBot);
     zones.add(new HitZone(rTheme, Key.THEME));
-    drawPill(c, rTheme, chipR, pressedKey == Key.THEME ? chipPressed : chipBg, 0, 0);
-    drawThemeIcon(c, rTheme.centerX(), rTheme.centerY(), chipH * 0.24f, light, light ? 0xFFE37400 : 0xFFFDD663);
+    fillPill(c, rTheme, chipR, pressedKey == Key.THEME ? softPressed : softSurface);
+    drawThemeIcon(c, rTheme.centerX(), rTheme.centerY(), chipH * 0.22f, light, fgPrimary, blendColor(0xFF282C33, 0xFFD9DCE2, tb));
     x += wTheme + gap;
 
-    // COLLAPSE chip (chevron down)
     RectF rCol = new RectF(x, chipTop, x + Math.max(24f, wCol), chipBot);
     zones.add(new HitZone(rCol, Key.COLLAPSE));
-    drawPill(c, rCol, chipR, pressedKey == Key.COLLAPSE ? chipPressed : chipBg, 0, 0);
-    drawChevronDown(c, rCol.centerX(), rCol.centerY(), chipH * 0.18f, fgMuted);
+    fillPill(c, rCol, chipR, pressedKey == Key.COLLAPSE ? softPressed : softSurface);
+    drawChevronDown(c, rCol.centerX(), rCol.centerY(), chipH * 0.16f, fgMuted);
   }
 
   private String formatTemp(State s) {
     if (!s.connected && !demoMode) return "--";
-    if (!s.powerOn) return "OFF";
+    if (!s.powerOn) return "Off";
     if (s.celsius) {
       int whole = s.tempHalfC / 2;
       return (s.tempHalfC % 2 == 0) ? (whole + "°") : (whole + ".5°");
@@ -603,15 +550,10 @@ final class CieloClimateBar extends View {
     return s.tempF + "°";
   }
 
-  private void drawPill(Canvas c, RectF r, float radius, int fillColor, int strokeColor, float strokeW) {
+  private void fillPill(Canvas c, RectF r, float radius, int fillColor) {
     paint.setStyle(Paint.Style.FILL);
     paint.setColor(fillColor);
     c.drawRoundRect(r, radius, radius, paint);
-    if (strokeColor != 0 && strokeW > 0f) {
-      strokePaint.setColor(strokeColor);
-      strokePaint.setStrokeWidth(strokeW);
-      c.drawRoundRect(r, radius, radius, strokePaint);
-    }
   }
 
   private void drawCenteredText(Canvas c, String text, float cx, float cy, float sizePx, int color, Typeface tf) {
@@ -621,75 +563,80 @@ final class CieloClimateBar extends View {
     paint.setTextAlign(Paint.Align.CENTER);
     paint.setColor(color);
     Paint.FontMetrics fm = paint.getFontMetrics();
-    float baseline = cy - (fm.ascent + fm.descent) * 0.5f;
-    c.drawText(text, cx, baseline, paint);
+    c.drawText(text, cx, cy - (fm.ascent + fm.descent) * 0.5f, paint);
+  }
+
+  private void drawFanIcon(Canvas c, float cx, float cy, float r, int color) {
+    paint.setStyle(Paint.Style.FILL);
+    paint.setColor(color);
+    for (int i = 0; i < 4; i++) {
+      c.save();
+      c.rotate(i * 90f + 22f, cx, cy);
+      tmpRect.set(cx - r * 0.28f, cy - r, cx + r * 0.28f, cy - r * 0.12f);
+      c.drawRoundRect(tmpRect, r * 0.28f, r * 0.28f, paint);
+      c.restore();
+    }
+    c.drawCircle(cx, cy, r * 0.22f, paint);
   }
 
   private void drawPowerIcon(Canvas c, float cx, float cy, float r, int color) {
     strokePaint.setColor(color);
-    strokePaint.setStrokeWidth(Math.max(2.2f, r * 0.24f));
+    strokePaint.setStrokeWidth(Math.max(2.2f, r * 0.22f));
     strokePaint.setStrokeCap(Paint.Cap.ROUND);
     tmpRect.set(cx - r, cy - r, cx + r, cy + r);
     c.drawArc(tmpRect, -55f, 290f, false, strokePaint);
-    c.drawLine(cx, cy - r * 1.15f, cx, cy - r * 0.1f, strokePaint);
+    c.drawLine(cx, cy - r * 1.12f, cx, cy - r * 0.12f, strokePaint);
   }
 
   private void drawDefrostIcon(Canvas c, float cx, float cy, float r, int color) {
     strokePaint.setColor(color);
-    strokePaint.setStrokeWidth(Math.max(2f, r * 0.16f));
+    strokePaint.setStrokeWidth(Math.max(2f, r * 0.15f));
     strokePaint.setStrokeCap(Paint.Cap.ROUND);
     strokePaint.setStrokeJoin(Paint.Join.ROUND);
-    // Windshield trapezoid
     tmpPath.reset();
-    tmpPath.moveTo(cx - r * 0.75f, cy + r * 0.45f);
-    tmpPath.lineTo(cx - r * 1.05f, cy - r * 0.35f);
-    tmpPath.quadTo(cx, cy - r * 0.65f, cx + r * 1.05f, cy - r * 0.35f);
-    tmpPath.lineTo(cx + r * 0.75f, cy + r * 0.45f);
-    tmpPath.quadTo(cx, cy + r * 0.22f, cx - r * 0.75f, cy + r * 0.45f);
+    tmpPath.moveTo(cx - r * 0.72f, cy + r * 0.42f);
+    tmpPath.lineTo(cx - r * 1.00f, cy - r * 0.34f);
+    tmpPath.quadTo(cx, cy - r * 0.62f, cx + r * 1.00f, cy - r * 0.34f);
+    tmpPath.lineTo(cx + r * 0.72f, cy + r * 0.42f);
+    tmpPath.quadTo(cx, cy + r * 0.20f, cx - r * 0.72f, cy + r * 0.42f);
     c.drawPath(tmpPath, strokePaint);
-    // 3 heat waves
     for (int i = -1; i <= 1; i++) {
-      float wx = cx + i * r * 0.42f;
-      c.drawLine(wx, cy + r * 0.65f, wx + r * 0.10f, cy - r * 0.05f, strokePaint);
+      float wx = cx + i * r * 0.40f;
+      c.drawLine(wx, cy + r * 0.62f, wx + r * 0.08f, cy - r * 0.04f, strokePaint);
     }
   }
 
-  private void drawThemeIcon(Canvas c, float cx, float cy, float r, boolean isLight, int color) {
+  private void drawThemeIcon(Canvas c, float cx, float cy, float r, boolean isLight, int color, int cutoutColor) {
     if (isLight) {
-      // Sun icon
       paint.setStyle(Paint.Style.FILL);
       paint.setColor(color);
-      c.drawCircle(cx, cy, r * 0.58f, paint);
+      c.drawCircle(cx, cy, r * 0.56f, paint);
       strokePaint.setColor(color);
-      strokePaint.setStrokeWidth(Math.max(1.8f, r * 0.2f));
+      strokePaint.setStrokeWidth(Math.max(1.8f, r * 0.19f));
       strokePaint.setStrokeCap(Paint.Cap.ROUND);
       for (int i = 0; i < 8; i++) {
         double a = i * Math.PI / 4.0;
-        float x1 = cx + (float) (Math.cos(a) * r * 0.85f);
-        float y1 = cy + (float) (Math.sin(a) * r * 0.85f);
-        float x2 = cx + (float) (Math.cos(a) * r * 1.18f);
-        float y2 = cy + (float) (Math.sin(a) * r * 1.18f);
-        c.drawLine(x1, y1, x2, y2, strokePaint);
+        c.drawLine(cx + (float) (Math.cos(a) * r * 0.84f), cy + (float) (Math.sin(a) * r * 0.84f),
+                   cx + (float) (Math.cos(a) * r * 1.15f), cy + (float) (Math.sin(a) * r * 1.15f), strokePaint);
       }
     } else {
-      // Crescent moon
       paint.setStyle(Paint.Style.FILL);
       paint.setColor(color);
-      c.drawCircle(cx, cy, r * 0.85f, paint);
-      paint.setColor(0xFF222836);
-      c.drawCircle(cx + r * 0.38f, cy - r * 0.24f, r * 0.72f, paint);
+      c.drawCircle(cx, cy, r * 0.84f, paint);
+      paint.setColor(cutoutColor);
+      c.drawCircle(cx + r * 0.36f, cy - r * 0.22f, r * 0.70f, paint);
     }
   }
 
   private void drawChevronDown(Canvas c, float cx, float cy, float r, int color) {
     strokePaint.setColor(color);
-    strokePaint.setStrokeWidth(Math.max(2f, r * 0.3f));
+    strokePaint.setStrokeWidth(Math.max(2.2f, r * 0.28f));
     strokePaint.setStrokeCap(Paint.Cap.ROUND);
     strokePaint.setStrokeJoin(Paint.Join.ROUND);
     tmpPath.reset();
-    tmpPath.moveTo(cx - r, cy - r * 0.35f);
-    tmpPath.lineTo(cx, cy + r * 0.45f);
-    tmpPath.lineTo(cx + r, cy - r * 0.35f);
+    tmpPath.moveTo(cx - r, cy - r * 0.32f);
+    tmpPath.lineTo(cx, cy + r * 0.42f);
+    tmpPath.lineTo(cx + r, cy - r * 0.32f);
     c.drawPath(tmpPath, strokePaint);
   }
 }

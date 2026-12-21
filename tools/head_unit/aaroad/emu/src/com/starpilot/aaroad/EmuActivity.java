@@ -182,7 +182,7 @@ public class EmuActivity extends Activity {
 
     final CieloClimateBar climateBar = new CieloClimateBar(this);
     climateBar.setDemoMode(true);
-    climateBar.setAccentColor(0xFF4FD1C5); // M83 Midnight City ambient album-art teal tint
+    climateBar.setAccentColor(0xFFFFD8B5); // warm Cielo peach monet accent
     climateBar.setLightMode(initialLight, false);
     mainFrame.addView(climateBar, new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, 84, android.view.Gravity.BOTTOM));
@@ -197,7 +197,7 @@ public class EmuActivity extends Activity {
     rightCol.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
 
     final android.widget.TextView title = new android.widget.TextView(this);
-    title.setText("2019 Civic Cluster (584×215 · Cielo Ultra + Tarmac)");
+    title.setText("2019 Civic Cluster (584×215 · Cielo 18.x)");
     title.setTextSize(15f);
     title.setTextColor(initialLight ? 0xFF334055 : 0xFF9AA6BC);
     title.setPadding(0, 0, 0, 12);
@@ -206,8 +206,8 @@ public class EmuActivity extends Activity {
     final FrameLayout clusterFrame = new FrameLayout(this);
     clusterFrame.setBackgroundColor(initialLight ? 0xFFE9EEF7 : 0xFF0E121A);
     final CieloClusterCard clusterCard = new CieloClusterCard(this);
-    clusterCard.setAccentColor(0xFF4FD1C5);
-    clusterCard.setVehicleStatus("OP · 68 MPH · 14.1V", true);
+    clusterCard.setAccentColor(0xFFFFD8B5);
+    clusterCard.setVehicleStatus("65", "OP", true);
     clusterCard.setLightMode(initialLight, false);
     clusterCard.setClimateState(climateBar.snapshotState());
     clusterFrame.addView(clusterCard, new FrameLayout.LayoutParams(
@@ -223,7 +223,7 @@ public class EmuActivity extends Activity {
         root.setBackgroundColor(light ? 0xFFE3E8F2 : 0xFF0B0E14);
         clusterFrame.setBackgroundColor(light ? 0xFFE9EEF7 : 0xFF0E121A);
         title.setTextColor(light ? 0xFF334055 : 0xFF9AA6BC);
-        backdrop.setLightMode(light);
+        backdrop.setLightMode(light, true);
         clusterCard.setLightMode(light);
       }
     });
@@ -241,89 +241,300 @@ public class EmuActivity extends Activity {
     Log.i(TAG, "cielo ultra showcase ready (light=" + initialLight + ")");
   }
 
-  // Stylized Android Auto Cielo (Material 3 Expressive) main-screen canvas for emulator preview.
+  // Authentic Android Auto Cielo (18.x Material 3 Expressive) main-screen canvas for emulator preview.
   private static final class CieloAaBackdropView extends View {
+    private static final long THEME_ANIM_MS = 260L;
+    private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
     private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
     private final android.graphics.RectF r = new android.graphics.RectF();
+    private final android.graphics.Path path = new android.graphics.Path();
     private final android.graphics.Typeface tfBold = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD);
+    private final android.graphics.Typeface tfMed = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL);
     private final android.graphics.Typeface tfReg = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL);
     private boolean light;
+    private float themeBlend = 0f;
+    private float themeStart = 0f;
+    private long themeAnimStartMs = 0L;
+
+    private final Runnable themeTick = new Runnable() {
+      @Override
+      public void run() {
+        float target = light ? 1f : 0f;
+        long elapsed = System.currentTimeMillis() - themeAnimStartMs;
+        float t = Math.min(1f, Math.max(0f, elapsed / (float) THEME_ANIM_MS));
+        float e = 1f - (1f - t) * (1f - t) * (1f - t);
+        themeBlend = themeStart + (target - themeStart) * e;
+        invalidate();
+        if (t < 1f) ui.postDelayed(this, 16L);
+      }
+    };
 
     CieloAaBackdropView(android.content.Context ctx) { super(ctx); }
 
-    void setLightMode(boolean light) { this.light = light; postInvalidate(); }
+    void setLightMode(boolean light) { setLightMode(light, false); }
+
+    void setLightMode(boolean light, boolean animate) {
+      if (this.light != light) {
+        this.light = light;
+        if (animate) {
+          themeStart = themeBlend;
+          themeAnimStartMs = System.currentTimeMillis();
+          ui.removeCallbacks(themeTick);
+          ui.post(themeTick);
+        } else {
+          themeBlend = light ? 1f : 0f;
+          postInvalidate();
+        }
+      }
+    }
+
+    private static int blend(int c1, int c2, float t) {
+      float it = 1f - t;
+      int a = Math.round(((c1 >>> 24) & 0xFF) * it + ((c2 >>> 24) & 0xFF) * t);
+      int red = Math.round(((c1 >>> 16) & 0xFF) * it + ((c2 >>> 16) & 0xFF) * t);
+      int g = Math.round(((c1 >>> 8) & 0xFF) * it + ((c2 >>> 8) & 0xFF) * t);
+      int b = Math.round((c1 & 0xFF) * it + (c2 & 0xFF) * t);
+      return (a << 24) | (red << 16) | (g << 8) | b;
+    }
 
     @Override
     protected void onDraw(android.graphics.Canvas c) {
       int w = getWidth(), h = getHeight();
-      // Edge-to-edge map background (Cielo dark/light)
-      c.drawColor(light ? 0xFFEAF0F7 : 0xFF1A2230);
-      // Subtle road grid + highlighted blue navigation route
+      if (w <= 0 || h <= 0) return;
+      float tb = themeBlend;
+
+      // 1. Edge-to-edge map background (real Cielo night/day map tones)
+      c.drawColor(blend(0xFF151C26, 0xFFEBF0F6, tb));
+
+      // Subtle park/water blocks for authentic map depth
+      p.setStyle(android.graphics.Paint.Style.FILL);
+      p.setColor(blend(0xFF1B2B28, 0xFFD4EAD9, tb));
+      r.set(w * 0.14f, h * 0.50f, w * 0.34f, h * 0.78f);
+      c.drawRoundRect(r, 26, 26, p);
+      p.setColor(blend(0xFF162436, 0xFFCFE2F5, tb));
+      r.set(w * 0.52f, h * 0.06f, w * 0.72f, h * 0.30f);
+      c.drawRoundRect(r, 34, 34, p);
+
+      // Clean road network
       p.setStyle(android.graphics.Paint.Style.STROKE);
-      p.setStrokeWidth(14f);
-      p.setColor(light ? 0xFFFFFFFF : 0xFF283449);
-      c.drawLine(0, h * 0.34f, w, h * 0.42f, p);
-      c.drawLine(w * 0.25f, 0, w * 0.32f, h, p);
-      c.drawLine(w * 0.68f, 0, w * 0.62f, h, p);
+      p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+      p.setStrokeWidth(10f);
+      p.setColor(blend(0xFF222C3A, 0xFFF7F9FC, tb));
+      c.drawLine(w * 0.08f, h * 0.18f, w * 0.78f, h * 0.24f, p);
+      c.drawLine(w * 0.12f, h * 0.62f, w * 0.85f, h * 0.56f, p);
+      c.drawLine(w * 0.40f, 0, w * 0.44f, h, p);
 
       p.setStrokeWidth(18f);
-      p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-      p.setColor(light ? 0xFF1A73E8 : 0xFF4C8DF6);
-      c.drawLine(w * 0.48f, h * 0.85f, w * 0.50f, h * 0.44f, p);
-      c.drawLine(w * 0.50f, h * 0.44f, w * 0.78f, h * 0.40f, p);
+      p.setColor(blend(0xFF2B3748, 0xFFFFFFFF, tb));
+      c.drawLine(0, h * 0.36f, w, h * 0.43f, p);
+      c.drawLine(w * 0.26f, 0, w * 0.33f, h, p);
+      c.drawLine(w * 0.64f, 0, w * 0.58f, h, p);
 
-      // Left floating Cielo rail pill
-      int surface = light ? 0xF5FFFFFF : 0xEE181D27;
-      int fg = light ? 0xFF131823 : 0xFFF1F4FA;
-      int muted = light ? 0xFF5A657A : 0xFF9AA5BA;
+      // Highlighted blue navigation route with subtle glow
+      p.setStrokeWidth(22f);
+      p.setColor(blend(0x444C8DF6, 0x331A73E8, tb));
+      c.drawLine(w * 0.32f, h * 0.86f, w * 0.36f, h * 0.40f, p);
+      c.drawLine(w * 0.36f, h * 0.40f, w * 0.62f, h * 0.40f, p);
+      p.setStrokeWidth(11f);
+      p.setColor(blend(0xFF669DF6, 0xFF1A73E8, tb));
+      c.drawLine(w * 0.32f, h * 0.86f, w * 0.36f, h * 0.40f, p);
+      c.drawLine(w * 0.36f, h * 0.40f, w * 0.62f, h * 0.40f, p);
+
+      // Navigation puck on route
       p.setStyle(android.graphics.Paint.Style.FILL);
-      p.setColor(surface);
-      r.set(16, 18, 92, h - 102);
-      c.drawRoundRect(r, 38, 38, p);
+      p.setColor(0xFFFFFFFF);
+      c.drawCircle(w * 0.352f, h * 0.50f, 16f, p);
+      p.setColor(blend(0xFF4C8DF6, 0xFF1A73E8, tb));
+      c.drawCircle(w * 0.352f, h * 0.50f, 11f, p);
+
+      // 2. Slim borderless frosted left vertical rail (authentic Cielo 18.x)
+      int frosted = blend(0xD9101318, 0xEBF8F9FD, tb);
+      int fg = blend(0xFFF3F4F6, 0xFF1A1C20, tb);
+      int muted = blend(0xB8E1E3E8, 0x993C4043, tb);
+
+      float railX = 16f, railW = 74f, railTop = 18f, railBot = h - 102f;
+      p.setColor(frosted);
+      r.set(railX, railTop, railX + railW, railBot);
+      c.drawRoundRect(r, 37f, 37f, p);
+
+      // Status stack: time, signal bars, battery pill
+      float rcx = railX + railW * 0.5f;
       p.setTextAlign(android.graphics.Paint.Align.CENTER);
       p.setTypeface(tfBold);
       p.setTextSize(17f);
       p.setColor(fg);
-      c.drawText("12:24", 54, 58, p);
-      // App dots on rail
-      int[] dotColors = {0xFF4285F4, 0xFF34A853, 0xFFEA4335, 0xFFFBBC04};
-      for (int i = 0; i < dotColors.length; i++) {
-        p.setColor(dotColors[i]);
-        c.drawCircle(54, 130 + i * 74, 22, p);
+      c.drawText("12:24", rcx, railTop + 42f, p);
+
+      // Signal bars + tiny battery capsule
+      float barBaseY = railTop + 66f;
+      for (int i = 0; i < 4; i++) {
+        float bh = 4f + i * 2.5f;
+        p.setColor(i < 3 ? fg : muted);
+        r.set(rcx - 22f + i * 5.2f, barBaseY - bh, rcx - 18.5f + i * 5.2f, barBaseY);
+        c.drawRoundRect(r, 1.5f, 1.5f, p);
+      }
+      r.set(rcx + 4f, barBaseY - 9f, rcx + 21f, barBaseY);
+      p.setColor(muted);
+      c.drawRoundRect(r, 2.5f, 2.5f, p);
+      r.set(rcx + 5.5f, barBaseY - 7.5f, rcx + 17.5f, barBaseY - 1.5f);
+      p.setColor(fg);
+      c.drawRoundRect(r, 1.5f, 1.5f, p);
+
+      // Clean rounded app badges (Maps, Spotify, Phone, Settings)
+      int[] badgeBg = {
+          blend(0xFF1E3A5F, 0xFFD2E3FC, tb),
+          blend(0xFF1E3B2B, 0xFFCEEAD6, tb),
+          blend(0xFF233A3E, 0xFFCDE7EC, tb),
+          blend(0xFF2A2D34, 0xFFE8EAED, tb)
+      };
+      int[] badgeFg = {
+          blend(0xFF8AB4F8, 0xFF1A73E8, tb),
+          blend(0xFF81C995, 0xFF1E8E3E, tb),
+          blend(0xFF78D9EC, 0xFF007B83, tb),
+          blend(0xFFE8EAED, 0xFF3C4043, tb)
+      };
+      String[] badgeGlyph = {"N", "♫", "☎", "⚙"};
+      float appStartY = railTop + 132f;
+      float appStep = 76f;
+      for (int i = 0; i < 4; i++) {
+        float ay = appStartY + i * appStep;
+        p.setColor(badgeBg[i]);
+        r.set(rcx - 23f, ay - 23f, rcx + 23f, ay + 23f);
+        c.drawRoundRect(r, 16f, 16f, p);
+        p.setColor(badgeFg[i]);
+        p.setTypeface(tfBold);
+        p.setTextSize(i == 0 ? 19f : 21f);
+        c.drawText(badgeGlyph[i], rcx, ay + 7f, p);
       }
 
-      // Floating Cielo Turn Card (top-left beside rail)
-      p.setColor(light ? 0xFF0B57D0 : 0xFF15457A);
-      r.set(112, 18, 490, 146);
-      c.drawRoundRect(r, 28, 28, p);
-      p.setTextAlign(android.graphics.Paint.Align.LEFT);
-      p.setColor(0xFFFFFFFF);
-      p.setTextSize(34f);
-      c.drawText("0.4 mi", 142, 72, p);
-      p.setTypeface(tfReg);
-      p.setTextSize(21f);
-      p.setColor(0xFFDCE9FF);
-      c.drawText("Turn right onto US-75 N", 142, 114, p);
+      // Gemini 4-point sparkle icon at bottom of rail
+      float gx = rcx, gy = railBot - 44f, gr = 16f;
+      path.reset();
+      path.moveTo(gx, gy - gr);
+      path.quadTo(gx + 2f, gy - 2f, gx + gr, gy);
+      path.quadTo(gx + 2f, gy + 2f, gx, gy + gr);
+      path.quadTo(gx - 2f, gy + 2f, gx - gr, gy);
+      path.quadTo(gx - 2f, gy - 2f, gx, gy - gr);
+      path.close();
+      android.graphics.LinearGradient gemGrad = new android.graphics.LinearGradient(
+          gx - gr, gy - gr, gx + gr, gy + gr,
+          new int[] {0xFF4285F4, 0xFF9B72CB, 0xFFD96570}, null, android.graphics.Shader.TileMode.CLAMP);
+      p.setShader(gemGrad);
+      c.drawPath(path, p);
+      p.setShader(null);
 
-      // Floating Cielo Media Widget Card (top-right)
-      p.setColor(surface);
-      r.set(w - 340, 18, w - 18, 178);
-      c.drawRoundRect(r, 28, 28, p);
-      p.setColor(light ? 0xFFD3E3FD : 0xFF28354D);
-      r.set(w - 320, 38, w - 236, 122);
-      c.drawRoundRect(r, 18, 18, p);
-      p.setTypeface(tfBold);
-      p.setTextSize(20f);
+      // 3. Floating rounded "Search" pill near top-left beside rail
+      float sx = railX + railW + 18f, sy = 20f, sw = 210f, sh = 58f;
+      p.setColor(frosted);
+      r.set(sx, sy, sx + sw, sy + sh);
+      c.drawRoundRect(r, sh * 0.5f, sh * 0.5f, p);
+
+      // Crisp magnifying glass icon
+      float mx = sx + 28f, my = sy + sh * 0.5f - 2f;
+      p.setStyle(android.graphics.Paint.Style.STROKE);
+      p.setStrokeWidth(2.8f);
       p.setColor(fg);
-      c.drawText("Midnight City", w - 220, 74, p);
-      p.setTypeface(tfReg);
-      p.setTextSize(16f);
+      c.drawCircle(mx, my, 8.5f, p);
+      c.drawLine(mx + 6.5f, my + 6.5f, mx + 12f, my + 12f, p);
+
+      p.setStyle(android.graphics.Paint.Style.FILL);
+      p.setTextAlign(android.graphics.Paint.Align.LEFT);
+      p.setTypeface(tfMed);
+      p.setTextSize(20f);
       p.setColor(muted);
-      c.drawText("M83 · Spotify", w - 220, 104, p);
+      c.drawText("Search", sx + 52f, sy + sh * 0.5f + 7f, p);
+
+      // 4. Borderless floating Media Widget Card (right side) with full-card warm album-art wash
+      float mw = 396f, mh = 236f;
+      float ml = w - mw - 20f, mt = 20f;
+      r.set(ml, mt, ml + mw, mt + mh);
+      int washStart = blend(0xE836251D, 0xF5FFE9D6, tb);
+      int washEnd = blend(0xE816171E, 0xF5F4EFF2, tb);
+      android.graphics.LinearGradient mediaWash = new android.graphics.LinearGradient(
+          ml, mt, ml + mw, mt + mh, washStart, washEnd, android.graphics.Shader.TileMode.CLAMP);
+      p.setShader(mediaWash);
+      c.drawRoundRect(r, 32f, 32f, p);
+      p.setShader(null);
+
+      // Rounded square album artwork with warm sunset gradient
+      float ax = ml + 22f, ay = mt + 22f, as = 92f;
+      r.set(ax, ay, ax + as, ay + as);
+      android.graphics.LinearGradient artGrad = new android.graphics.LinearGradient(
+          ax, ay, ax + as, ay + as,
+          new int[] {0xFFFFA97A, 0xFF8C3B5E, 0xFF1F1D36}, null, android.graphics.Shader.TileMode.CLAMP);
+      p.setShader(artGrad);
+      c.drawRoundRect(r, 20f, 20f, p);
+      p.setShader(null);
+      // Minimal sun disc inside album art
+      p.setColor(0xCCFFE0C2);
+      c.drawCircle(ax + as * 0.5f, ay + as * 0.44f, 18f, p);
+
+      // Track & artist typography
+      p.setTextAlign(android.graphics.Paint.Align.LEFT);
+      p.setTypeface(tfBold);
+      p.setTextSize(24f);
+      p.setColor(fg);
+      c.drawText("Midnight City", ax + as + 18f, ay + 36f, p);
+      p.setTypeface(tfReg);
+      p.setTextSize(17f);
+      p.setColor(muted);
+      c.drawText("M83 · Spotify", ax + as + 18f, ay + 66f, p);
+
+      // Subtle playback progress track
+      float progY = ay + as + 24f;
+      float progL = ml + 22f, progR = ml + mw - 22f;
+      p.setColor(blend(0x30FFFFFF, 0x20000000, tb));
+      r.set(progL, progY, progR, progY + 5f);
+      c.drawRoundRect(r, 2.5f, 2.5f, p);
+      p.setColor(blend(0xFFFFD8B5, 0xFF8A4B22, tb));
+      r.set(progL, progY, progL + (progR - progL) * 0.54f, progY + 5f);
+      c.drawRoundRect(r, 2.5f, 2.5f, p);
+
+      // Transport row: secondary icons + signature large peach pill Play/Pause button
+      float ctrlY = mt + mh - 46f;
+      p.setTextAlign(android.graphics.Paint.Align.CENTER);
       p.setTypeface(tfBold);
       p.setTextSize(18f);
+      p.setColor(muted);
+      c.drawText("⇄", ml + 52f, ctrlY + 6f, p);
       p.setColor(fg);
-      c.drawText("◀◀    ❚❚    ▶▶", w - 220, 152, p);
+      c.drawText("⏮", ml + 112f, ctrlY + 6f, p);
+
+      // Large expressive peach pill Play/Pause button
+      float ppW = 104f, ppH = 54f;
+      float ppCx = ml + mw * 0.52f;
+      r.set(ppCx - ppW * 0.5f, ctrlY - ppH * 0.5f, ppCx + ppW * 0.5f, ctrlY + ppH * 0.5f);
+      p.setColor(blend(0xFFFFD8B5, 0xFFEBC19C, tb));
+      c.drawRoundRect(r, ppH * 0.5f, ppH * 0.5f, p);
+      p.setColor(0xFF1F1610);
+      r.set(ppCx - 9f, ctrlY - 11f, ppCx - 3f, ctrlY + 11f);
+      c.drawRoundRect(r, 2f, 2f, p);
+      r.set(ppCx + 3f, ctrlY - 11f, ppCx + 9f, ctrlY + 11f);
+      c.drawRoundRect(r, 2f, 2f, p);
+
+      p.setColor(fg);
+      c.drawText("⏭", ml + mw - 112f, ctrlY + 6f, p);
+      p.setColor(muted);
+      c.drawText("↻", ml + mw - 52f, ctrlY + 6f, p);
+
+      // 5. Rounded paired Speed-Limit + Current-Speed badge (bottom-right above climate bar)
+      float bW = 132f, bH = 58f;
+      float bR = w - 20f, bB = h - 102f;
+      float bL = bR - bW, bT = bB - bH;
+      p.setColor(frosted);
+      r.set(bL, bT, bR, bB);
+      c.drawRoundRect(r, bH * 0.5f, bH * 0.5f, p);
+      // Tiny white rounded speed limit sub-pill
+      p.setColor(0xFFFFFFFF);
+      r.set(bL + 8f, bT + 8f, bL + 56f, bB - 8f);
+      c.drawRoundRect(r, (bH - 16f) * 0.5f, (bH - 16f) * 0.5f, p);
+      p.setColor(0xFF1A1C20);
+      p.setTypeface(tfBold);
+      p.setTextSize(19f);
+      c.drawText("65", bL + 32f, bT + 36f, p);
+      p.setColor(fg);
+      p.setTextSize(22f);
+      c.drawText("68", bL + 92f, bT + 37f, p);
     }
   }
 }
