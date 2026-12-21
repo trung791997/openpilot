@@ -55,7 +55,10 @@ public class EmuActivity extends Activity {
         }
       }
       Feed.start();
-      MapView.say("aaroad: meter map added (emu host, gpu=" + gpu + ", " + w + "x" + h + ")");
+      ClusterStreamRelay.install(Relay.PKG, Relay.PKG);
+      ClusterStreamView cstream = new ClusterStreamView(root.getContext());
+      root.addView(cstream, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+      MapView.say("aaroad: meter map + cstream added (emu host, gpu=" + gpu + ", " + w + "x" + h + ")");
     } catch (Throwable t) {
       MapView.say("aaroad: meter map failed: " + t);
       Log.e(TAG, "meter map failed", t);

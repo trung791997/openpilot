@@ -11,5 +11,14 @@ public final class XposedBridge {
     android.util.Log.i("Xposed", android.util.Log.getStackTraceString(t));
   }
 
+  public static Object hookMethod(java.lang.reflect.Member hookMethod, XC_MethodHook callback) {
+    return null;
+  }
+
+  public static Object invokeOriginalMethod(java.lang.reflect.Member method, Object thisObject, Object[] args)
+      throws Throwable {
+    return null;
+  }
+
   private XposedBridge() {}
 }

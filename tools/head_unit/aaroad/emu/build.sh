@@ -2,8 +2,10 @@
 # Builds emu/out/aaroad-emu.apk: the real src/ tree + emu/src (EmuActivity) + the XposedBridge shim, same steps as ../build.sh.
 set -eo pipefail
 cd "$(dirname "$0")"
-SDK=${SDK:-$HOME/Library/Android/sdk}; BT=$SDK/build-tools/34.0.0; AJ=$SDK/platforms/android-17/android.jar
-XPOSED_JAR=${XPOSED_JAR:-/private/tmp/claude-501/-Users-peternguyen-firmware-analysis-kit/e987e80a-b750-4258-b7fb-fcd259190fcc/scratchpad/xposed_dl/api-82.jar}
+SDK=${SDK:-$HOME/Library/Android/sdk}
+BT=${BT:-$( (ls -d $SDK/build-tools/34.0.0 $SDK/build-tools/* 2>/dev/null || true) | head -n 1)}
+AJ=${AJ:-$( (ls -d $SDK/platforms/android-17/android.jar $SDK/platforms/android-*/android.jar 2>/dev/null || true) | head -n 1)}
+XPOSED_JAR=${XPOSED_JAR:-$( (ls /tmp/hu/api-82.jar /private/tmp/claude-501/-Users-peternguyen-firmware-analysis-kit/e987e80a-b750-4258-b7fb-fcd259190fcc/scratchpad/xposed_dl/api-82.jar 2>/dev/null || true) | head -n 1)}
 export PATH=/opt/homebrew/opt/openjdk@17/bin:$BT:$PATH
 OUT=${EMU_OUT:-out}; SRC=${SRC:-../src}
 rm -rf $OUT; mkdir -p $OUT/classes $OUT/dex
