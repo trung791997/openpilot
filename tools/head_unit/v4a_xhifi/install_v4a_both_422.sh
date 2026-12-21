@@ -93,19 +93,21 @@ done
 sync
 mount -o remount,ro /system 2>/dev/null || true
 
-# 4. Stage CivicSport_2019_Stock presets (non-fatal if /sdcard not ready)
-if [ -d "$SRC/profiles/CivicSport_2019_Stock" ]; then
-  (
-    mkdir -p /sdcard/ViPER4Android/Profile/CivicSport_2019_Stock
-    mkdir -p /sdcard/ViPER4Android/ProfileXHiFi/CivicSport_2019_Stock
-    cp "$SRC/profiles/CivicSport_2019_Stock/com.audlabs.viperfx.headset.xml" /sdcard/ViPER4Android/Profile/CivicSport_2019_Stock/
-    cp "$SRC/profiles/CivicSport_2019_Stock/com.audlabs.viperfx.speaker.xml" /sdcard/ViPER4Android/Profile/CivicSport_2019_Stock/
-    cp "$SRC/profiles/CivicSport_2019_Stock/com.audlabs.viperfx.bluetooth.xml" /sdcard/ViPER4Android/Profile/CivicSport_2019_Stock/
-    cp "$SRC/profiles/CivicSport_2019_Stock/com.vipercn.viper4android.xhifi.headset.xml" /sdcard/ViPER4Android/ProfileXHiFi/CivicSport_2019_Stock/
-    cp "$SRC/profiles/CivicSport_2019_Stock/com.vipercn.viper4android.xhifi.speaker.xml" /sdcard/ViPER4Android/ProfileXHiFi/CivicSport_2019_Stock/
-    cp "$SRC/profiles/CivicSport_2019_Stock/com.vipercn.viper4android.xhifi.bluetooth.xml" /sdcard/ViPER4Android/ProfileXHiFi/CivicSport_2019_Stock/
-    echo "Staged CivicSport_2019_Stock presets"
-  ) || echo "WARN: /sdcard not ready; presets skipped (system install succeeded)"
-fi
+# 4. Stage CivicSport_2019_Stock and CivicSport_2019_WarmBass presets (non-fatal if /sdcard not ready)
+for P in CivicSport_2019_Stock CivicSport_2019_WarmBass; do
+  if [ -d "$SRC/profiles/$P" ]; then
+    (
+      mkdir -p "/sdcard/ViPER4Android/Profile/$P"
+      mkdir -p "/sdcard/ViPER4Android/ProfileXHiFi/$P"
+      cp "$SRC/profiles/$P/com.audlabs.viperfx.headset.xml" "/sdcard/ViPER4Android/Profile/$P/"
+      cp "$SRC/profiles/$P/com.audlabs.viperfx.speaker.xml" "/sdcard/ViPER4Android/Profile/$P/"
+      cp "$SRC/profiles/$P/com.audlabs.viperfx.bluetooth.xml" "/sdcard/ViPER4Android/Profile/$P/"
+      cp "$SRC/profiles/$P/com.vipercn.viper4android.xhifi.headset.xml" "/sdcard/ViPER4Android/ProfileXHiFi/$P/"
+      cp "$SRC/profiles/$P/com.vipercn.viper4android.xhifi.speaker.xml" "/sdcard/ViPER4Android/ProfileXHiFi/$P/"
+      cp "$SRC/profiles/$P/com.vipercn.viper4android.xhifi.bluetooth.xml" "/sdcard/ViPER4Android/ProfileXHiFi/$P/"
+      echo "Staged $P presets"
+    ) || echo "WARN: /sdcard not ready; $P presets skipped (system install succeeded)"
+  fi
+done
 
 echo "V4A_BOTH_INSTALLED_OK"
