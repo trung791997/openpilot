@@ -38,6 +38,8 @@ DESCRIPTIONS = {
   'HondaXcpLeadPolicy': ('Adds lead rules tuned on a 10th-gen Accord on top of XCP Radar Assist, which must be on: the radar speed ' +
                          'only while fresh and from a range that matches the camera, a short hold when the pairing drops, keeping a dropped in-lane lead ' +
                          'up to 2 s, an early lead the model also sees, and a vote against a contradicted camera speed.'),
+  'HondaXcpAnchorOnly': ('Limits radar lead selection to XCP-anchored tracks on top of XCP Radar Assist and XCP Lead Policy, which must both be on: ' +
+                         'unanchored camera-bank tracks fall back to vision, and a 1 s kinematic hold bounded by camera speed bridges pairing drops.'),
   'AlphaHondaXcpRadarAssist': (
     "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
     "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
@@ -315,6 +317,7 @@ INITIALIZATION = {
   'DmSilentMode': silent_mode.APPLIES,
   'StarPortNewSetup': 'Applies the next time the setup screen opens.',
   'HondaXcpLeadPolicy': 'Applies on the next drive: radard reads this setting once when the car starts.',
+  'HondaXcpAnchorOnly': 'Applies on the next drive: radard reads this setting once when the car starts.',
   'VolkswagenMuteClusterTakeover': 'Applies after the next startup.',
   'StarPortAllowHevc': 'Applies from the next StarPort connection.',
   'StarPortKeyframeTest': 'Applies from the next StarPort connection.',

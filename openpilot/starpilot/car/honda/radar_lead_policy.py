@@ -18,6 +18,51 @@ R: Any = None  # the radar module
 # without it, but mean |vRel err| 0.023 vs 0.010); at 2-5 m/s it halves those frames (44 -> 21, 50 -> 27).
 XCP_LEAD_SPEED_FLOOR_MIN_V_EGO_MPS = 2.0
 
+# T1d: newborn-track high-side pairing gate (prevents camera-bank low-vRel newborn glitches from refusing XCP pairing).
+XCP_HIGH_SIDE_NEWBORN_S = 4.0
+XCP_HIGH_SIDE_NEWBORN_MAX_DV_MPS = 6.0
+XCP_HIGH_SIDE_URGENT_D_M = 30.0
+XCP_HIGH_SIDE_URGENT_TTC_S = 4.0
+
+
+def _xcp_dv_bounds(
+  pd: float,
+  xd: float,
+  pv: float,
+  xv: float,
+  pure_off: bool,
+  model_leads: list[tuple[float, float]] | None,
+  track_age_s: float | None,
+) -> tuple[float, float]:
+  """Return (low_side_dv, high_side_dv) speed-gate allowances for T1, T1b, T1c, and T1d."""
+  if not (R.XCP_LEAD_POLICY and R.XCP_LEAD_TWEAKS and not pure_off):
+    return 0.0, 0.0
+  low_side_dv = R.XCP_LOW_SIDE_MAX_DV_MPS if pd <= R.XCP_LOW_SIDE_MAX_D_M else 0.0
+  if (low_side_dv > 0.0 or R.XCP_LOW_SIDE_MODEL_FAR) and R.XCP_LOW_SIDE_MODEL_MAX_DV_MPS > low_side_dv and model_leads and xv < pv - low_side_dv:
+    # T1b (<=70 m) / T1c (>70 m): XCP reads more closing than camera; allow up to 10 m/s when a confident model lead witnesses it.
+    tol_d = max(10.0, R.XCP_LOW_SIDE_MODEL_D_FRAC * xd)
+    for md, mv in model_leads:
+      if abs(md - xd) <= tol_d and mv <= pv - R.XCP_LOW_SIDE_MODEL_MARGIN_MPS and xv >= mv - R.XCP_LOW_SIDE_MODEL_XCP_TOL_MPS:
+        low_side_dv = R.XCP_LOW_SIDE_MODEL_MAX_DV_MPS
+        break
+  high_side_dv = 0.0
+  if (
+    R.XCP_HIGH_SIDE_NEWBORN
+    and track_age_s is not None
+    and track_age_s <= XCP_HIGH_SIDE_NEWBORN_S
+    and pd >= XCP_HIGH_SIDE_URGENT_D_M
+    and (pv >= 0.0 or (-pd / pv) >= XCP_HIGH_SIDE_URGENT_TTC_S)
+    and model_leads
+    and xv > pv
+  ):
+    # T1d: newborn camera-bank track reading too low while XCP + confident model lead agree it is faster and not urgent.
+    tol_d = max(10.0, R.XCP_LOW_SIDE_MODEL_D_FRAC * xd)
+    for md, mv in model_leads:
+      if abs(md - xd) <= tol_d and mv >= pv + R.XCP_LOW_SIDE_MODEL_MARGIN_MPS and xv <= mv + R.XCP_LOW_SIDE_MODEL_XCP_TOL_MPS:
+        high_side_dv = XCP_HIGH_SIDE_NEWBORN_MAX_DV_MPS
+        break
+  return low_side_dv, high_side_dv
+
 
 def _xcp_velocity_fresh(xcp_match: dict[str, Any], now_ns: int) -> bool:
   """R1: age of the velocity read a target carries, from the fields the code already has.
@@ -105,6 +150,8 @@ class LeadPolicyMixin:
           and elapsed_ns <= int(R.LEAD_HOLD_MAX_S * 1e9)
           and self.v_ego >= R.LEAD_HOLD_MIN_V_EGO):
         candidate = self.tracks.get(int(prev.get('radarTrackId', -1)))
+        if candidate is not None and R.XCP_ANCHOR_ONLY and not (candidate.xcp_active or 0.0 <= candidate.xcp_hold_age < R.XCP_ANCHOR_HOLD_S):
+          candidate = None
         if candidate is not None:
           dt_s = max(0.0, (now_ns - self._last_published_lead_one_ns) * 1e-9)
           prev_drel = float(prev.get('dRel', 0.0))
@@ -131,6 +178,8 @@ class LeadPolicyMixin:
     position = getattr(sm['modelV2'], 'position', None)
     best: Track | None = None
     for track in self.tracks.values():
+      if R.XCP_ANCHOR_ONLY and not track.xcp_active:
+        continue
       if track.dRel < R.LEAD_EARLY_MIN_RANGE_M:
         continue
       path_left = self._path_left_at(position, track.dRel)
@@ -186,6 +235,36 @@ class LeadPolicyMixin:
       return
     output[0] = candidate.get_RadarState(radar.lead_prob_filters[0].x)
     self.lead_early_active = True
+
+  def _lead_policy_track_ages(self, points: dict[int, Any], now_ns: int) -> dict[int, float]:
+    """Age in seconds per point id for T1d newborn check (0.0 for unseen tracks, inf if first_seen_ns unknown)."""
+    if not (R.XCP_LEAD_POLICY and R.XCP_LEAD_TWEAKS and R.XCP_HIGH_SIDE_NEWBORN):
+      return {}
+    out: dict[int, float] = {}
+    for ident in points:
+      tr = self.tracks.get(ident)
+      if tr is None:
+        out[ident] = 0.0
+      elif tr.first_seen_ns > 0:
+        out[ident] = max(0.0, (now_ns - tr.first_seen_ns) * 1e-9)
+      else:
+        out[ident] = R.math.inf
+    return out
+
+  def _lead_policy_candidates(self, leads, model_v_ego: float) -> dict[int, Track]:
+    """Anchor-only mode: expose only XCP-active tracks or 1 s held tracks bounded by camera speed to get_lead."""
+    if not (self.xcp_assist and R.XCP_LEAD_POLICY and R.XCP_ANCHOR_ONLY):
+      return self.tracks
+    cam_vleads = [
+      self.v_ego + float(ld.v[0]) - model_v_ego
+      for ld in leads
+      if float(ld.prob) >= R.CAMERA_PROB_MIN
+    ]
+    cam_floor = min(cam_vleads) + R.XCP_ANCHOR_HOLD_CAM_DV_MPS if cam_vleads else -R.math.inf
+    return {
+      ident: tr for ident, tr in self.tracks.items()
+      if tr.xcp_active or (0.0 <= tr.xcp_hold_age < R.XCP_ANCHOR_HOLD_S and tr.vLead <= cam_floor)
+    }
 
   def _lead_policy_prev_vs(self) -> dict[int, float]:
     """Last paired XCP vRel per track (the R2 far-cluster speed reference)."""
@@ -300,7 +379,7 @@ class LeadPolicyMixin:
         and (kin_poll_ts_int - track.xcp_last_kin_ts_ns) >= int(R.XCP_ASSIST_KF_MAX_DT_S * 1e9)
       )
       if handoff:
-        init_a = float(track.base_kf.x[R.ACCEL][0]) if track.cnt > 0 else 0.0
+        init_a = float(track.base_kf.x[R.ACCEL][0]) if (track.cnt > 0 and not R.XCP_ANCHOR_ONLY) else 0.0
         track.xcp_var_kf.reset(v_lead_raw, init_a)
         track.kf.set_x([[float(v_lead_raw)], [init_a]])
         track.xcp_slot_key = slot_key
@@ -347,9 +426,11 @@ class LeadPolicyMixin:
         track.aLeadK = R.XCP_ASSIST_LATCH_GUARD_ACCEL
     else:
       just_lost = track.xcp_active
-      if R.XCP_R3_HOLD and just_lost:
-        # R3: pairing just dropped; start the hold from the last radar ground speed
+      hold_enabled = R.XCP_ANCHOR_ONLY or R.XCP_R3_HOLD
+      if hold_enabled and just_lost:
+        # R3 / Anchor-only: pairing just dropped; start the hold from the last radar ground speed and range
         track.xcp_hold_vlead = float(track.xcp_v_lead)
+        track.xcp_hold_d = float(track.dRel)
         track.xcp_hold_age = 0.0
         track.xcp_active = False
         track.last_xcp_match = None
@@ -359,17 +440,26 @@ class LeadPolicyMixin:
         track.xcp_dv_onset_ns = 0
         track.xcp_kin_sig = None
         track.xcp_last_kin_ts_ns = 0
-      in_hold = R.XCP_R3_HOLD and 0.0 <= track.xcp_hold_age < R.XCP_R3_HOLD_S + R.XCP_R3_RAMP_S
+      hold_limit = R.XCP_ANCHOR_HOLD_S if R.XCP_ANCHOR_ONLY else (R.XCP_R3_HOLD_S + R.XCP_R3_RAMP_S)
+      in_hold = hold_enabled and 0.0 <= track.xcp_hold_age < hold_limit
       if in_hold:
-        if track.xcp_hold_age < R.XCP_R3_HOLD_S:
+        v_ego_now = float(radar.v_ego_hist[0])
+        if R.XCP_ANCHOR_ONLY:
           v_lead_eff = track.xcp_hold_vlead
+          track.xcp_hold_d = max(0.0, track.xcp_hold_d + (v_lead_eff - v_ego_now) * R.DT_MDL)
+          track.kf.set_x([[float(v_lead_eff)], [0.0]])
+          track.update(track.xcp_hold_d, point.yRel, v_lead_eff - v_ego_now, v_lead_eff,
+                       measured_base, False, count=measured_base, hist_d_rel=point.dRel)
         else:
-          frac = (track.xcp_hold_age - R.XCP_R3_HOLD_S) / R.XCP_R3_RAMP_S
-          v_lead_eff = track.xcp_hold_vlead * (1.0 - frac) + v_lead_base * frac
-        a_base = float(track.base_kf.x[R.ACCEL][0]) if track.base_cnt > 0 else 0.0
-        track.kf.set_x([[float(v_lead_eff)], [a_base]])
-        track.update(point.dRel, point.yRel, v_lead_eff - float(radar.v_ego_hist[0]), v_lead_eff,
-                     measured_base, False, count=measured_base)
+          if track.xcp_hold_age < R.XCP_R3_HOLD_S:
+            v_lead_eff = track.xcp_hold_vlead
+          else:
+            frac = (track.xcp_hold_age - R.XCP_R3_HOLD_S) / R.XCP_R3_RAMP_S
+            v_lead_eff = track.xcp_hold_vlead * (1.0 - frac) + v_lead_base * frac
+          a_base = float(track.base_kf.x[R.ACCEL][0]) if track.base_cnt > 0 else 0.0
+          track.kf.set_x([[float(v_lead_eff)], [a_base]])
+          track.update(point.dRel, point.yRel, v_lead_eff - v_ego_now, v_lead_eff,
+                       measured_base, False, count=measured_base)
         track.xcp_hold_age += R.DT_MDL
       else:
         track.xcp_hold_age = -1.0
@@ -430,7 +520,7 @@ class LeadPolicyMixin:
         else lead
         for index, lead in enumerate(output)
       ]
-    if self.xcp_assist and R.XCP_LEAD_POLICY and R.XCP_R3_CAP_OFF:
+    if self.xcp_assist and R.XCP_LEAD_POLICY and R.XCP_R3_CAP_OFF and not R.XCP_ANCHOR_ONLY:
       # R3 cap: in the hold/ramp the published value never ends up LESS closing than the assist-off
       # value; a more-closing off value applies at once. Needs R4's shadow (warmed only while XCP_R4_OFF_FALLBACK
       # is on; with it off _shadow_published stays None and this is a no-op).

@@ -1798,3 +1798,109 @@ def test_snapshot_drops_emptied_slot():
   assert snap["targets"] == [] and snap["tracks_by_op_id"] == {}
   snap = radar_mod._snapshot_from_xcp_radar_msg(SimpleNamespace(targets=[row(4.3, -0.1, 0.26)]), 1)
   assert len(snap["targets"]) == 1 and "47" in snap["tracks_by_op_id"]
+
+
+def test_t1c_low_side_model_far_allows_witnessed_beyond_70m(monkeypatch):
+  # Beyond 70 m, unwitnessed low-side dv=5 m/s stays rejected, while model-witnessed dv=7 m/s is accepted under T1c.
+  pt = _make_point(22, 85.0, 0.1, -1.0, measured=True)
+  tgt_unwitnessed = _target(x=85.0, y=0.1, vx=-6.0)
+  assert _qual(tgt_unwitnessed, pt)[0] is False
+  tgt_far_closing = _target(x=85.0, y=0.1, vx=-8.0)
+  model_leads = [(86.0, -7.0)]
+  assert _qual(tgt_far_closing, pt, model_leads=model_leads)[0] is True
+  monkeypatch.setattr(radar_mod, "XCP_LOW_SIDE_MODEL_FAR", False)
+  assert _qual(tgt_far_closing, pt, model_leads=model_leads)[0] is False
+
+
+def test_t1d_high_side_newborn_requires_young_non_urgent_and_model_witness(monkeypatch):
+  # Newborn non-urgent track (d=45 m, pv=-2.0 -> TTC=22.5 s) with XCP +4.5 m/s faster and model agreeing.
+  pt = _make_point(22, 45.0, 0.1, -2.0, measured=True)
+  tgt = _target(x=45.0, y=0.1, vx=2.5)
+  model_leads = [(45.5, 2.0)]
+  assert _qual(tgt, pt, model_leads=model_leads, track_age_s=1.0)[0] is True
+  # Rejected once track is older than 4 s, without model witness, when urgent (close range or short TTC), or when T1d is off.
+  assert _qual(tgt, pt, model_leads=model_leads, track_age_s=5.0)[0] is False
+  assert _qual(tgt, pt, model_leads=None, track_age_s=1.0)[0] is False
+  pt_close = _make_point(22, 20.0, 0.1, -2.0, measured=True)
+  assert _qual(_target(x=20.0, y=0.1, vx=2.5), pt_close, model_leads=[(20.5, 2.0)], track_age_s=1.0)[0] is False
+  pt_ttc = _make_point(22, 32.0, 0.1, -10.0, measured=True)  # TTC = 3.2 s < 4.0 s
+  assert _qual(_target(x=32.0, y=0.1, vx=-5.5), pt_ttc, model_leads=[(32.5, -6.0)], track_age_s=1.0)[0] is False
+  monkeypatch.setattr(radar_mod, "XCP_HIGH_SIDE_NEWBORN", False)
+  assert _qual(tgt, pt, model_leads=model_leads, track_age_s=1.0)[0] is False
+
+
+def test_anchor_only_toggle_arm_and_candidates(monkeypatch, tmp_path):
+  from openpilot.starpilot.car.honda.xcp_radar_assist import ANCHOR_ONLY_KEY, anchor_only_enabled
+
+  class _FakeParams:
+    def __init__(self, root):
+      self.root = root
+    def get_param_path(self, key):
+      return str(self.root / key)
+
+  params = _FakeParams(tmp_path)
+  assert anchor_only_enabled(params) is False
+  (tmp_path / ANCHOR_ONLY_KEY).write_bytes(b"1")
+  assert anchor_only_enabled(params) is True
+  (tmp_path / ANCHOR_ONLY_KEY).write_bytes(b"0")
+  assert anchor_only_enabled(params) is False
+
+  assert radar_mod.XCP_ANCHOR_ONLY is False
+  radar_mod.arm_anchor_only(True)
+  try:
+    assert radar_mod.XCP_ANCHOR_ONLY is True
+    rd = radar_mod.BoschALeadPolicy.__new__(radar_mod.BoschALeadPolicy)
+    rd.xcp_assist = True
+    rd.v_ego = 20.0
+    t_active = SimpleNamespace(xcp_active=True, xcp_hold_age=-1.0, vLead=22.0)
+    t_hold_ok = SimpleNamespace(xcp_active=False, xcp_hold_age=0.4, vLead=19.0)
+    t_hold_fast = SimpleNamespace(xcp_active=False, xcp_hold_age=0.4, vLead=22.0)
+    t_unanchored = SimpleNamespace(xcp_active=False, xcp_hold_age=-1.0, vLead=18.0)
+    rd.tracks = {1: t_active, 2: t_hold_ok, 3: t_hold_fast, 4: t_unanchored}
+    leads = [SimpleNamespace(prob=0.9, v=[18.0]), SimpleNamespace(prob=0.1, v=[10.0])]
+    # cam_floor = 20 + 18 - 20 + 1.5 = 19.5 -> t_active (active) and t_hold_ok (19.0 <= 19.5) pass; t_hold_fast & t_unanchored filtered out.
+    cands = rd._lead_policy_candidates(leads, 20.0)
+    assert set(cands) == {1, 2}
+    # Without a confident vision lead, only actively XCP-paired tracks remain eligible.
+    low_prob_leads = [SimpleNamespace(prob=0.1, v=[18.0])]
+    assert set(rd._lead_policy_candidates(low_prob_leads, 20.0)) == {1}
+  finally:
+    radar_mod.arm_anchor_only(False)
+  assert radar_mod.XCP_ANCHOR_ONLY is False
+
+
+def test_anchor_only_handoff_and_kinematic_hold(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_ANCHOR_ONLY", True)
+  rd = radar_mod.BoschALeadPolicy.__new__(radar_mod.BoschALeadPolicy)
+  rd.xcp_assist = True
+  rd.v_ego = 20.0
+  rd.tracks = {}
+  radar = SimpleNamespace(kalman_params=_DummyKalman(radar_mod.DT_MDL), v_ego_hist=[20.0])
+  t0 = 100_000_000_000
+  pt = _make_point(7, 30.0, 0.1, -2.0, measured=True)
+  # Seed an existing track with non-zero camera accel in base_kf.
+  tr = radar_mod.Track(7, 18.0, radar.kalman_params)
+  tr.cnt = 5
+  tr.base_cnt = 5
+  tr.base_kf.set_x([[18.0], [-1.8]])
+  rd.tracks[7] = tr
+  # Handoff in anchor-only mode must seed accel = 0.0 (ignoring camera base_kf accel).
+  m = _target(x=31.0, y=0.1, vx=-1.0, kin_upd=t0, kin_chg=t0)
+  tr = rd._lead_policy_update_track(7, pt, radar, t0, {7: m}, tr, 18.0, True, -2.0, 18.0)
+  assert tr.xcp_active is True
+  assert abs(tr.aLeadK) < 1e-6
+  assert abs(tr.dRel - 31.0) < 1e-6
+  # Pairing drop starts a 1.0 s kinematic hold (aLeadK = 0.0, dRel advances kinematically, no ramp into camera).
+  t1 = t0 + 50_000_000
+  pt_drop = _make_point(7, 25.0, 0.1, -5.0, measured=True)
+  tr = rd._lead_policy_update_track(7, pt_drop, radar, t1, {}, tr, 15.0, True, -5.0, 15.0)
+  assert tr.xcp_active is False
+  assert 0.0 < tr.xcp_hold_age < radar_mod.XCP_ANCHOR_HOLD_S
+  assert abs(tr.vLead - 19.0) < 1e-6
+  assert abs(tr.aLeadK) < 1e-6
+  assert abs(tr.dRel - (31.0 + (-1.0) * radar_mod.DT_MDL)) < 1e-6
+  # R3 shadow cap must NOT pull down a held track in anchor-only mode.
+  rd._shadow_published = [{"vRel": -5.0, "vLead": 15.0, "present": True, "radar": True}, None]
+  lead_out = [{"vRel": -1.0, "vLead": 19.0, "present": True, "radar": True}, {"present": False}]
+  applied = rd._lead_policy_apply_shadow(lead_out, [tr, None])
+  assert applied[0]["vRel"] == -1.0

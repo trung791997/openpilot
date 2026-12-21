@@ -429,12 +429,22 @@ XCP_VOTE_INPATH_Y_M = 1.2           # in-path gate on the XCP row yRel (m)
 XCP_VOTE_RESEED_S = 1.0             # the re-seed window after first_seen_ns (s)
 # Our lead policy (R1-R6 speed rules, lead tweaks, Bosch hold, early confirm, lead vote): armed only when radard reads the
 # XCP Lead Policy (Alpha) setting on at start-up (arm_lead_policy). False = the upstream XCP assist exactly, whatever the flags above say.
+XCP_LOW_SIDE_MODEL_FAR = True       # T1c: allow T1b model-witnessed low-side pairing beyond XCP_LOW_SIDE_MAX_D_M
+XCP_HIGH_SIDE_NEWBORN = True        # T1d: allow model-witnessed high-side pairing on newborn non-urgent tracks
 XCP_LEAD_POLICY: bool = False
+XCP_ANCHOR_ONLY: bool = False       # Alpha toggle: only XCP-anchored tracks (or 1 s bounded hold) enter get_lead
+XCP_ANCHOR_HOLD_S = 1.0
+XCP_ANCHOR_HOLD_CAM_DV_MPS = 1.5
 
 
 def arm_lead_policy(on: bool) -> None:
   global XCP_LEAD_POLICY
   XCP_LEAD_POLICY = bool(on)
+
+
+def arm_anchor_only(on: bool) -> None:
+  global XCP_ANCHOR_ONLY
+  XCP_ANCHOR_ONLY = bool(on)
 
 
 def _xcp_target_qualifies(t: dict[str, Any], point, v_ego: float, **kw) -> tuple[bool, float]:
@@ -457,6 +467,7 @@ def _xcp_qualifies(
   pure_off: bool = False,
   prev_v: float | None = None,
   model_leads: list[tuple[float, float]] | None = None,
+  track_age_s: float | None = None,
 ) -> tuple[bool, float]:
   """Check XCP Array B assist gates, lateral validity, track ID, and range/velocity consistency."""
   if t.get("stage") != "measured":
@@ -493,15 +504,7 @@ def _xcp_qualifies(
   pd = float(point.dRel)
   py = float(point.yRel)
   pv = float(point.vRel)
-  low_side_dv = XCP_LOW_SIDE_MAX_DV_MPS if (XCP_LEAD_POLICY and XCP_LEAD_TWEAKS and not pure_off and pd <= XCP_LOW_SIDE_MAX_D_M) else 0.0
-  if low_side_dv > 0.0 and XCP_LOW_SIDE_MODEL_MAX_DV_MPS > low_side_dv and model_leads and xv < pv - low_side_dv:
-    # T1b: XCP reads far more closing than the list point; allow it only when a confident model lead near the XCP range also reads more
-    # closing than the list point and XCP does not read much more closing than that model lead (never adds a pairing that adds less closing)
-    tol_d = max(10.0, XCP_LOW_SIDE_MODEL_D_FRAC * xd)
-    for md, mv in model_leads:
-      if abs(md - xd) <= tol_d and mv <= pv - XCP_LOW_SIDE_MODEL_MARGIN_MPS and xv >= mv - XCP_LOW_SIDE_MODEL_XCP_TOL_MPS:
-        low_side_dv = XCP_LOW_SIDE_MODEL_MAX_DV_MPS
-        break
+  low_side_dv, high_side_dv = _lead_policy._xcp_dv_bounds(pd, xd, pv, xv, pure_off, model_leads, track_age_s)
   dy = abs(xy - py)
   # already locked on this target: exit thresholds (hysteresis, entry thresholds unchanged). hyst_release=None: instant camera-point release (>5 m nearer);
   # the caller (RadarD.update_tracks) passes the persistent camera/vision release decision instead
@@ -535,7 +538,9 @@ def _xcp_qualifies(
     far_ok = (
       XCP_R2_FAR_CLUSTER
       and XCP_R2_FAR_LO_M <= dd_cam <= XCP_R2_FAR_HI_M
-      and (abs(xv - (pv if prev_v is None else prev_v)) <= XCP_R2_FAR_MAX_DV or (low_side_dv > 0.0 and 0.0 < (pv - xv) <= low_side_dv))
+      and (abs(xv - (pv if prev_v is None else prev_v)) <= XCP_R2_FAR_MAX_DV
+           or (low_side_dv > 0.0 and 0.0 < (pv - xv) <= low_side_dv)
+           or (high_side_dv > 0.0 and 0.0 < (xv - pv) <= high_side_dv))
     )
     if not (near_ok or far_ok):
       return False, math.inf
@@ -594,7 +599,7 @@ def _xcp_qualifies(
       return False, math.inf
   elif glitch:
     pass
-  elif dv > (low_side_dv if (low_side_dv > 0.0 and xv < pv) else XCP_ASSIST_MAX_DV_MPS):
+  elif dv > (low_side_dv if (low_side_dv > 0.0 and xv < pv) else (high_side_dv if (high_side_dv > 0.0 and xv > pv) else XCP_ASSIST_MAX_DV_MPS)):
     return False, math.inf
   return True, dd * dd + (2.0 * dy) ** 2 + (0.5 * dv) ** 2
 
@@ -726,6 +731,7 @@ class Track:
     self.xcp_kin_sig: Any = None
     self.xcp_v_lead: float = float(v_lead)
     self.xcp_hold_vlead: float = float(v_lead)   # R3: the radar ground speed held after pairing loss
+    self.xcp_hold_d: float = 0.0                 # Anchor-only: kinematic dRel held after pairing loss
     self.xcp_hold_age: float = -1.0              # R3: s since pairing loss; -1 = not in a hold
     self.xcp_speed_applied: bool = False         # this cycle the radar dictated the published speed
     self.xcp_publishing_fallback: bool = False   # this cycle the published speed is the camera fallback
@@ -1687,6 +1693,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
     vision_ds: list[float] | None = None,
     prev_vs: dict[int, float] | None = None,
     model_leads: list[tuple[float, float]] | None = None,
+    track_ages: dict[int, float] | None = None,
   ) -> dict[int, dict[str, Any]]:
     if xcp_snapshot is None or not points:
       return {}
@@ -1723,7 +1730,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
           t, point, v_ego, locked_slot_key=locked_sk, dv_grace=bool(dv_grace_ids) and identifier in dv_grace_ids,
           hyst_release=None if release_ids is None else identifier in release_ids,
           refuse_key=refuse_keys.get(identifier) if refuse_keys else None, prev_v=prev_vs.get(identifier) if prev_vs else None,
-          model_leads=model_leads,
+          model_leads=model_leads, track_age_s=track_ages.get(identifier) if track_ages else None,
         )
         if (
           not ok
@@ -1885,6 +1892,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
         points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys, dv_grace_ids=dv_grace_ids, release_ids=release_ids,
         refuse_keys=refuse_keys, link_keep_ids=link_keep_ids, vision_ds=vision_ds,
         prev_vs=self._lead_policy_prev_vs(), model_leads=model_leads,
+        track_ages=self._lead_policy_track_ages(points, now_ns),
       )
       if xcp_snapshot is not None
       else {}
@@ -2046,11 +2054,12 @@ class BoschALeadPolicy(LeadPolicyMixin):
     for index in range(2):
       self._update_honda_bosch_a_preferred_staleness(index, leads[index], radar.lead_prob_filters[index].x)
       self.camera_ranges[index].append(float(leads[index].x[0]) if leads[index].prob >= CAMERA_PROB_MIN else math.nan)
+    lead_candidates = self._lead_policy_candidates(leads, model_v_ego)
     output = [
       get_lead(
         self.v_ego,
         self.ready,
-        self.tracks,
+        lead_candidates,
         leads[index],
         model_v_ego,
         self.starpilot_toggles,

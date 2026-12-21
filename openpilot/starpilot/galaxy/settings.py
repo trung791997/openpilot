@@ -586,6 +586,9 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
   if key == "HondaXcpLeadPolicy":
     return (f"Turn {request.value} XCP Lead Policy (Alpha)? Adds the Accord-tuned lead rules on top of XCP Radar Assist "
             + "(needs it on). Applies on the next drive.")
+  if key == "HondaXcpAnchorOnly":
+    return (f"Turn {request.value} XCP Anchor-Only Mode (Alpha)? Limits radar lead selection to XCP-anchored tracks on top of "
+            + "XCP Radar Assist and XCP Lead Policy (needs both on). Applies on the next drive.")
   if key in ("CustomCruise", "CustomCruiseLong"):
     if row.capability and row.capability[0] == "toyota":
       return f"Save {row.label.lower()} as {request.value}? Toyota cruise preferences refresh while this compatible drive is active."

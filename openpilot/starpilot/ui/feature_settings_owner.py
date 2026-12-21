@@ -101,7 +101,11 @@ from openpilot.starpilot.ui.preap_radar_feature import PreAPRadarFeature, KEYS a
 from openpilot.starpilot.ui.gm_tune_feature import GmTuneFeature, GmTruckFeature, GmEvPresetFeature
 from openpilot.starpilot.car.gm.tune_preferences import KEY as GM_TUNE_KEY
 from openpilot.starpilot.car.gm.radar_recovery import KEY as RADAR_RECOVERY_KEY
-from openpilot.starpilot.car.honda.xcp_radar_assist import KEY as XCP_RADAR_ASSIST_KEY, LEAD_POLICY_KEY as XCP_LEAD_POLICY_KEY
+from openpilot.starpilot.car.honda.xcp_radar_assist import (
+  ANCHOR_ONLY_KEY as XCP_ANCHOR_ONLY_KEY,
+  KEY as XCP_RADAR_ASSIST_KEY,
+  LEAD_POLICY_KEY as XCP_LEAD_POLICY_KEY,
+)
 from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature
 from openpilot.starpilot.ui.volt_radar_feature import VoltRadarFeature
 from openpilot.starpilot.ui.panda_wake_feature import PandaWakeFeature
@@ -1722,7 +1726,7 @@ class FeatureSettingsOwner:
       return self.panda_wake.apply(request)
     if key == RADAR_RECOVERY_KEY:
       return self.volt_radar.apply(request)
-    if key in (XCP_RADAR_ASSIST_KEY, XCP_LEAD_POLICY_KEY):
+    if key in (XCP_RADAR_ASSIST_KEY, XCP_LEAD_POLICY_KEY, XCP_ANCHOR_ONLY_KEY):
       return self.honda_xcp_radar.apply(request)
     if key == "EVTuning":
       return self.gm_ev_preset.apply(request)
