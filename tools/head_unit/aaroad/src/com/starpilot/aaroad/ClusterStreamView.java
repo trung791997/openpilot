@@ -52,7 +52,9 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
   private ByteBuffer[] inputBuffers;
   private final MediaCodec.BufferInfo drainInfo = new MediaCodec.BufferInfo();
   private long renderedFrames;
+  private long fedPackets;
   private int idleDrainTicks;
+  private boolean preferSwDecoder = true; // Tegra 3 VDE (OMX.Nvidia.h264.decode) is held by AA 800x480; SW handles 576x192 cleanly
   private byte[] cachedSps;
   private byte[] cachedPps;
   private byte[] activeSps;
@@ -351,9 +353,16 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
           inBuf.put(data, 0, len);
           long ptsUs = System.nanoTime() / 1000L;
           c.queueInputBuffer(inIdx, 0, len, ptsUs, 0);
+          fedPackets++;
         }
       }
       drainOutputsOnCodecThread();
+      if (renderedFrames == 0 && fedPackets == 15) {
+        Xlog.log("aaroad: cstream decoder stalled (0 frames after 15 pkts), switching decoder");
+        preferSwDecoder = !preferSwDecoder;
+        releaseDecoderOnCodecThread();
+        return;
+      }
       idleDrainTicks = 0;
       codecHandler.removeCallbacks(drainTick);
       codecHandler.postDelayed(drainTick, 8);
@@ -384,21 +393,23 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     fmt.setByteBuffer("csd-1", ByteBuffer.wrap(cachedPps));
 
     MediaCodec c = null;
-    String name = "OMX.Nvidia.h264.decode";
+    String primary = preferSwDecoder ? "OMX.google.h264.decoder" : "OMX.Nvidia.h264.decode";
+    String fallback = preferSwDecoder ? "OMX.Nvidia.h264.decode" : "OMX.google.h264.decoder";
+    String name = primary;
     try {
-      c = MediaCodec.createByCodecName(name);
+      c = MediaCodec.createByCodecName(primary);
       c.configure(fmt, surf, null, 0);
       c.start();
-    } catch (Throwable hwErr) {
-      Xlog.log("aaroad: cstream HW decode failed (" + hwErr + "), trying default AVC");
+    } catch (Throwable err1) {
+      Xlog.log("aaroad: cstream " + primary + " failed (" + err1 + "), trying " + fallback);
       if (c != null) try { c.release(); } catch (Throwable ignored) {}
       try {
-        name = "video/avc";
-        c = MediaCodec.createDecoderByType("video/avc");
+        name = fallback;
+        c = MediaCodec.createByCodecName(fallback);
         c.configure(fmt, surf, null, 0);
         c.start();
-      } catch (Throwable swErr) {
-        Xlog.log("aaroad: cstream AVC init failed: " + swErr);
+      } catch (Throwable err2) {
+        Xlog.log("aaroad: cstream AVC init failed: " + err2);
         if (c != null) try { c.release(); } catch (Throwable ignored) {}
         return false;
       }
@@ -409,6 +420,7 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     activePps = cachedPps.clone();
     inputBuffers = c.getInputBuffers();
     renderedFrames = 0;
+    fedPackets = 0;
     idleDrainTicks = 0;
     Xlog.log("aaroad: cstream H264 decoder started (" + name + " " + VIDEO_W + "x" + VIDEO_H + ")");
     return true;
