@@ -1909,3 +1909,81 @@ def test_anchor_only_handoff_and_kinematic_hold(monkeypatch):
   lead_out = [{"vRel": -1.0, "vLead": 19.0, "present": True, "radar": True}, {"present": False}]
   applied = rd._lead_policy_apply_shadow(lead_out, [tr, None])
   assert applied[0]["vRel"] == -1.0
+
+
+def test_anchor_only_stale_bit14_and_coasting_grace(monkeypatch):
+  pt = _make_point(14, 45.0, 0.1, -2.0, measured=True)
+  locked_key = (18, 100)
+  # Stale with bit 14 set (0xe240) and kin_age=250 ms: rejected when anchor-only is off, accepted when on.
+  tgt_stale = {**_target(x=45.5, y=0.1, vx=-2.1, slot=18, rtid=100, op=14, stage="stale", kin_age=250.0), "flags": 0xE240}
+  assert _qual(tgt_stale, pt)[0] is False
+  monkeypatch.setattr(radar_mod, "XCP_ANCHOR_ONLY", True)
+  assert _qual(tgt_stale, pt)[0] is True
+  # Exceeding 300 ms or clearing bit 14 still rejects.
+  assert _qual({**_target(x=45.5, y=0.1, vx=-2.1, slot=18, rtid=100, op=14, stage="stale", kin_age=320.0), "flags": 0xE240}, pt)[0] is False
+  assert _qual({**_target(x=45.5, y=0.1, vx=-2.1, slot=18, rtid=100, op=14, stage="stale", kin_age=250.0), "flags": 0xA240}, pt)[0] is False
+  # Coasting (0xb040): never acquired unlocked, bridged <=0.35 s when locked, dropped >0.35 s.
+  tgt_coast = {**_target(x=45.5, y=0.1, vx=-2.1, slot=18, rtid=100, op=14, stage="coasting", kin_age=20.0), "flags": 0xB040}
+  assert _qual(tgt_coast, pt, locked_slot_key=None, coast_elapsed_s=0.0)[0] is False
+  assert _qual(tgt_coast, pt, locked_slot_key=locked_key, coast_elapsed_s=0.20)[0] is True
+  assert _qual(tgt_coast, pt, locked_slot_key=locked_key, coast_elapsed_s=0.40)[0] is False
+  # Snapshot parser preserves stale/coasting under anchor-only (non-ghost, latUpdatedNs > 0) while keeping tracks_by_op_id measured-only.
+  row = SimpleNamespace(
+    slot=18, radarTrackId=100, age=10, stage="coasting", ghost=False, flags=0xB040, latUpdatedNs=1, opTrackId=14,
+    dRelM=45.5, yRelM=0.1, vRelMps=-2.1, axMps2=0.0, kinAgeMs=20.0, kinUpdatedNs=1, kinChangedNs=1, kinValueChanges=3, trustAccel=False,
+  )
+  snap = radar_mod._snapshot_from_xcp_radar_msg(SimpleNamespace(targets=[row]), 1)
+  assert len(snap["targets"]) == 1 and snap["tracks_by_op_id"] == {}
+
+
+def test_anchor_only_native_xcp_track_lifecycle(monkeypatch):
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  monkeypatch.setattr(radar_mod, "XCP_ANCHOR_ONLY", True)
+  rd = radar_mod.BoschALeadPolicy.__new__(radar_mod.BoschALeadPolicy)
+  rd.xcp_assist = True
+  rd.v_ego = 20.0
+  rd.tracks = {}
+  radar = SimpleNamespace(kalman_params=_DummyKalman(radar_mod.DT_MDL), v_ego_hist=[20.0])
+  t0 = 100_000_000_000
+
+  # Start with a camera-bank track (tid=14) anchored to slot 18.
+  pt = _make_point(14, 40.0, 0.2, -3.0, measured=True)
+  m = _target(x=40.5, y=0.1, vx=-3.0, slot=18, rtid=100, op=14, kin_upd=t0, kin_chg=t0, kin_age=10.0)
+  tr_cam = rd._lead_policy_update_track(14, pt, radar, t0, {14: m}, None, 17.0, True, -3.0, 17.0)
+  assert tr_cam.xcp_active is True
+
+  # Next cycle: camera bank drifts away (unmatched -> enters hold), while XCP slot 18 is still measured.
+  t1 = t0 + 50_000_000
+  prev_slots = rd._lead_policy_capture_prev_slots()
+  pt_drift = _make_point(14, 33.0, 0.2, 0.2, measured=True)
+  rd._lead_policy_update_track(14, pt_drift, radar, t1, {}, tr_cam, 20.2, True, 0.2, 20.2)
+  m1 = _target(x=40.3, y=0.1, vx=-3.2, slot=18, rtid=100, op=14, kin_upd=t1, kin_chg=t1, kin_age=12.0)
+  rd._lead_policy_sync_native_xcp_tracks({"targets": [m1]}, {}, radar, t1, prev_slots)
+
+  native_id = lp.XCP_NATIVE_TRACK_ID_BASE + 18
+  assert native_id in rd.tracks
+  assert rd.tracks[native_id].xcp_active is True
+  assert abs(rd.tracks[native_id].dRel - 40.3) < 1e-6
+  assert abs(rd.tracks[native_id].vRel - (-3.2)) < 1e-6
+  # Stale hold on tid=14 must be cleared so only the native track is exposed in candidates.
+  assert rd.tracks[14].xcp_hold_age < 0.0
+  leads = [SimpleNamespace(prob=0.9, v=[17.0])]
+  assert set(rd._lead_policy_candidates(leads, 20.0)) == {native_id}
+
+  # When XCP drops slot 18, native track enters kinematic hold and is pruned after XCP_ANCHOR_HOLD_S.
+  t2 = t1 + 50_000_000
+  prev_slots = rd._lead_policy_capture_prev_slots()
+  rd._lead_policy_sync_native_xcp_tracks({"targets": []}, {}, radar, t2, prev_slots)
+  assert native_id in rd.tracks and rd.tracks[native_id].xcp_active is False and rd.tracks[native_id].xcp_hold_age > 0.0
+  for step in range(25):
+    rd._lead_policy_sync_native_xcp_tracks({"targets": []}, {}, radar, t2 + (step + 1) * 50_000_000, {})
+  assert native_id not in rd.tracks
+
+  # When camera bank re-acquires slot 18, native track is immediately removed (no duplicates).
+  t3 = t2 + 2_000_000_000
+  m3 = _target(x=35.0, y=0.1, vx=-2.0, slot=18, rtid=100, op=14, kin_upd=t3, kin_chg=t3, kin_age=10.0)
+  rd._lead_policy_sync_native_xcp_tracks({"targets": [m3]}, {}, radar, t3, {})
+  assert native_id in rd.tracks
+  rd._lead_policy_sync_native_xcp_tracks({"targets": [m3]}, {14: m3}, radar, t3 + 50_000_000, {})
+  assert native_id not in rd.tracks

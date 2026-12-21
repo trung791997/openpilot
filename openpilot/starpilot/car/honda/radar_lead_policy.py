@@ -24,6 +24,59 @@ XCP_HIGH_SIDE_NEWBORN_MAX_DV_MPS = 6.0
 XCP_HIGH_SIDE_URGENT_D_M = 30.0
 XCP_HIGH_SIDE_URGENT_TTC_S = 4.0
 
+# Anchor-only native XCP tracks and short stale/coasting grace (eliminates cam-bank drift/drop bounces).
+XCP_NATIVE_TRACK_ID_BASE = 10000
+XCP_ANCHOR_MAX_KIN_AGE_MS = 300.0   # matches XCP_R1_FRESH_MAX_S (0.3 s) for measured/stale(bit 14) poll jitter
+XCP_ANCHOR_COAST_GRACE_S = 0.35     # brief coasting hysteresis for already-locked tracks only
+XCP_MEASURED_FLAG_BIT = 0x4000
+
+
+def _xcp_anchor_stage_kin_ok(t: dict[str, Any], *, is_locked: bool = False, coast_elapsed_s: float = 0.0) -> bool:
+  """Anchor-only stage + kinematic-age check: accepts measured, fresh bit-14 stale blips (<=300 ms),
+  and brief coasting blips (<=0.35 s) on already-locked tracks."""
+  stage = str(t.get("stage", ""))
+  try:
+    kin_age_ms = float(t.get("kin_age_ms", 9999.0))
+    flags = int(t.get("flags", 0))
+  except (TypeError, ValueError):
+    return False
+  if not R.math.isfinite(kin_age_ms) or kin_age_ms > XCP_ANCHOR_MAX_KIN_AGE_MS:
+    return False
+  if stage == "measured":
+    return True
+  if stage == "stale" and (flags & XCP_MEASURED_FLAG_BIT) != 0:
+    return True
+  if stage == "coasting" and is_locked and coast_elapsed_s <= XCP_ANCHOR_COAST_GRACE_S:
+    return True
+  return False
+
+
+def _xcp_anchor_native_qualifies(t: dict[str, Any], *, is_locked: bool = False, coast_elapsed_s: float = 0.0) -> bool:
+  """Check if an unhosted XCP target qualifies as a native Anchor-Only track."""
+  if not _xcp_anchor_stage_kin_ok(t, is_locked=is_locked, coast_elapsed_s=coast_elapsed_s):
+    return False
+  if "lat_valid" in t and not bool(t.get("lat_valid")):
+    return False
+  if "lat_updated_ns" in t and int(t.get("lat_updated_ns") or 0) <= 0:
+    return False
+  if "yRel_m" not in t or t.get("yRel_m") is None:
+    return False
+  try:
+    flags = int(t.get("flags", 0))
+    age = int(t.get("age", 0))
+    xd = float(t["dRel_m"])
+    xy = float(t["yRel_m"])
+    xv = float(t["vRel_mps"])
+  except (KeyError, TypeError, ValueError):
+    return False
+  if not (R.math.isfinite(xd) and R.math.isfinite(xy) and R.math.isfinite(xv)) or xd <= 0.0:
+    return False
+  if "lat_valid" not in t and "lat_updated_ns" not in t and xy == 0.0:
+    return False
+  if bool(t.get("ghost", False)) or (flags & 0x0020) != 0:
+    return False
+  return age >= R.XCP_ASSIST_MIN_AGE
+
 
 def _xcp_dv_bounds(
   pd: float,
@@ -421,11 +474,17 @@ class LeadPolicyMixin:
         track.update(d_pub, point.yRel, v_rel_hold, v_lead_hold, measured_base, False, count=measured_base, hist_d_rel=point.dRel)
       track.xcp_speed_applied = True
       track.xcp_hold_age = -1.0
+      if str(xcp_match.get("stage", "")) == "coasting":
+        if track.xcp_coast_since_ns == 0:
+          track.xcp_coast_since_ns = now_ns
+      else:
+        track.xcp_coast_since_ns = 0
       a_base = float(track.base_kf.x[R.ACCEL][0]) if track.base_cnt > 0 else 0.0
       if a_base > -2.0 and track.aLeadK <= -2.0:
         track.aLeadK = R.XCP_ASSIST_LATCH_GUARD_ACCEL
     else:
       just_lost = track.xcp_active
+      track.xcp_coast_since_ns = 0
       hold_enabled = R.XCP_ANCHOR_ONLY or R.XCP_R3_HOLD
       if hold_enabled and just_lost:
         # R3 / Anchor-only: pairing just dropped; start the hold from the last radar ground speed and range
@@ -483,6 +542,188 @@ class LeadPolicyMixin:
           track.last_xcp_match = None
           track.update(point.dRel, point.yRel, vote_vrel, vote_vlead_base, measured_base, measured_base)
     return track
+
+  def _lead_policy_coast_elapsed_map(self, now_ns: int) -> dict[int, float]:
+    """Elapsed coasting time (s) per active track for Anchor-Only coasting hysteresis."""
+    if not (self.xcp_assist and R.XCP_LEAD_POLICY and R.XCP_ANCHOR_ONLY):
+      return {}
+    out: dict[int, float] = {}
+    for ident, tr in self.tracks.items():
+      if tr.xcp_active and tr.xcp_coast_since_ns > 0 and now_ns > tr.xcp_coast_since_ns:
+        out[ident] = (now_ns - tr.xcp_coast_since_ns) * 1e-9
+    return out
+
+  def _lead_policy_capture_prev_slots(self) -> dict[tuple[Any, Any], tuple[int, float, float, int]]:
+    """Snapshot active slot_key -> (owner_id, xcp_v_lead, aLeadK, coast_since_ns) before camera-bank updates."""
+    if not (self.xcp_assist and R.XCP_LEAD_POLICY and R.XCP_ANCHOR_ONLY):
+      return {}
+    out: dict[tuple[Any, Any], tuple[int, float, float, int]] = {}
+    for ident, tr in self.tracks.items():
+      if tr.xcp_active and tr.xcp_slot_key is not None:
+        out[tr.xcp_slot_key] = (ident, float(tr.xcp_v_lead), float(tr.aLeadK), int(tr.xcp_coast_since_ns))
+    return out
+
+  def _lead_policy_sync_native_xcp_tracks(
+    self,
+    xcp_snapshot: dict[str, Any] | None,
+    matches: dict[int, dict[str, Any]],
+    radar,
+    now_ns: int,
+    prev_slot_state: dict[tuple[Any, Any], tuple[int, float, float, int]],
+  ) -> None:
+    """Anchor-only native XCP tracks: promote unhosted XCP targets directly into self.tracks so
+    camera-bank drops or dRel/vRel drift cannot force a vision fallback while XCP is healthy."""
+    if not (self.xcp_assist and R.XCP_LEAD_POLICY and R.XCP_ANCHOR_ONLY):
+      for ident in [k for k in self.tracks if k >= XCP_NATIVE_TRACK_ID_BASE]:
+        del self.tracks[ident]
+      return
+    matched_slots: set[int] = set()
+    for m in matches.values():
+      slot_raw = m.get("slot")
+      if slot_raw is not None:
+        try:
+          matched_slots.add(int(slot_raw))
+        except (TypeError, ValueError):
+          pass
+    v_ego_now = float(radar.v_ego_hist[0])
+    active_native_ids: set[int] = set()
+    if xcp_snapshot is not None:
+      for t in xcp_snapshot.get("targets") or ():
+        if not isinstance(t, dict) or t.get("slot") is None:
+          continue
+        try:
+          slot = int(t["slot"])
+        except (TypeError, ValueError):
+          continue
+        if slot < 0 or slot in matched_slots:
+          continue
+        slot_key = (slot, t.get("rtid", t.get("radar_track_id")))
+        native_id = XCP_NATIVE_TRACK_ID_BASE + slot
+        existing = self.tracks.get(native_id)
+        prev_info = prev_slot_state.get(slot_key)
+        is_locked = (existing is not None and existing.xcp_active and existing.xcp_slot_key == slot_key) or (prev_info is not None)
+        coast_since = 0
+        if existing is not None and existing.xcp_active and existing.xcp_slot_key == slot_key:
+          coast_since = existing.xcp_coast_since_ns
+        elif prev_info is not None:
+          coast_since = prev_info[3]
+        coast_elapsed_s = max(0.0, (now_ns - coast_since) * 1e-9) if (coast_since > 0 and now_ns > coast_since) else 0.0
+        if not _xcp_anchor_native_qualifies(t, is_locked=is_locked, coast_elapsed_s=coast_elapsed_s):
+          continue
+        if R.XCP_R1_FRESH_ONLY and not _xcp_velocity_fresh(t, now_ns):
+          continue
+        v_rel_raw = float(t["vRel_mps"])
+        v_lead_raw = v_rel_raw + v_ego_now
+        if R.XCP_LEAD_TWEAKS and R.XCP_LEAD_SPEED_FLOOR and v_lead_raw < 0.0 and v_ego_now >= XCP_LEAD_SPEED_FLOOR_MIN_V_EGO_MPS:
+          v_lead_raw = 0.0
+          v_rel_raw = -v_ego_now
+        d_pub = float(t["dRel_m"])
+        y_pub = float(t["yRel_m"])
+        if existing is None:
+          seed_v = prev_info[1] if prev_info is not None else v_lead_raw
+          seed_a = prev_info[2] if prev_info is not None else 0.0
+          existing = R.Track(native_id, seed_v, radar.kalman_params)
+          existing.first_seen_ns = now_ns
+          if prev_info is not None:
+            existing.xcp_var_kf.reset(seed_v, seed_a)
+            existing.kf.set_x([[float(seed_v)], [float(seed_a)]])
+            existing.cnt = 1
+          self.tracks[native_id] = existing
+        track = existing
+        # Clear any stale hold on a camera-bank track that previously owned this exact slot to prevent duplicates.
+        if prev_info is not None and prev_info[0] != native_id:
+          prev_tr = self.tracks.get(prev_info[0])
+          if prev_tr is not None and not prev_tr.xcp_active:
+            prev_tr.xcp_hold_age = -1.0
+        kin_poll_ts_int = R._parse_ns_int(t.get("kin_updated_ns"))
+        kin_chg_ts_int = R._parse_ns_int(t.get("kin_changed_ns"))
+        kin_ts_int = kin_chg_ts_int if kin_chg_ts_int > 0 else kin_poll_ts_int
+        kin_sig = (
+          (slot_key, kin_chg_ts_int)
+          if kin_chg_ts_int > 0
+          else (slot_key, t.get("dRel_m"), t.get("vRel_mps"), t.get("ax_mps2"))
+        )
+        handoff = (not track.xcp_active) or (track.xcp_slot_key != slot_key)
+        flat_heartbeat = (
+          not handoff
+          and kin_sig == track.xcp_kin_sig
+          and kin_poll_ts_int > 0
+          and track.xcp_last_kin_ts_ns > 0
+          and (kin_poll_ts_int - track.xcp_last_kin_ts_ns) >= int(R.XCP_ASSIST_KF_MAX_DT_S * 1e9)
+        )
+        track.cam_vrel = v_rel_raw
+        track.xcp_publishing_fallback = False
+        if handoff:
+          init_a = prev_info[2] if prev_info is not None else 0.0
+          track.xcp_var_kf.reset(v_lead_raw, init_a)
+          track.kf.set_x([[float(v_lead_raw)], [float(init_a)]])
+          track.xcp_slot_key = slot_key
+          track.xcp_kin_sig = kin_sig
+          track.xcp_last_kin_ts_ns = max(kin_poll_ts_int, kin_ts_int)
+          track.xcp_v_lead = float(v_lead_raw)
+          track.xcp_active = True
+          track.xcp_lock_ns = now_ns
+          track.last_xcp_match = t
+          track.update(d_pub, y_pub, v_rel_raw, v_lead_raw, True, False, count=True, hist_d_rel=d_pub)
+          if track.cnt == 0:
+            track.cnt = 1
+        elif kin_sig != track.xcp_kin_sig or flat_heartbeat:
+          step_ts_int = kin_poll_ts_int if flat_heartbeat else kin_ts_int
+          if step_ts_int > 0 and track.xcp_last_kin_ts_ns > 0 and step_ts_int > track.xcp_last_kin_ts_ns:
+            dt_real = max(
+              R.XCP_ASSIST_KF_MIN_DT_S,
+              min(R.XCP_ASSIST_KF_MAX_DT_S, (step_ts_int - track.xcp_last_kin_ts_ns) * 1e-9),
+            )
+          else:
+            dt_real = R.DT_MDL
+          max_neg_step = max(
+            R.XCP_ASSIST_MAX_STEP_DV_MPS,
+            min(R.XCP_ASSIST_MAX_STEP_DV_CAP_MPS, R.XCP_ASSIST_MAX_STEP_DECEL_MPS2 * dt_real),
+          )
+          vk, ak = track.xcp_var_kf.update(v_lead_raw, dt_real, max_neg_step=max_neg_step)
+          track.xcp_kin_sig = kin_sig
+          track.xcp_last_kin_ts_ns = step_ts_int
+          track.xcp_v_lead = float(v_lead_raw)
+          track.xcp_active = True
+          track.last_xcp_match = t
+          track.update(d_pub, y_pub, v_rel_raw, v_lead_raw, True, True, xcp_kf_state=(vk, ak), count=True, hist_d_rel=d_pub)
+        else:
+          v_lead_hold = float(track.xcp_v_lead)
+          v_rel_hold = v_lead_hold - v_ego_now
+          track.xcp_active = True
+          track.last_xcp_match = t
+          track.update(d_pub, y_pub, v_rel_hold, v_lead_hold, True, False, count=True, hist_d_rel=d_pub)
+        track.xcp_speed_applied = True
+        track.xcp_hold_age = -1.0
+        if str(t.get("stage", "")) == "coasting":
+          track.xcp_coast_since_ns = coast_since if coast_since > 0 else now_ns
+        else:
+          track.xcp_coast_since_ns = 0
+        active_native_ids.add(native_id)
+    for ident in [k for k in self.tracks if k >= XCP_NATIVE_TRACK_ID_BASE and k not in active_native_ids]:
+      slot = ident - XCP_NATIVE_TRACK_ID_BASE
+      if slot in matched_slots:
+        del self.tracks[ident]
+        continue
+      tr = self.tracks[ident]
+      tr.xcp_coast_since_ns = 0
+      if tr.xcp_active:
+        tr.xcp_hold_vlead = float(tr.xcp_v_lead)
+        tr.xcp_hold_d = float(tr.dRel)
+        tr.xcp_hold_age = 0.0
+        tr.xcp_active = False
+        tr.last_xcp_match = None
+        tr.xcp_slot_key = None
+        tr.xcp_kin_sig = None
+        tr.xcp_last_kin_ts_ns = 0
+      if 0.0 <= tr.xcp_hold_age < R.XCP_ANCHOR_HOLD_S:
+        v_lead_eff = tr.xcp_hold_vlead
+        tr.xcp_hold_d = max(0.0, tr.xcp_hold_d + (v_lead_eff - v_ego_now) * R.DT_MDL)
+        tr.kf.set_x([[float(v_lead_eff)], [0.0]])
+        tr.update(tr.xcp_hold_d, tr.yRel, v_lead_eff - v_ego_now, v_lead_eff, False, False, count=False, hist_d_rel=tr.xcp_hold_d)
+        tr.xcp_hold_age += R.DT_MDL
+      else:
+        del self.tracks[ident]
 
   def _lead_policy_warm_shadow(self, output, lead_tracks, lead_probs, leads, model_v_ego):
     # R4: run the shadow witness/slow-bound on the raw-camera lead every cycle so their state stays

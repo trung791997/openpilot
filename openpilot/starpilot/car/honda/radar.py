@@ -309,7 +309,9 @@ def _snapshot_from_xcp_radar_msg(x: Any, snap_ts_ns: int) -> dict[str, Any]:
   tracks_by_op_id: dict[str, dict[str, Any]] = {}
   shm_targets: list[dict[str, Any]] = []
   for s in getattr(x, "targets", ()) or ():
-    if str(s.stage) != "measured" or bool(s.ghost) or int(s.latUpdatedNs) <= 0:
+    stage_s = str(s.stage)
+    stage_ok = stage_s in ("measured", "stale", "coasting") if XCP_ANCHOR_ONLY else (stage_s == "measured")
+    if not stage_ok or bool(s.ghost) or int(s.latUpdatedNs) <= 0:
       continue
     # An emptied radar slot (range, speed and accel all exactly zero) is not a target; the logger drops these too.
     if float(s.dRelM) == 0.0 and float(s.vRelMps) == 0.0 and float(s.axMps2) == 0.0:
@@ -320,7 +322,7 @@ def _snapshot_from_xcp_radar_msg(x: Any, snap_ts_ns: int) -> dict[str, Any]:
       "slot": int(s.slot),
       "rtid": int(s.radarTrackId),
       "age": int(s.age),
-      "stage": str(s.stage),
+      "stage": stage_s,
       "ghost": bool(s.ghost),
       "flags": int(s.flags),
       "dRel_m": float(s.dRelM),
@@ -336,7 +338,7 @@ def _snapshot_from_xcp_radar_msg(x: Any, snap_ts_ns: int) -> dict[str, Any]:
       "op_track_id": op_tid,
     }
     shm_targets.append(entry)
-    if op_tid is not None:
+    if op_tid is not None and stage_s == "measured":
       tracks_by_op_id[str(op_tid)] = {k: v for k, v in entry.items() if k != "op_track_id"}
   return {
     "mono_ns": int(snap_ts_ns),
@@ -468,9 +470,15 @@ def _xcp_qualifies(
   prev_v: float | None = None,
   model_leads: list[tuple[float, float]] | None = None,
   track_age_s: float | None = None,
+  coast_elapsed_s: float = 0.0,
 ) -> tuple[bool, float]:
   """Check XCP Array B assist gates, lateral validity, track ID, and range/velocity consistency."""
-  if t.get("stage") != "measured":
+  slot_key = (t.get("slot"), t.get("rtid", t.get("radar_track_id")))
+  is_locked = locked_slot_key is not None and slot_key == locked_slot_key
+  if XCP_ANCHOR_ONLY:
+    if not _lead_policy._xcp_anchor_stage_kin_ok(t, is_locked=is_locked, coast_elapsed_s=coast_elapsed_s):
+      return False, math.inf
+  elif t.get("stage") != "measured":
     return False, math.inf
   if "lat_valid" in t and not bool(t.get("lat_valid")):
     return False, math.inf
@@ -491,16 +499,14 @@ def _xcp_qualifies(
     return False, math.inf
   if "lat_valid" not in t and "lat_updated_ns" not in t and xy == 0.0:
     return False, math.inf
-  if kin_age_ms > XCP_ASSIST_MAX_KIN_AGE_MS:
+  if not XCP_ANCHOR_ONLY and kin_age_ms > XCP_ASSIST_MAX_KIN_AGE_MS:
     return False, math.inf
   if bool(t.get("ghost", False)) or (flags & 0x0020) != 0:
     return False, math.inf
   if age < XCP_ASSIST_MIN_AGE:
     return False, math.inf
-  slot_key = (t.get("slot"), t.get("rtid", t.get("radar_track_id")))
   if refuse_key is not None and slot_key == refuse_key:  # EB1: released target, near-release condition still holds
     return False, math.inf
-  is_locked = locked_slot_key is not None and slot_key == locked_slot_key
   pd = float(point.dRel)
   py = float(point.yRel)
   pv = float(point.vRel)
@@ -728,6 +734,7 @@ class Track:
     self.xcp_released_key: tuple[Any, Any] | None = None  # EB1: slot key of the XCP target released by the near-release logic (None = no mark)
     self.xcp_rel_since_ns = 0  # when the near-release condition began holding continuously (0 = not holding)
     self.xcp_dv_onset_ns = 0   # when the bank first read > XCP_ASSIST_MAX_DV_MPS more closing than the locked XCP (0 = not now)
+    self.xcp_coast_since_ns = 0  # Anchor-only: mono_ns when an active locked slot entered coasting (0 = not coasting)
     self.xcp_kin_sig: Any = None
     self.xcp_v_lead: float = float(v_lead)
     self.xcp_hold_vlead: float = float(v_lead)   # R3: the radar ground speed held after pairing loss
@@ -1694,6 +1701,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
     prev_vs: dict[int, float] | None = None,
     model_leads: list[tuple[float, float]] | None = None,
     track_ages: dict[int, float] | None = None,
+    coast_elapsed_map: dict[int, float] | None = None,
   ) -> dict[int, dict[str, Any]]:
     if xcp_snapshot is None or not points:
       return {}
@@ -1731,6 +1739,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
           hyst_release=None if release_ids is None else identifier in release_ids,
           refuse_key=refuse_keys.get(identifier) if refuse_keys else None, prev_v=prev_vs.get(identifier) if prev_vs else None,
           model_leads=model_leads, track_age_s=track_ages.get(identifier) if track_ages else None,
+          coast_elapsed_s=coast_elapsed_map.get(identifier, 0.0) if coast_elapsed_map else 0.0,
         )
         if (
           not ok
@@ -1786,8 +1795,9 @@ class BoschALeadPolicy(LeadPolicyMixin):
     self._last_tracks_frame = sm.recv_frame['radarTracks']
     points = {point.trackId: point for point in rr.points}
     statuses = radar_point_status.read(sm)
+    prev_slot_state = self._lead_policy_capture_prev_slots()
     for identifier in list(self.tracks):
-      if identifier not in points:
+      if identifier not in points and not (XCP_ANCHOR_ONLY and identifier >= _lead_policy.XCP_NATIVE_TRACK_ID_BASE):
         del self.tracks[identifier]
     if len(sm['modelV2'].leadsV3) < 2:
       self._remember_post_standstill_state(bool(sm['carState'].standstill), False)
@@ -1893,6 +1903,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
         refuse_keys=refuse_keys, link_keep_ids=link_keep_ids, vision_ds=vision_ds,
         prev_vs=self._lead_policy_prev_vs(), model_leads=model_leads,
         track_ages=self._lead_policy_track_ages(points, now_ns),
+        coast_elapsed_map=self._lead_policy_coast_elapsed_map(now_ns),
       )
       if xcp_snapshot is not None
       else {}
@@ -2048,6 +2059,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
       track.held_vrel_cycles = track.held_vrel_cycles + 1 if held_vrel_condition(track) else 0
       track.age_cycles += 1
       self.tracks[identifier].objectStatus = statuses.get(identifier, 0)
+    self._lead_policy_sync_native_xcp_tracks(xcp_snapshot, matches, radar, now_ns, prev_slot_state)
 
   def leads(self, sm, radar, model_v_ego):
     leads = sm['modelV2'].leadsV3
