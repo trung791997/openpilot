@@ -22,6 +22,8 @@ Short version, in priority order:
    `docs/BOSCH_A_OBJECT_LIST_IS_CAMERA.md`.
 7. More than one agent works this repo. Run `git log --oneline -10` and `git status` before
    editing. Commit as `YYYY-MM-DD <what changed>`. Never commit `.claude/compact-state*.md`.
+8. **Reading logs: use rlogscan (Mac) under the rules in `docs/RLOGSCAN.md`.** Konik logs stay in memory, the
+   dongle ID and Konik token are never printed, and `rlogscan info` must match this branch's cereal.
 
 # Opus-orchestrator workflow (when the session model is Opus)
 
