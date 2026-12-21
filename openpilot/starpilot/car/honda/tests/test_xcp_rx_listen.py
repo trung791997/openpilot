@@ -22,6 +22,7 @@ TBA = b"36802-TBA-A150"
 TLA = b"36802-TLA-A070"
 A150_MASK_ADDR = 0x40017764
 A150_AUX_ADDR = 0x4001B19E
+A150_STATE_ADDR = 0x4001B172  # channel-0 state word; RX-enable is bit RX_LISTEN_STATE_RX_BIT (0x0400)
 FLASH_A = (0x00001000, bytes(range(10)))   # fake regions: (address, content); read in 7-byte chunks
 FLASH_B = (0x00002000, bytes(range(100, 107)))
 
@@ -158,6 +159,54 @@ def test_a150_poll_only_reads_mask_and_aux_never_writes(monkeypatch):
   assert last["rx_listen"]["state"] == "poll_only"
   assert last["rx_listen"]["mask"] == "0x80000000"
   assert last["rx_listen"]["aux"] == "0x0001"
+
+
+def _a150_state_mem(state_word: int) -> dict[int, bytes]:
+  return {
+    A150_MASK_ADDR: (0x80000000).to_bytes(4, "big"),
+    A150_AUX_ADDR: (0x0001).to_bytes(2, "big"),
+    A150_STATE_ADDR: state_word.to_bytes(2, "big"),
+  }
+
+
+def test_a150_state_word_read_only_rx_enable_set(monkeypatch):
+  # 0x4001B172 carries bit RX_LISTEN_STATE_RX_BIT (0x0400) set -> rx_enable True. Must be a read-only SHORT_UPLOAD.
+  monkeypatch.setattr(xcp_mod, "RX_LISTEN_WRITES_ALLOWED", True)  # even with writes allowed, poll-only must not write
+  rows = []
+  logger, radar, _ = _setup(monkeypatch, TBA, SILENCED, extra_mem=_a150_state_mem(0x0C00))
+  monkeypatch.setattr(xcp_mod.cloudlog, "event", lambda name, **k: rows.append((name, k)))
+  _run(logger, radar, 400)
+  assert logger._rxl_state["state"] == "poll_only"
+  assert logger._rxl_state["state_word"] == "0x0c00"
+  assert logger._rxl_state["rx_enable"] is True
+  reads = [(int.from_bytes(p[4:8], "big"), p[1]) for p in radar.sent if p[0] == 0xF4]
+  assert (A150_STATE_ADDR, 2) in reads
+  # the state word is read with SHORT_UPLOAD only; no DOWNLOAD/SET_MTA ever touches that address
+  _no_write_frames(radar)
+  last = [k for n, k in rows if n == "xcp_array_b_20hz" and "rx_listen" in k][-1]
+  assert last["rx_listen"]["state_word"] == "0x0c00"
+  assert last["rx_listen"]["rx_enable"] is True
+
+
+def test_a150_state_word_rx_disabled_when_bit_clear(monkeypatch):
+  # bit 0x0400 clear -> rx_enable False; still read-only.
+  rows = []
+  logger, radar, _ = _setup(monkeypatch, TBA, SILENCED, extra_mem=_a150_state_mem(0x0001))
+  monkeypatch.setattr(xcp_mod.cloudlog, "event", lambda name, **k: rows.append((name, k)))
+  _run(logger, radar, 400)
+  assert logger._rxl_state["state_word"] == "0x0001"
+  assert logger._rxl_state["rx_enable"] is False
+  assert (A150_STATE_ADDR, 2) in [(int.from_bytes(p[4:8], "big"), p[1]) for p in radar.sent if p[0] == 0xF4]
+  _no_write_frames(radar)
+  last = [k for n, k in rows if n == "xcp_array_b_20hz" and "rx_listen" in k][-1]
+  assert last["rx_listen"]["rx_enable"] is False
+
+
+def test_tgv_never_reads_state_word(monkeypatch):
+  # the TGV layout has no state_addr, so 0x4001B172 is never polled on a non-A150 radar.
+  logger, radar, _ = _setup(monkeypatch, TGV, SILENCED)
+  _run(logger, radar, 400)
+  assert A150_STATE_ADDR not in radar.f4_addrs()
 
 
 A150_TBL = 0x40017730
