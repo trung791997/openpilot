@@ -979,8 +979,20 @@ final class MapView extends View {
     return v;
   }
 
+  private volatile boolean modeSuppressed = false;
+
+  void setModeSuppressed(boolean suppressed) {
+    if (this.modeSuppressed == suppressed) return;
+    this.modeSuppressed = suppressed;
+    if (suppressed) {
+      hideWhy = "cluster mode switched";
+      setLive(false);
+    }
+  }
+
   // Layout B over Honda Hack's page while the map shows; its own page back as it was when not.
   private void setLive(boolean on) {
+    if (modeSuppressed) on = false;
     if (on == live) {
       if (!on) return;
       for (String n : HIDE) {

@@ -648,7 +648,7 @@ public class WaaService extends Service {
   }
 
   private String[] loadClusterConfig() {
-    String[] c = new String[] {"map", "bubbles"};
+    String[] c = new String[] {"map", "bar"};
     File f = new File(CLUSTER_MODE_PATH);
     if (!f.isFile() || !f.canRead()) {
       File fb = new File(getFilesDir(), "cluster_mode.properties");
@@ -662,7 +662,7 @@ public class WaaService extends Service {
       p.load(in);
       String m = p.getProperty("mode", "map").trim().toLowerCase();
       if ("map".equals(m) || "cielo".equals(m) || "cast".equals(m) || "stock".equals(m)) c[0] = m;
-      String b = p.getProperty("bar", "bubbles").trim().toLowerCase();
+      String b = p.getProperty("bar", "bar").trim().toLowerCase();
       if ("bubbles".equals(b) || "bar".equals(b) || "off".equals(b)) c[1] = b;
     } catch (Throwable ignored) {
     } finally {

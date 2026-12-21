@@ -167,6 +167,15 @@ final class CieloClusterCard extends View {
     ui.removeCallbacks(liveTick);
   }
 
+  @Override
+  protected void onDetachedFromWindow() {
+    stopLive();
+    ui.removeCallbacks(themeTick);
+    ui.removeCallbacks(slideTick);
+    ui.removeCallbacks(volHideTick);
+    super.onDetachedFromWindow();
+  }
+
   void setLightMode(boolean light) { setLightMode(light, true); }
 
   void setLightMode(boolean light, boolean animate) {
@@ -248,13 +257,23 @@ final class CieloClusterCard extends View {
           String resp = br.readLine();
           if (resp != null && resp.startsWith("ok ")) {
             final CieloClimateBar.State ns = new CieloClimateBar.State();
-            ns.connected = parseKv(resp, "conn", 0) != 0;
-            ns.fan = parseKv(resp, "fan", 0);
-            ns.powerOn = ns.fan > 0 || parseKv(resp, "auto", 0) != 0;
-            int tempRaw = parseKv(resp, "temp", 71);
-            ns.tempF = tempRaw;
-            ns.ac = parseKv(resp, "ac", 0) != 0;
-            ns.auto = parseKv(resp, "auto", 0) != 0;
+            int conn = parseKv(resp, "conn", 0);
+            int fan = parseKv(resp, "fan", 0);
+            int temp = parseKv(resp, "temp", 0);
+            int ac = parseKv(resp, "ac", 0);
+            int auto = parseKv(resp, "auto", 0);
+            int step = parseKv(resp, "step", 0);
+            ns.connected = (conn != 0);
+            ns.powerOn = (fan > 0 || temp > 0 || ac > 0 || auto > 0);
+            ns.celsius = (step == 1);
+            if (ns.celsius) {
+              if (temp >= 30 && temp <= 64) ns.tempHalfC = temp;
+            } else {
+              if (temp > 2) ns.tempF = temp + 26;
+            }
+            ns.fan = Math.max(0, Math.min(7, fan));
+            ns.ac = (ac == 2);
+            ns.auto = (auto == 1);
             ui.post(new Runnable() {
               @Override public void run() { setClimateState(ns); }
             });
@@ -408,7 +427,13 @@ final class CieloClusterCard extends View {
     RectF climPill = new RectF(rightCard.centerX() - pillW * 0.5f, rightCard.bottom - 18f - pillH,
                                rightCard.centerX() + pillW * 0.5f, rightCard.bottom - 18f);
     fillPill(c, climPill, pillH * 0.5f, activePill);
-    String cLabel = climate.powerOn ? (climate.tempF + "°  ·  " + (climate.ac ? "A/C" : "F" + climate.fan)) : "Off";
+    String tStr = !climate.connected ? "--"
+        : (!climate.powerOn ? "Off"
+            : (climate.celsius
+                ? ((climate.tempHalfC % 2 == 0) ? (climate.tempHalfC / 2 + "°") : (climate.tempHalfC / 2 + ".5°"))
+                : (climate.tempF <= 57 ? "LO" : (climate.tempF >= 87 ? "HI" : (climate.tempF + "°")))));
+    String cLabel = (climate.connected && climate.powerOn)
+        ? (tStr + "  ·  " + (climate.ac ? "A/C" : "F" + climate.fan)) : tStr;
     drawCenteredText(c, cLabel, climPill.centerX(), climPill.centerY(), Math.min(18f, pillH * 0.42f), activeInk, tfMed);
   }
 

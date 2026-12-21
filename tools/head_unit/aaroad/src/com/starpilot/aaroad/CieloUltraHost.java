@@ -71,8 +71,10 @@ final class CieloUltraHost {
     final Handler ui = new Handler(Looper.getMainLooper());
     final long[] lastMtime = new long[] {-1L};
     final String[] lastMode = new String[] {""};
-    Runnable tick = new Runnable() {
+    final boolean[] alive = new boolean[] {true};
+    final Runnable tick = new Runnable() {
       @Override public void run() {
+        if (!alive[0]) return;
         File f = new File(Meter.CLUSTER_MODE_PATH);
         long mt = f.isFile() ? f.lastModified() : 0L;
         if (mt != lastMtime[0]) {
@@ -96,6 +98,13 @@ final class CieloUltraHost {
         ui.postDelayed(this, 1000L);
       }
     };
+    bar.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+      @Override public void onViewAttachedToWindow(View v) {}
+      @Override public void onViewDetachedFromWindow(View v) {
+        alive[0] = false;
+        ui.removeCallbacks(tick);
+      }
+    });
     ui.post(tick);
   }
 

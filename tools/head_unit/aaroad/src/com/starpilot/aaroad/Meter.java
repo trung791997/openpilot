@@ -28,6 +28,8 @@ final class Meter {
   private static final WeakHashMap<View, Boolean> mapped = new WeakHashMap<View, Boolean>();
   private static volatile CieloClusterCard activeCielo;
   private static volatile String lastMode = "map";
+  private static final Handler modeUi = new Handler(Looper.getMainLooper());
+  private static Runnable activeWatcher;
 
   static synchronized void install(String process) {
     if (installed || process == null || !process.contains("externaldisplay")) return;
@@ -104,10 +106,11 @@ final class Meter {
 
   private static void startModeWatcher(final MapView map, final GlRoads gl,
       final CieloClusterCard cielo, final ClusterStreamView cstream) {
-    final Handler ui = new Handler(Looper.getMainLooper());
+    if (activeWatcher != null) modeUi.removeCallbacks(activeWatcher);
     final long[] lastMtime = new long[] {-1L};
-    Runnable tick = new Runnable() {
+    final Runnable tick = new Runnable() {
       @Override public void run() {
+        if (activeWatcher != this) return;
         File f = new File(CLUSTER_MODE_PATH);
         long mt = f.isFile() ? f.lastModified() : 0L;
         if (mt != lastMtime[0]) {
@@ -118,10 +121,20 @@ final class Meter {
             applyMode(mode, map, gl, cielo, cstream);
           }
         }
-        ui.postDelayed(this, 1000L);
+        modeUi.postDelayed(this, 1000L);
       }
     };
-    ui.post(tick);
+    activeWatcher = tick;
+    map.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+      @Override public void onViewAttachedToWindow(View v) {}
+      @Override public void onViewDetachedFromWindow(View v) {
+        if (activeWatcher == tick) {
+          modeUi.removeCallbacks(tick);
+          activeWatcher = null;
+        }
+      }
+    });
+    modeUi.post(tick);
   }
 
   private static String readMode(File f) {
@@ -146,16 +159,16 @@ final class Meter {
     boolean showCielo = "cielo".equals(mode);
     boolean allowCast = "cast".equals(mode) || "map".equals(mode);
 
-    map.setVisibility(showMap ? View.VISIBLE : View.GONE);
-    if (gl != null) gl.setShown(showMap);
+    map.setModeSuppressed(!showMap);
+    if (!showMap && gl != null) gl.setShown(false);
 
     if (cielo != null) {
       cielo.setVisibility(showCielo ? View.VISIBLE : View.GONE);
       if (showCielo) cielo.startLive();
       else cielo.stopLive();
     }
-    if (cstream != null && !allowCast && cstream.getVisibility() != View.GONE) {
-      cstream.setVisibility(View.GONE);
+    if (cstream != null) {
+      cstream.setModeAllowed(allowCast);
     }
     MapView.say("aaroad: cluster mode -> " + mode);
   }

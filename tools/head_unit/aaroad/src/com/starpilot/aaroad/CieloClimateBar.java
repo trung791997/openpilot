@@ -129,7 +129,10 @@ final class CieloClimateBar extends View {
   void setBubbleMode(boolean enabled) {
     if (this.bubbleMode != enabled) {
       this.bubbleMode = enabled;
-      if (enabled) bubbleUntilMs = 0L;
+      if (enabled) {
+        bubbleUntilMs = 0L;
+        lastVol = -1;
+      }
       postInvalidate();
     }
   }
@@ -249,6 +252,8 @@ final class CieloClimateBar extends View {
   @Override
   protected void onDetachedFromWindow() {
     stopPolling();
+    ui.removeCallbacks(themeTick);
+    ui.removeCallbacks(bubbleHideTick);
     super.onDetachedFromWindow();
   }
 

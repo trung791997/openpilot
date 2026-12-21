@@ -1049,6 +1049,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
         final String[] r = httpReq("POST", url, 3500);
         ui.post(new Runnable() {
           @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
             if ("200".equals(r[0])) {
               parseClusterBody(r[1]);
               updateClusterModeStyles();
@@ -1072,6 +1073,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
         if ("200".equals(r[0])) {
           ui.post(new Runnable() {
             @Override public void run() {
+              if (isFinishing() || isDestroyed()) return;
               parseClusterBody(r[1]);
               updateClusterModeStyles();
               clusterModeStatusTv.setText("Synced · " + prettyCluster(clusterMode) + " · AA Climate: " + prettyBar(aaBarMode));
@@ -1088,7 +1090,10 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     String[] lines = body.split("\n");
     for (int i = 0; i < lines.length; i++) {
       String ln = lines[i].trim();
-      if (ln.startsWith("cluster=")) {
+      if (ln.startsWith("mode=")) {
+        String v = ln.substring(5).trim();
+        if ("map".equals(v) || "cielo".equals(v) || "cast".equals(v) || "stock".equals(v)) clusterMode = v;
+      } else if (ln.startsWith("cluster=")) {
         String v = ln.substring(8).trim();
         if ("map".equals(v) || "cielo".equals(v) || "cast".equals(v) || "stock".equals(v)) clusterMode = v;
       } else if (ln.startsWith("bar=")) {
@@ -1153,6 +1158,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
             final String[] r = httpReq("GET", url, 4000);
             ui.post(new Runnable() {
               @Override public void run() {
+                if (isFinishing() || isDestroyed() || !dlg.isShowing()) return;
                 if ("200".equals(r[0])) {
                   outTv.setText(r[1].trim());
                   outTv.setTextColor(UiKit.TEXT_MAIN);
@@ -1186,6 +1192,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
 
   private static String[] httpReq(String method, String urlStr, int timeoutMs) {
     HttpURLConnection c = null;
+    InputStream in = null;
     try {
       c = (HttpURLConnection) new URL(urlStr).openConnection();
       c.setRequestMethod(method);
@@ -1196,7 +1203,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
         c.getOutputStream().close();
       }
       int code = c.getResponseCode();
-      InputStream in = (code >= 200 && code < 400) ? c.getInputStream() : c.getErrorStream();
+      in = (code >= 200 && code < 400) ? c.getInputStream() : c.getErrorStream();
       String body = "";
       if (in != null) {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -1210,6 +1217,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
       String m = t.getMessage();
       return new String[] { "ERR", (m != null && !m.isEmpty()) ? m : t.getClass().getSimpleName() };
     } finally {
+      if (in != null) try { in.close(); } catch (Throwable ignored) {}
       if (c != null) c.disconnect();
     }
   }

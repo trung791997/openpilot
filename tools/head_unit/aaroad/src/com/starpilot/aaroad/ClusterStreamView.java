@@ -68,6 +68,15 @@ final class ClusterStreamView extends FrameLayout {
   private byte[] activeSps;
   private byte[] activePps;
   private boolean readerStarted;
+  private volatile boolean modeAllowed = true;
+
+  void setModeAllowed(boolean allowed) {
+    this.modeAllowed = allowed;
+    if (!allowed) {
+      ui.removeCallbacks(hideTask);
+      ui.post(hideTask);
+    }
+  }
 
   private final Runnable drainTick = new Runnable() {
     @Override
@@ -134,9 +143,11 @@ final class ClusterStreamView extends FrameLayout {
   }
 
   private void touchVisible(final boolean isH264) {
+    if (!modeAllowed) return;
     ui.post(new Runnable() {
       @Override
       public void run() {
+        if (!modeAllowed) return;
         if (getVisibility() != View.VISIBLE) setVisibility(View.VISIBLE);
         if (isH264) {
           if (glView.getVisibility() != View.VISIBLE) glView.setVisibility(View.VISIBLE);
