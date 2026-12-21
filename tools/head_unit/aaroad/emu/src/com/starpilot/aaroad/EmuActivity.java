@@ -303,40 +303,40 @@ public class EmuActivity extends Activity {
       if (w <= 0 || h <= 0) return;
       float tb = themeBlend;
 
-      // 1. Edge-to-edge map background (real Cielo night/day map tones)
-      c.drawColor(blend(0xFF151C26, 0xFFEBF0F6, tb));
+      // 1. Edge-to-edge map background (gm_ref_palette_grey900 / grey100)
+      c.drawColor(blend(0xFF202124, 0xFFF1F3F4, tb));
 
       // Subtle park/water blocks for authentic map depth
       p.setStyle(android.graphics.Paint.Style.FILL);
-      p.setColor(blend(0xFF1B2B28, 0xFFD4EAD9, tb));
+      p.setColor(blend(0xFF24302C, 0xFFD4EAD9, tb));
       r.set(w * 0.14f, h * 0.50f, w * 0.34f, h * 0.78f);
-      c.drawRoundRect(r, 26, 26, p);
-      p.setColor(blend(0xFF162436, 0xFFCFE2F5, tb));
+      c.drawRoundRect(r, 24, 24, p);
+      p.setColor(blend(0xFF1E2D40, 0xFFCFE2F5, tb));
       r.set(w * 0.52f, h * 0.06f, w * 0.72f, h * 0.30f);
-      c.drawRoundRect(r, 34, 34, p);
+      c.drawRoundRect(r, 28, 28, p);
 
       // Clean road network
       p.setStyle(android.graphics.Paint.Style.STROKE);
       p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
       p.setStrokeWidth(10f);
-      p.setColor(blend(0xFF222C3A, 0xFFF7F9FC, tb));
+      p.setColor(blend(0xFF282A2D, 0xFFF8F9FA, tb)); // boardwalk_gray_868 / grey50
       c.drawLine(w * 0.08f, h * 0.18f, w * 0.78f, h * 0.24f, p);
       c.drawLine(w * 0.12f, h * 0.62f, w * 0.85f, h * 0.56f, p);
       c.drawLine(w * 0.40f, 0, w * 0.44f, h, p);
 
       p.setStrokeWidth(18f);
-      p.setColor(blend(0xFF2B3748, 0xFFFFFFFF, tb));
+      p.setColor(blend(0xFF3C4043, 0xFFFFFFFF, tb)); // gm_ref_palette_grey800
       c.drawLine(0, h * 0.36f, w, h * 0.43f, p);
       c.drawLine(w * 0.26f, 0, w * 0.33f, h, p);
       c.drawLine(w * 0.64f, 0, w * 0.58f, h, p);
 
-      // Highlighted blue navigation route with subtle glow
+      // Highlighted blue navigation route (google_blue300 / google_blue600)
       p.setStrokeWidth(22f);
-      p.setColor(blend(0x444C8DF6, 0x331A73E8, tb));
+      p.setColor(blend(0x3D8AB4F8, 0x331A73E8, tb));
       c.drawLine(w * 0.32f, h * 0.86f, w * 0.36f, h * 0.40f, p);
       c.drawLine(w * 0.36f, h * 0.40f, w * 0.62f, h * 0.40f, p);
       p.setStrokeWidth(11f);
-      p.setColor(blend(0xFF669DF6, 0xFF1A73E8, tb));
+      p.setColor(blend(0xFF8AB4F8, 0xFF1A73E8, tb));
       c.drawLine(w * 0.32f, h * 0.86f, w * 0.36f, h * 0.40f, p);
       c.drawLine(w * 0.36f, h * 0.40f, w * 0.62f, h * 0.40f, p);
 
@@ -344,18 +344,19 @@ public class EmuActivity extends Activity {
       p.setStyle(android.graphics.Paint.Style.FILL);
       p.setColor(0xFFFFFFFF);
       c.drawCircle(w * 0.352f, h * 0.50f, 16f, p);
-      p.setColor(blend(0xFF4C8DF6, 0xFF1A73E8, tb));
+      p.setColor(blend(0xFF4285F4, 0xFF1A73E8, tb));
       c.drawCircle(w * 0.352f, h * 0.50f, 11f, p);
 
-      // 2. Slim borderless frosted left vertical rail (authentic Cielo 18.x)
-      int frosted = blend(0xD9101318, 0xEBF8F9FD, tb);
-      int fg = blend(0xFFF3F4F6, 0xFF1A1C20, tb);
-      int muted = blend(0xB8E1E3E8, 0x993C4043, tb);
+      // 2. Exact Cielo vertical rail tokens: cielo_insets=8dp (12px), cielo_vertical_rail_width=72dp (72px@1x, 108px@1.5x -> 76px compact)
+      int frosted = blend(0xEB282A2D, 0xF2F8F9FA, tb); // boardwalk_gray_868 / grey50
+      int fg = blend(0xFFFAFAFA, 0xFF202124, tb);      // gearhead_sdk_tint_light / grey900
+      int muted = blend(0xFFBDC1C6, 0xFF3C4043, tb);   // boardwalk_gray_400 / grey800
 
-      float railX = 16f, railW = 74f, railTop = 18f, railBot = h - 102f;
+      float inset = 12f; // cielo_insets = 8dp * 1.5x
+      float railX = inset, railW = 72f, railTop = inset, railBot = h - 96f;
       p.setColor(frosted);
       r.set(railX, railTop, railX + railW, railBot);
-      c.drawRoundRect(r, 37f, 37f, p);
+      c.drawRoundRect(r, 27f, 27f, p); // rail_coolwalk_status_bar_corner_radius=18dp * 1.5x
 
       // Status stack: time, signal bars, battery pill
       float rcx = railX + railW * 0.5f;

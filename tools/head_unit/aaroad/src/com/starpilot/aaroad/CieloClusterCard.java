@@ -119,23 +119,23 @@ final class CieloClusterCard extends View {
     if (w <= 0 || h <= 0) return;
 
     float tb = themeBlend;
-    // Borderless frosted Cielo cards + subtle full-card gradient wash
-    int frostedCard = CieloClimateBar.blendColor(0xE8171A1F, 0xF7FFFFFF, tb);
-    int washTop = CieloClimateBar.blendColor(CieloClimateBar.blendColor(0xFF282019, accentRgb, 0.22f),
-                                             CieloClimateBar.blendColor(0xFFFFF4EA, accentRgb, 0.28f), tb);
-    int washBot = CieloClimateBar.blendColor(0xFF1A1714, 0xFFF4EFE9, tb);
-    int fgPrimary = CieloClimateBar.blendColor(0xFFF3F4F6, 0xFF181A1F, tb);
-    int fgMuted = CieloClimateBar.blendColor(0xB3DCE0E6, 0x99484C54, tb);
-    int softPill = CieloClimateBar.blendColor(0x22FFFFFF, 0x12000000, tb);
-    int activePill = CieloClimateBar.blendColor(accentRgb, CieloClimateBar.blendColor(accentRgb, 0xFF1A1C20, 0.08f), tb);
+    // Exact Android Auto 18.3.665024-release tokens (boardwalk / gm_ref_palette / cielo)
+    int frostedCard = CieloClimateBar.blendColor(0xEE282A2D, 0xF7F8F9FA, tb); // boardwalk_gray_868 / grey50
+    int washTop = CieloClimateBar.blendColor(CieloClimateBar.blendColor(0xFF2E3134, accentRgb, 0.22f),
+                                             CieloClimateBar.blendColor(0xFFF1F3F4, accentRgb, 0.24f), tb);
+    int washBot = CieloClimateBar.blendColor(0xFF202124, 0xFFE8EAED, tb);     // grey900 / grey200
+    int fgPrimary = CieloClimateBar.blendColor(0xFFFAFAFA, 0xFF202124, tb);   // gearhead_sdk_tint_light / grey900
+    int fgMuted = CieloClimateBar.blendColor(0xFFBDC1C6, 0xFF3C4043, tb);     // boardwalk_gray_400 / grey800
+    int softPill = CieloClimateBar.blendColor(0xFF3C4043, 0xFFE8EAED, tb);    // grey800 / grey200
+    int activePill = CieloClimateBar.blendColor(accentRgb, CieloClimateBar.blendColor(accentRgb, 0xFF202124, 0.08f), tb);
     int activeInk = 0xFF1E1712;
-    int trackBg = CieloClimateBar.blendColor(0x2EFFFFFF, 0x1E000000, tb);
+    int trackBg = CieloClimateBar.blendColor(0x27F0F1F4, 0x22202124, tb);     // dashboard_coolwalk_legacy_progress_surface
 
-    float padX = 16f;
+    float padX = 12f; // ~8dp * 1.5x (cielo_insets)
     float topPad = Math.max(30f, h * 0.14f); // clear Civic speedometer digits
-    float botPad = 14f;
+    float botPad = 12f;
     float cardH = h - topPad - botPad;
-    float r = 34f;
+    float r = 36f; // ~24dp * 1.5x (coolwalk_dashboard_card_radius / turncard)
 
     // 1. Left borderless frosted Turn-by-Turn Card (66% width)
     float gap = 14f;

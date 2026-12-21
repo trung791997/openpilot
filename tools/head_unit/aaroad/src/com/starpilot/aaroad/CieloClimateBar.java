@@ -393,24 +393,24 @@ final class CieloClimateBar extends View {
     float tb = themeBlend;
     boolean light = (tb >= 0.5f);
 
-    // Authentic Android Auto Cielo (18.x Material 3 Expressive) borderless frosted palette
-    int frostedBg = blendColor(0xD9101318, 0xEBF8F9FD, tb);
-    int softSurface = blendColor(0x28FFFFFF, 0x16000000, tb);
-    int softPressed = blendColor(0x40FFFFFF, 0x26000000, tb);
-    int fgPrimary = blendColor(0xFFF3F4F6, 0xFF1A1C20, tb);
-    int fgMuted = blendColor(0xB8E1E3E8, 0x993C4043, tb);
+    // Exact Android Auto 18.3.665024-release tokens (boardwalk / gm_ref_palette / cielo)
+    int frostedBg = blendColor(0xEB282A2D, 0xF2F8F9FA, tb);   // boardwalk_gray_868 / gm_ref_palette_grey50
+    int softSurface = blendColor(0xFF3C4043, 0xFFE8EAED, tb); // gm_ref_palette_grey800 / grey200
+    int softPressed = blendColor(0x3DFFFFFF, 0x26202124, tb); // boardwalk_gradient_white_24
+    int fgPrimary = blendColor(0xFFFAFAFA, 0xFF202124, tb);   // gearhead_sdk_tint_light / grey900
+    int fgMuted = blendColor(0xFFBDC1C6, 0xFF3C4043, tb);     // boardwalk_gray_400 / grey800
 
-    // Expressive monet pastel active fills with high-contrast dark ink (like Cielo's Play pill)
-    int activePeachBg = blendColor(accentRgb, blendColor(accentRgb, 0xFF1A1C20, 0.10f), tb);
+    // Expressive active fills anchored to gm_ref_palette_blue300/blue600 + warm/peach option
+    int activePeachBg = blendColor(accentRgb, blendColor(accentRgb, 0xFF202124, 0.10f), tb);
     int activePeachFg = 0xFF1F1610;
-    int activeCoolBg = blendColor(0xFFBFD7FF, 0xFF0B57D0, tb);
+    int activeCoolBg = blendColor(0xFF8AB4F8, 0xFF1A73E8, tb); // google_blue300 / google_blue600
     int activeCoolFg = blendColor(0xFF0B2545, 0xFFFFFFFF, tb);
     int activeWarmBg = blendColor(0xFFFFB4AB, 0xFFB3261E, tb);
     int activeWarmFg = blendColor(0xFF3E0A07, 0xFFFFFFFF, tb);
-    int sliderTrack = blendColor(0x30FFFFFF, 0x22000000, tb);
+    int sliderTrack = blendColor(0x27F0F1F4, 0x22202124, tb);  // dashboard_coolwalk_legacy_progress_surface
 
-    float padX = Math.max(12f, h * 0.18f);
-    float padY = Math.max(6f, h * 0.11f);
+    float padX = Math.max(8f, h * 0.14f);  // cielo_insets = 8dp
+    float padY = Math.max(6f, h * 0.10f);
     float innerH = h - padY * 2f;
     float pillR = innerH * 0.5f;
 
