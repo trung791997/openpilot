@@ -55,6 +55,9 @@ public final class MainActivity extends Activity {
   private SeekBar cropSeek;
   private Spinner appSpin;
   private TextView statusTv, statusBadge, cropValueTv;
+  private TextView tabCastBtn, tabTuneBtn;
+  private LinearLayout castPane;
+  private View tunePane;
   private final List<String> appLabels = new ArrayList<String>();
   private final List<String> appComponents = new ArrayList<String>();
   private final Handler ui = new Handler(Looper.getMainLooper());
@@ -103,8 +106,38 @@ public final class MainActivity extends Activity {
     root.addView(header);
 
     statusTv = makeText("Ready to stream to your 2019 Civic cluster", 12, TEAL_FILL, false);
-    statusTv.setPadding(0, dp(8), 0, dp(16));
+    statusTv.setPadding(0, dp(8), 0, dp(12));
     root.addView(statusTv);
+
+    // M3 Expressive Segmented Tab Bar: Cluster Cast | AA DPI
+    LinearLayout tabBar = new LinearLayout(this);
+    tabBar.setOrientation(LinearLayout.HORIZONTAL);
+    tabBar.setPadding(dp(4), dp(4), dp(4), dp(4));
+    tabBar.setBackground(roundRect(CARD_BG, dp(24)));
+    LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    tbLp.setMargins(0, 0, 0, dp(14));
+
+    tabCastBtn = makeText("Cluster Cast", 13, TEAL_ON_FILL, true);
+    tabCastBtn.setGravity(Gravity.CENTER);
+    tabCastBtn.setPadding(0, dp(10), 0, dp(10));
+    tabCastBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { selectTab(0); }
+    });
+    tabBar.addView(tabCastBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+    tabTuneBtn = makeText("AA DPI", 13, TEXT_MUTED, true);
+    tabTuneBtn.setGravity(Gravity.CENTER);
+    tabTuneBtn.setPadding(0, dp(10), 0, dp(10));
+    tabTuneBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { selectTab(1); }
+    });
+    tabBar.addView(tabTuneBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    root.addView(tabBar, tbLp);
+
+    castPane = new LinearLayout(this);
+    castPane.setOrientation(LinearLayout.VERTICAL);
+    root.addView(castPane);
 
     // Card 1: Head Unit Endpoint & Encoder (compact 2-column rows)
     LinearLayout netCard = makeCard();
@@ -125,7 +158,7 @@ public final class MainActivity extends Activity {
     LinearLayout qualBox = makeColumn(r2, 1f, dp(10));
     qualEt = labeledInput(qualBox, "Quality (30–95)", String.valueOf(p.getInt("quality", 60)));
     netCard.addView(r2);
-    root.addView(netCard);
+    castPane.addView(netCard);
 
     // Card 2: Screen-Off Shizuku Cast
     LinearLayout shizukuCard = makeCard();
@@ -173,7 +206,7 @@ public final class MainActivity extends Activity {
     shizukuBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { startShizuku(); }
     });
-    root.addView(shizukuCard);
+    castPane.addView(shizukuCard);
 
     // Card 3: MediaProjection Mirror
     LinearLayout mirrorCard = makeCard();
@@ -206,16 +239,32 @@ public final class MainActivity extends Activity {
     projBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { startProjection(); }
     });
-    root.addView(mirrorCard);
+    castPane.addView(mirrorCard);
 
     // Stop button
-    Button stopBtn = pillButton(root, "Stop Streaming", DANGER_TONAL, DANGER_INK, dp(4));
+    Button stopBtn = pillButton(castPane, "Stop Streaming", DANGER_TONAL, DANGER_INK, dp(4));
     stopBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { stopAll(); }
     });
 
+    // AA DPI tab pane (merged from WAA Tune Phone)
+    tunePane = new TuneTab(this).build(p.getString("host", "192.168.77.1"));
+    root.addView(tunePane);
+
+    selectTab(getIntent() != null && "dpi".equals(getIntent().getStringExtra("tab")) ? 1 : 0);
+
     setContentView(sv);
     handleIncomingIntent(getIntent());
+  }
+
+  private void selectTab(int idx) {
+    boolean cast = (idx == 0);
+    castPane.setVisibility(cast ? View.VISIBLE : View.GONE);
+    tunePane.setVisibility(cast ? View.GONE : View.VISIBLE);
+    tabCastBtn.setBackground(roundRect(cast ? TEAL_FILL : 0x00000000, dp(20)));
+    tabCastBtn.setTextColor(cast ? TEAL_ON_FILL : TEXT_MUTED);
+    tabTuneBtn.setBackground(roundRect(!cast ? TEAL_FILL : 0x00000000, dp(20)));
+    tabTuneBtn.setTextColor(!cast ? TEAL_ON_FILL : TEXT_MUTED);
   }
 
   private void setStatus(String msg, boolean active) {
