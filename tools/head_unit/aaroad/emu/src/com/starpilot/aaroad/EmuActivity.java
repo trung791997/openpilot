@@ -177,6 +177,7 @@ public class EmuActivity extends Activity {
     final FrameLayout mainFrame = new FrameLayout(this);
     final CieloAaBackdropView backdrop = new CieloAaBackdropView(this);
     backdrop.setLightMode(initialLight);
+    backdrop.setFullMapMode(getIntent().getBooleanExtra("fullmap", false));
     mainFrame.addView(backdrop, new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -252,9 +253,12 @@ public class EmuActivity extends Activity {
     private final android.graphics.Typeface tfMed = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL);
     private final android.graphics.Typeface tfReg = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL);
     private boolean light;
+    private boolean fullMapMode = false;
     private float themeBlend = 0f;
     private float themeStart = 0f;
     private long themeAnimStartMs = 0L;
+
+    void setFullMapMode(boolean fullMap) { this.fullMapMode = fullMap; postInvalidate(); }
 
     private final Runnable themeTick = new Runnable() {
       @Override
@@ -445,13 +449,104 @@ public class EmuActivity extends Activity {
       p.setColor(muted);
       c.drawText("Search", sx + 52f, sy + sh * 0.5f + 7f, p);
 
-      // 4. Full-height Cielo 18.3 Now Playing Card (right pane, scaled for 800x480 HU @ 1.5x = 1200x720)
+      // 4. Media UI: either Full-Map mode with floating mini Now Playing pill, or Split Dashboard card
       float contentLeft = railX + railW + inset;
       float contentRight = w - inset;
+      float mb = h - 96f; // matches rail bottom, 12px above climate bar
+
+      if (fullMapMode) {
+        // Floating Cielo turn-by-turn pill (top-left beside Search pill? Keep clean next to rail)
+        float bW = 132f, bH = 68f;
+        float bR = contentRight, bB = mb;
+        float bL = bR - bW, bT = bB - bH;
+
+        // Floating horizontal Mini Now Playing pill along bottom of full map
+        float pillH = 74f;
+        float pillL = contentLeft;
+        float pillR = Math.min(bL - inset, pillL + 560f);
+        float pillT = mb - pillH;
+        r.set(pillL, pillT, pillR, mb);
+        int washStart = blend(0xEE36261E, 0xF5FFE9D6, tb);
+        int washEnd = blend(0xEE282A2D, 0xF5F8F9FA, tb); // boardwalk_gray_868 / grey50
+        android.graphics.LinearGradient miniWash = new android.graphics.LinearGradient(
+            pillL, pillT, pillR, mb, washStart, washEnd, android.graphics.Shader.TileMode.CLAMP);
+        p.setShader(miniWash);
+        c.drawRoundRect(r, pillH * 0.5f, pillH * 0.5f, p);
+        p.setShader(null);
+
+        // Rounded square mini album artwork
+        float artS = 54f;
+        float ax = pillL + 10f, ay = pillT + (pillH - artS) * 0.5f;
+        r.set(ax, ay, ax + artS, ay + artS);
+        android.graphics.LinearGradient artGrad = new android.graphics.LinearGradient(
+            ax, ay, ax + artS, ay + artS,
+            new int[] {0xFFFFA97A, 0xFF8C3B5E, 0xFF1F1D36}, null, android.graphics.Shader.TileMode.CLAMP);
+        p.setShader(artGrad);
+        c.drawRoundRect(r, artS * 0.5f, artS * 0.5f, p);
+        p.setShader(null);
+        p.setColor(0xCCFFE0C2);
+        c.drawCircle(ax + artS * 0.5f, ay + artS * 0.44f, 10f, p);
+
+        // Track & artist
+        p.setTextAlign(android.graphics.Paint.Align.LEFT);
+        p.setTypeface(tfBold);
+        p.setTextSize(20f);
+        p.setColor(fg);
+        c.drawText("Midnight City", ax + artS + 14f, pillT + 33f, p);
+        p.setTypeface(tfReg);
+        p.setTextSize(15f);
+        p.setColor(muted);
+        c.drawText("M83 · Spotify", ax + artS + 14f, pillT + 55f, p);
+
+        // Subtle progress line tucked cleanly inside pill bottom
+        float progL = ax + artS + 14f, progR = pillR - 196f, progY = mb - 11f;
+        p.setColor(blend(0x27F0F1F4, 0x22202124, tb));
+        r.set(progL, progY, progR, progY + 4f);
+        c.drawRoundRect(r, 2f, 2f, p);
+        p.setColor(blend(0xFFFFD8B5, 0xFF8A4B22, tb));
+        r.set(progL, progY, progL + (progR - progL) * 0.47f, progY + 4f);
+        c.drawRoundRect(r, 2f, 2f, p);
+
+        // Compact right-aligned transport: Prev | Peach Pill Pause | Next
+        float cy = pillT + pillH * 0.5f;
+        p.setTextAlign(android.graphics.Paint.Align.CENTER);
+        p.setTypeface(tfBold);
+        p.setTextSize(18f);
+        p.setColor(fg);
+        c.drawText("⏮", pillR - 160f, cy + 6f, p);
+        float ppW = 70f, ppH = 48f, ppCx = pillR - 102f;
+        r.set(ppCx - ppW * 0.5f, cy - ppH * 0.5f, ppCx + ppW * 0.5f, cy + ppH * 0.5f);
+        p.setColor(blend(0xFFFFD8B5, 0xFFEBC19C, tb));
+        c.drawRoundRect(r, ppH * 0.5f, ppH * 0.5f, p);
+        p.setColor(0xFF1F1610);
+        r.set(ppCx - 7f, cy - 9f, ppCx - 2f, cy + 9f);
+        c.drawRoundRect(r, 2f, 2f, p);
+        r.set(ppCx + 2f, cy - 9f, ppCx + 7f, cy + 9f);
+        c.drawRoundRect(r, 2f, 2f, p);
+        p.setColor(fg);
+        c.drawText("⏭", pillR - 42f, cy + 6f, p);
+
+        // Paired Speed-Limit + Current-Speed badge at bottom-right corner
+        p.setColor(frosted);
+        r.set(bL, bT, bR, bB);
+        c.drawRoundRect(r, bH * 0.5f, bH * 0.5f, p);
+        p.setColor(0xFFFFFFFF);
+        r.set(bL + 9f, bT + 9f, bL + 58f, bB - 9f);
+        c.drawRoundRect(r, (bH - 18f) * 0.5f, (bH - 18f) * 0.5f, p);
+        p.setColor(0xFF202124);
+        p.setTypeface(tfBold);
+        p.setTextSize(19f);
+        c.drawText("65", bL + 33.5f, bT + 41f, p);
+        p.setColor(fg);
+        p.setTextSize(23f);
+        c.drawText("68", bL + 93f, bT + 42f, p);
+        return;
+      }
+
+      // Full-height Cielo 18.3 Now Playing Card (right pane, scaled for 800x480 HU @ 1.5x = 1200x720)
       float mw = Math.round((contentRight - contentLeft - inset) * 0.385f); // ~414px on 1200px wide
       float ml = contentRight - mw;
       float mt = inset;
-      float mb = h - 96f; // matches rail bottom, 12px above climate bar
       float mh = mb - mt;
       float cardR = 36f; // coolwalk_dashboard_card_radius = 24dp * 1.5x
 
