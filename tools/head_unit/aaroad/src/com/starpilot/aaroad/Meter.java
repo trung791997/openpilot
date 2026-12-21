@@ -1,32 +1,33 @@
 package com.starpilot.aaroad;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.widget.TextView;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedHelpers;
+import java.io.File;
+import java.io.FileInputStream;
+import java.util.Properties;
 import java.util.WeakHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-// Honda Hack's Civic meter (meter_civic.xml) puts the nav distance and street in a 180 px column at
-// the top left, where the street's first letter ran under the speedometer ring (2026-10-28 photo).
-// The 2026-10-28 rearrangement never ran: seg_dist and next_road sit in a LinearLayout (turn_layout),
-// not the RelativeLayout it waited for. Replaced by the continuous map (MapView, Layout B of the
-// 2026-10-29 mockup), which draws the distance, bar and street itself from Honda Hack's text views.
-//
-// The map is added behind navi_layout once per meter view, on the first text Honda Hack sets inside it (the
-// speed and compass update with no route). It used to wait for a nav text, so the map only came up once a route
-// started (Peter 2026-10-30), although navi_layout shows with nav off too. Honda Hack re-creates the meter when
-// its settings change. Any failure leaves its layout untouched.
+// Attaches the 3 Civic cluster displays inside externaldisplay (MapView + GlRoads, ClusterStreamView,
+// and CieloClusterCard) and watches /data/local/tmp/cluster_mode.properties (written by waa_bridge :5289
+// /cluster?mode=map|cielo|cast|stock) so the user can switch cluster displays live from their phone.
 final class Meter {
+  static final String CLUSTER_MODE_PATH = "/data/local/tmp/cluster_mode.properties";
   private static final double FEET_PER_METER = 3.28084;
   private static final Pattern DIST = Pattern.compile("^\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(ft|mi|m|km)\\b");
 
   private static boolean installed;
   private static final WeakHashMap<View, String> names = new WeakHashMap<View, String>();
   private static final WeakHashMap<View, Boolean> mapped = new WeakHashMap<View, Boolean>();
+  private static volatile CieloClusterCard activeCielo;
+  private static volatile String lastMode = "map";
 
   static synchronized void install(String process) {
     if (installed || process == null || !process.contains("externaldisplay")) return;
@@ -37,41 +38,126 @@ final class Meter {
       protected void afterHookedMethod(MethodHookParam param) {
         TextView v = (TextView) param.thisObject;
         try {
+          // Mirror live distance / street text into CieloClusterCard when active
+          CieloClusterCard cc = activeCielo;
+          if (cc != null && cc.getVisibility() == View.VISIBLE && param.args[0] != null) {
+            String nm = name(v);
+            if ("seg_dist".equals(nm)) cc.setNav(param.args[0].toString().trim(), null, null, null, -1f);
+            else if ("next_road".equals(nm)) cc.setNav(null, param.args[0].toString().trim(), null, null, -1f);
+          }
+
           ViewGroup navi = navi(v);
           if (navi == null || mapped.containsKey(navi)) return;
           if (!(navi.getParent() instanceof ViewGroup)) return;  // not attached yet: retry on a later text
           ViewGroup root = (ViewGroup) navi.getParent();
           String pkg = v.getResources().getResourcePackageName(v.getId());
-          MapView map = new MapView(root.getContext(), navi, pkg);
+          final MapView map = new MapView(root.getContext(), navi, pkg);
           root.addView(map, 0,
               new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-          mapped.put(navi, Boolean.TRUE);  // only once the map is in: a throw before this retries on the next text
-          // The roads on the GPU, under the map (Peter 2026-10-30); without it the map draws them itself as before.
+          mapped.put(navi, Boolean.TRUE);
+
+          GlRoads glTmp = null;
           if (MapView.GPU) {
             try {
-              GlRoads gl = new GlRoads(root.getContext(), map);
-              root.addView(gl, 0,
+              glTmp = new GlRoads(root.getContext(), map);
+              root.addView(glTmp, 0,
                   new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-              map.gpu = gl;
-              gl.setShown(map.getVisibility() == View.VISIBLE);  // the map may have gone live already
+              map.gpu = glTmp;
+              glTmp.setShown(map.getVisibility() == View.VISIBLE);
             } catch (Throwable t) {
               MapView.say("aaroad: gpu roads off: " + t);
             }
           }
+          final GlRoads gl = glTmp;
+
+          CieloClusterCard cieloTmp = null;
           try {
-            ClusterStreamView cstream = new ClusterStreamView(root.getContext());
-            root.addView(cstream,
+            cieloTmp = new CieloClusterCard(root.getContext());
+            cieloTmp.setVisibility(View.GONE);
+            root.addView(cieloTmp,
+                new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            activeCielo = cieloTmp;
+          } catch (Throwable ct) {
+            MapView.say("aaroad: cielo cluster card failed: " + ct);
+          }
+          final CieloClusterCard cielo = cieloTmp;
+
+          ClusterStreamView csTmp = null;
+          try {
+            csTmp = new ClusterStreamView(root.getContext());
+            root.addView(csTmp,
                 new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
           } catch (Throwable ct) {
             MapView.say("aaroad: cstream view failed: " + ct);
           }
+          final ClusterStreamView cstream = csTmp;
+
+          startModeWatcher(map, gl, cielo, cstream);
           Feed.start();
-          MapView.say("aaroad: meter map added");
+          MapView.say("aaroad: meter 3-mode cluster stack attached (map/cielo/cast/stock)");
         } catch (Throwable t) {
           MapView.say("aaroad: meter map failed: " + t);
         }
       }
     });
+  }
+
+  private static void startModeWatcher(final MapView map, final GlRoads gl,
+      final CieloClusterCard cielo, final ClusterStreamView cstream) {
+    final Handler ui = new Handler(Looper.getMainLooper());
+    final long[] lastMtime = new long[] {-1L};
+    Runnable tick = new Runnable() {
+      @Override public void run() {
+        File f = new File(CLUSTER_MODE_PATH);
+        long mt = f.isFile() ? f.lastModified() : 0L;
+        if (mt != lastMtime[0]) {
+          lastMtime[0] = mt;
+          String mode = readMode(f);
+          if (!mode.equals(lastMode) || mt == 0L) {
+            lastMode = mode;
+            applyMode(mode, map, gl, cielo, cstream);
+          }
+        }
+        ui.postDelayed(this, 1000L);
+      }
+    };
+    ui.post(tick);
+  }
+
+  private static String readMode(File f) {
+    if (!f.isFile() || !f.canRead()) return "map";
+    FileInputStream in = null;
+    try {
+      Properties p = new Properties();
+      in = new FileInputStream(f);
+      p.load(in);
+      String m = p.getProperty("mode", "map").trim().toLowerCase();
+      if ("map".equals(m) || "cielo".equals(m) || "cast".equals(m) || "stock".equals(m)) return m;
+    } catch (Throwable ignored) {
+    } finally {
+      if (in != null) try { in.close(); } catch (Throwable ignored) {}
+    }
+    return "map";
+  }
+
+  private static void applyMode(String mode, MapView map, GlRoads gl,
+      CieloClusterCard cielo, ClusterStreamView cstream) {
+    boolean showMap = "map".equals(mode);
+    boolean showCielo = "cielo".equals(mode);
+    boolean allowCast = "cast".equals(mode) || "map".equals(mode);
+
+    map.setVisibility(showMap ? View.VISIBLE : View.GONE);
+    if (gl != null) gl.setShown(showMap);
+
+    if (cielo != null) {
+      cielo.setVisibility(showCielo ? View.VISIBLE : View.GONE);
+      if (showCielo) cielo.startLive();
+      else cielo.stopLive();
+    }
+    if (cstream != null && !allowCast && cstream.getVisibility() != View.GONE) {
+      cstream.setVisibility(View.GONE);
+    }
+    MapView.say("aaroad: cluster mode -> " + mode);
   }
 
   private static ViewGroup navi(View v) {

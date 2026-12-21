@@ -36,6 +36,17 @@ public final class WaaAuditTest {
     check(text.contains("dpi=110\n"), "format dpi");
     check(text.contains("vtime=1\n"), "format vtime");
 
+    // applyClusterQuery + formatClusterProps
+    String[] ccfg = new String[] {"map", "bubbles"};
+    WaaService.applyClusterQuery(ccfg, "mode=cielo&bar=bar");
+    check("cielo".equals(ccfg[0]) && "bar".equals(ccfg[1]), "valid cluster query");
+    WaaService.applyClusterQuery(ccfg, "mode=bogus&bar=nope");
+    check("cielo".equals(ccfg[0]) && "bar".equals(ccfg[1]), "invalid cluster query ignored");
+    WaaService.applyClusterQuery(ccfg, "mode=stock&bar=off");
+    check("stock".equals(ccfg[0]) && "off".equals(ccfg[1]), "stock and off accepted");
+    String ctext = WaaService.formatClusterProps(ccfg);
+    check(ctext.contains("mode=stock\n") && ctext.contains("bar=off\n"), "format cluster props");
+
     System.out.println("WaaAuditTest: ALL PASSED");
   }
 }

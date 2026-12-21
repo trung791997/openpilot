@@ -87,6 +87,16 @@ final class CieloClimateBar extends View {
   private long themeAnimStartMs = 0L;
   private int accentRgb = 0xFFFFD8B5; // warm Cielo peach default (overrides via album art)
   private volatile boolean collapsed = false;
+  private volatile boolean bubbleMode = false;
+  private volatile long bubbleUntilMs = 0L;
+  private volatile String bubbleCenterText = null;
+  private int lastTempF = -1;
+  private int lastFan = -1;
+  private boolean lastAc = false;
+  private boolean lastPower = true;
+  private int lastVol = -1;
+  private android.media.AudioManager audioMgr;
+  private static final long BUBBLE_HOLD_MS = 3200L;
   private volatile boolean demoMode = false;
   private volatile boolean running = false;
   private long pendingUntilMs = 0L;
@@ -112,6 +122,29 @@ final class CieloClimateBar extends View {
     super(ctx);
     strokePaint.setStyle(Paint.Style.STROKE);
     setClickable(true);
+    try { audioMgr = (android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE); }
+    catch (Throwable ignored) {}
+  }
+
+  void setBubbleMode(boolean enabled) {
+    if (this.bubbleMode != enabled) {
+      this.bubbleMode = enabled;
+      if (enabled) bubbleUntilMs = 0L;
+      postInvalidate();
+    }
+  }
+
+  private final Runnable bubbleHideTick = new Runnable() {
+    @Override public void run() { invalidate(); }
+  };
+
+  private void triggerBubble(String centerText) {
+    if (!bubbleMode) return;
+    bubbleCenterText = centerText;
+    bubbleUntilMs = System.currentTimeMillis() + BUBBLE_HOLD_MS;
+    ui.removeCallbacks(bubbleHideTick);
+    ui.postDelayed(bubbleHideTick, BUBBLE_HOLD_MS + 40L);
+    postInvalidate();
   }
 
   void setDemoMode(boolean demo) {
@@ -220,6 +253,16 @@ final class CieloClimateBar extends View {
   }
 
   private void pollOnce() {
+    if (bubbleMode && audioMgr != null) {
+      try {
+        int vol = audioMgr.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
+        int max = Math.max(1, audioMgr.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
+        if (lastVol >= 0 && vol != lastVol) {
+          triggerBubble("Vol " + vol + " / " + max);
+        }
+        lastVol = vol;
+      } catch (Throwable ignored) {}
+    }
     String resp = rpc("state");
     if (resp == null || !resp.startsWith("ok ")) {
       synchronized (state) { state.connected = false; }
@@ -234,6 +277,7 @@ final class CieloClimateBar extends View {
     int defrost = parseInt(resp, "defrost", 0);
     int auto = parseInt(resp, "auto", 0);
     int step = parseInt(resp, "step", 0);
+    boolean climateChanged = false;
     synchronized (state) {
       state.connected = (conn != 0);
       if (!hold && state.connected) {
@@ -248,8 +292,18 @@ final class CieloClimateBar extends View {
         state.ac = (ac == 2);
         state.auto = (auto == 1);
         state.defrost = (defrost == 1);
+        int curTemp = state.celsius ? state.tempHalfC : state.tempF;
+        if (lastTempF >= 0 && (curTemp != lastTempF || state.fan != lastFan
+            || state.ac != lastAc || state.powerOn != lastPower)) {
+          climateChanged = true;
+        }
+        lastTempF = curTemp;
+        lastFan = state.fan;
+        lastAc = state.ac;
+        lastPower = state.powerOn;
       }
     }
+    if (climateChanged) triggerBubble(null);
     postInvalidate();
   }
 
@@ -356,6 +410,7 @@ final class CieloClimateBar extends View {
 
   @Override
   public boolean onTouchEvent(MotionEvent e) {
+    if (bubbleMode) return false;
     Key hit = null;
     for (int i = 0; i < zones.size(); i++) {
       HitZone z = zones.get(i);
@@ -419,6 +474,43 @@ final class CieloClimateBar extends View {
     float padY = Math.max(6f, h * 0.12f);
     float innerH = h - padY * 2f;
     float pillR = innerH * 0.5f;
+
+    if (bubbleMode) {
+      if (System.currentTimeMillis() > bubbleUntilMs) return;
+      // Compact auto-fading Cielo bubbles over Android Auto (no full-width bar)
+      float bPadY = Math.max(4f, h * 0.10f);
+      float bH = h - bPadY * 2f;
+      float bR = bH * 0.5f;
+      int tempBg = activePeachBg;
+      int tempFg = activePeachFg;
+      if (!s.powerOn) { tempBg = softSurface; tempFg = fgMuted; }
+      else if (s.connected) {
+        int eqF = s.celsius ? Math.round(s.tempHalfC * 0.9f + 32f) : s.tempF;
+        if (eqF <= 68) { tempBg = activeCoolBg; tempFg = activeCoolFg; }
+        else if (eqF >= 75) { tempBg = activeWarmBg; tempFg = activeWarmFg; }
+      }
+      RectF leftBub = new RectF(padX, bPadY, padX + 92f, h - bPadY);
+      fillPill(c, leftBub, bR, tempBg);
+      drawCenteredText(c, formatTemp(s), leftBub.centerX(), leftBub.centerY(), bH * 0.46f, tempFg, tfBold);
+
+      String centerLbl = bubbleCenterText;
+      boolean isVol = (centerLbl != null);
+      if (centerLbl == null) {
+        if (!s.powerOn) centerLbl = "Climate Off";
+        else {
+          StringBuilder sb = new StringBuilder();
+          sb.append(s.auto ? "Auto" : ("Fan " + s.fan));
+          if (s.ac) sb.append(" · A/C");
+          if (s.defrost) sb.append(" · Defrost");
+          centerLbl = sb.toString();
+        }
+      }
+      float cW = Math.min(w * 0.42f, Math.max(150f, centerLbl.length() * 11.5f + 36f));
+      RectF midBub = new RectF((w - cW) * 0.5f, bPadY, (w + cW) * 0.5f, h - bPadY);
+      fillPill(c, midBub, bR, isVol ? activeCoolBg : frostedBg);
+      drawCenteredText(c, centerLbl, midBub.centerX(), midBub.centerY(), bH * 0.42f, isVol ? activeCoolFg : fgPrimary, tfMed);
+      return;
+    }
 
     if (collapsed) {
       // Minimal borderless floating pill

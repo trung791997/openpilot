@@ -447,6 +447,14 @@ public class WaaService extends Service {
         handleTuneHttp(sock, method, query);
         return;
       }
+      if ("/cluster".equals(path)) {
+        handleClusterHttp(sock, method, query);
+        return;
+      }
+      if ("/health".equals(path)) {
+        handleHealthHttp(sock, method);
+        return;
+      }
       if (!"/switch".equals(path)) {
         writeHttpResponse(sock, 404, "not found\n");
         return;
@@ -582,6 +590,118 @@ public class WaaService extends Service {
         + "fps=" + cfg[0] + "\n"
         + "dpi=" + cfg[1] + "\n"
         + "vtime=" + cfg[2] + "\n";
+  }
+
+  private static final String CLUSTER_MODE_PATH = "/data/local/tmp/cluster_mode.properties";
+
+  private void handleClusterHttp(Socket sock, String method, String query) throws IOException {
+    if (!"GET".equalsIgnoreCase(method) && !"POST".equalsIgnoreCase(method)) {
+      writeHttpResponse(sock, 405, "method not allowed\n");
+      return;
+    }
+    String[] cfg = loadClusterConfig();
+    if ("POST".equalsIgnoreCase(method) && query.length() > 0) {
+      applyClusterQuery(cfg, query);
+      saveClusterConfig(cfg);
+      logI("waa: cluster updated via HTTP mode=" + cfg[0] + " bar=" + cfg[1]);
+    }
+    writeHttpResponse(sock, 200, formatClusterProps(cfg));
+  }
+
+  private void handleHealthHttp(Socket sock, String method) throws IOException {
+    if (!"GET".equalsIgnoreCase(method)) {
+      writeHttpResponse(sock, 405, "method not allowed\n");
+      return;
+    }
+    String[] ccfg = loadClusterConfig();
+    int[] tcfg = loadTuneConfig();
+    Socket tcp = activeTcpClient;
+    boolean tcpUp = tcp != null && !tcp.isClosed();
+    boolean climateUp = probeLocalSocket("aaroad.climate");
+    boolean cstreamUp = probeLocalSocket("aaroad.cstream");
+    Config cfg = config;
+    String apIp = (cfg != null && cfg.ip != null) ? cfg.ip : "192.168.77.1";
+    boolean apUp = hasLocalIp(apIp);
+    String body = "ap_ip=" + apIp + "\n"
+        + "ap_up=" + (apUp ? "1" : "0") + "\n"
+        + "aa_tcp_client=" + (tcpUp ? "1" : "0") + "\n"
+        + "cluster_mode=" + ccfg[0] + "\n"
+        + "bar_mode=" + ccfg[1] + "\n"
+        + "fps=" + tcfg[0] + "\n"
+        + "dpi=" + tcfg[1] + "\n"
+        + "vtime=" + tcfg[2] + "\n"
+        + "climate_sock=" + (climateUp ? "1" : "0") + "\n"
+        + "cstream_sock=" + (cstreamUp ? "1" : "0") + "\n";
+    writeHttpResponse(sock, 200, body);
+  }
+
+  private static boolean probeLocalSocket(String name) {
+    LocalSocket s = new LocalSocket();
+    try {
+      s.connect(new LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT));
+      return true;
+    } catch (Throwable ignored) {
+      return false;
+    } finally {
+      try { s.close(); } catch (Throwable ignored) {}
+    }
+  }
+
+  private String[] loadClusterConfig() {
+    String[] c = new String[] {"map", "bubbles"};
+    File f = new File(CLUSTER_MODE_PATH);
+    if (!f.isFile() || !f.canRead()) {
+      File fb = new File(getFilesDir(), "cluster_mode.properties");
+      if (fb.isFile()) f = fb;
+    }
+    if (!f.isFile()) return c;
+    FileInputStream in = null;
+    try {
+      Properties p = new Properties();
+      in = new FileInputStream(f);
+      p.load(in);
+      String m = p.getProperty("mode", "map").trim().toLowerCase();
+      if ("map".equals(m) || "cielo".equals(m) || "cast".equals(m) || "stock".equals(m)) c[0] = m;
+      String b = p.getProperty("bar", "bubbles").trim().toLowerCase();
+      if ("bubbles".equals(b) || "bar".equals(b) || "off".equals(b)) c[1] = b;
+    } catch (Throwable ignored) {
+    } finally {
+      closeQuietly(in);
+    }
+    return c;
+  }
+
+  private void saveClusterConfig(String[] c) throws IOException {
+    byte[] bytes = formatClusterProps(c).getBytes("UTF-8");
+    File target = new File(CLUSTER_MODE_PATH);
+    try {
+      writeAtomically(target, bytes);
+      try { target.setReadable(true, false); } catch (Throwable ignored) {}
+    } catch (IOException e) {
+      File fb = new File(getFilesDir(), "cluster_mode.properties");
+      writeAtomically(fb, bytes);
+    }
+  }
+
+  // Pure helpers (package-private for WaaAuditTest): cfg = [mode, bar].
+  static void applyClusterQuery(String[] cfg, String query) {
+    if (query == null || query.length() == 0) return;
+    String m = queryParam(query, "mode");
+    if (m != null) {
+      m = m.toLowerCase();
+      if ("map".equals(m) || "cielo".equals(m) || "cast".equals(m) || "stock".equals(m)) cfg[0] = m;
+    }
+    String b = queryParam(query, "bar");
+    if (b != null) {
+      b = b.toLowerCase();
+      if ("bubbles".equals(b) || "bar".equals(b) || "off".equals(b)) cfg[1] = b;
+    }
+  }
+
+  static String formatClusterProps(String[] cfg) {
+    return "# Civic cluster display & Cielo AA bar mode (read by aaroad Meter & CieloUltraHost)\n"
+        + "mode=" + cfg[0] + "\n"
+        + "bar=" + cfg[1] + "\n";
   }
 
   static String queryParam(String query, String key) {

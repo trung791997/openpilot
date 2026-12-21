@@ -1,6 +1,8 @@
 package com.starpilot.aaroad;
 
 import android.app.Activity;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -12,11 +14,10 @@ import java.io.FileInputStream;
 import java.util.Properties;
 
 // Android Auto Ultra (Cielo Design) host inside com.mitsubishielectric.ada.app.androidauto.
-// Injects CieloClimateBar along the bottom of the 800x480 Android Auto screen (56 px tall, collapsible to
-// a compact floating corner pill). Configurable via /data/local/tmp/cielo_ultra.properties:
-//   enabled=true|false (default true)
-//   bar_height=56      (px)
-//   theme=dark|light   (default dark)
+// Injects CieloClimateBar along the bottom of the 800x480 Android Auto screen and watches
+// /data/local/tmp/cluster_mode.properties (bar=bubbles|bar|off, written by waa_bridge :5289)
+// so the user can live-switch between auto-fading Cielo Bubbles (full-screen AA), persistent
+// 42px Cielo Bar, or Off directly from ClusterCast.
 final class CieloUltraHost {
   private static final String PKG = "com.mitsubishielectric.ada.app.androidauto";
   private static final String PROPS_PATH = "/data/local/tmp/cielo_ultra.properties";
@@ -43,7 +44,7 @@ final class CieloUltraHost {
   }
 
   private static void attachBar(Activity act) {
-    Properties props = loadProps();
+    Properties props = loadProps(PROPS_PATH);
     if ("false".equalsIgnoreCase(props.getProperty("enabled", "true"))) return;
     View decor = act.getWindow() != null ? act.getWindow().getDecorView() : null;
     if (!(decor instanceof ViewGroup)) return;
@@ -56,17 +57,51 @@ final class CieloUltraHost {
     catch (Throwable ignored) {}
     boolean light = "light".equalsIgnoreCase(props.getProperty("theme", "dark"));
 
-    CieloClimateBar bar = new CieloClimateBar(act);
+    final CieloClimateBar bar = new CieloClimateBar(act);
     bar.setLightMode(light);
     FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, barH, Gravity.BOTTOM);
     root.addView(bar, lp);
+
+    watchBarMode(bar);
     Xlog.log("aaroad: cielo ultra climate bar attached (" + barH + "px, light=" + light + ")");
   }
 
-  private static Properties loadProps() {
+  private static void watchBarMode(final CieloClimateBar bar) {
+    final Handler ui = new Handler(Looper.getMainLooper());
+    final long[] lastMtime = new long[] {-1L};
+    final String[] lastMode = new String[] {""};
+    Runnable tick = new Runnable() {
+      @Override public void run() {
+        File f = new File(Meter.CLUSTER_MODE_PATH);
+        long mt = f.isFile() ? f.lastModified() : 0L;
+        if (mt != lastMtime[0]) {
+          lastMtime[0] = mt;
+          Properties p = loadProps(Meter.CLUSTER_MODE_PATH);
+          String mode = p.getProperty("bar", "bar").trim().toLowerCase();
+          if (!mode.equals(lastMode[0])) {
+            lastMode[0] = mode;
+            if ("off".equals(mode)) {
+              bar.setVisibility(View.GONE);
+            } else if ("bubbles".equals(mode)) {
+              bar.setVisibility(View.VISIBLE);
+              bar.setBubbleMode(true);
+            } else {
+              bar.setVisibility(View.VISIBLE);
+              bar.setBubbleMode(false);
+            }
+            Xlog.log("aaroad: cielo bar mode -> " + mode);
+          }
+        }
+        ui.postDelayed(this, 1000L);
+      }
+    };
+    ui.post(tick);
+  }
+
+  private static Properties loadProps(String path) {
     Properties p = new Properties();
-    File f = new File(PROPS_PATH);
+    File f = new File(path);
     if (!f.exists()) return p;
     FileInputStream in = null;
     try {

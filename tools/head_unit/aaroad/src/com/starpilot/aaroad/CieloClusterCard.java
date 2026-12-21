@@ -8,33 +8,45 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.media.AudioManager;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 
-// Authentic Android Auto Cielo (18.x Material 3 Expressive) Cluster HUD for the 584x215 Civic cluster.
+// Authentic Android Auto Cielo (18.x Material 3 Expressive) 3rd Cluster Display for the 584x215 Civic cluster.
 // Design goals:
 //   - Borderless frosted floating surface (zero heavy outlines)
-//   - Warm album-art / monet gradient wash across the right ETA card
-//   - Airy Google Sans-style typography, crisp monochrome turn arrow, minimal lane arrows
-//   - Clean rounded speed-limit / OP status pair mirroring real Cielo's "25 MPH | --" badge
+//   - Optional Inter font (/data/local/tmp/Inter-Medium.ttf / Inter-Bold.ttf) with clean sans-serif fallback
+//   - Side-by-side Turn-by-Turn (left) + ETA / Now Playing with directional skip slide transitions (right)
+//   - Transient steering-wheel Volume Bar morphing the bottom progress strip for 2.5 s on volume change
+//   - Live @aaroad.climate pill + Speed Limit / OP status pair
 // Clears the top 24px speedometer band.
 final class CieloClusterCard extends View {
+  private static final long THEME_ANIM_MS = 260L;
+  private static final long MEDIA_SLIDE_MS = 240L;
+  private static final long VOL_SHOW_MS = 2500L;
+
   private final Handler ui = new Handler(Looper.getMainLooper());
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-  private final Typeface tfBold = Typeface.create("sans-serif", Typeface.BOLD);
-  private final Typeface tfMed = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-  private final Typeface tfReg = Typeface.create("sans-serif", Typeface.NORMAL);
+  private final Typeface tfBold;
+  private final Typeface tfMed;
+  private final Typeface tfReg;
   private final RectF tmpRect = new RectF();
   private final Path tmpPath = new Path();
+  private final AudioManager audioMgr;
 
   private boolean lightMode = false;
   private float themeBlend = 0f;
   private float themeStart = 0f;
   private long themeAnimStartMs = 0L;
-  private static final long THEME_ANIM_MS = 260L;
-  private int accentRgb = 0xFFFFD8B5;
+  private int accentRgb = 0xFF8CE0D0;
 
   private String distanceText = "0.4 mi";
   private String roadText = "US-75 N · Central Expy";
@@ -45,6 +57,21 @@ final class CieloClusterCard extends View {
   private String vehicleSub = "OP";
   private boolean opActive = true;
   private CieloClimateBar.State climate = new CieloClimateBar.State();
+
+  // Now Playing right-card overlay with directional skip slide animation
+  private String mediaTitle = null;
+  private String mediaArtist = null;
+  private float mediaSlide = 0f;       // -1..1 offset during track skip
+  private int mediaSlideDir = 0;
+  private long mediaSlideStartMs = 0L;
+
+  // Transient volume bar state (morphs bottom progress strip for 2.5 s)
+  private int volLevel = -1;
+  private int volMax = 15;
+  private long volUntilMs = 0L;
+  private int lastObservedVol = -1;
+  private boolean liveRunning = false;
+  private long lastClimatePollMs = 0L;
 
   private final Runnable themeTick = new Runnable() {
     @Override
@@ -59,8 +86,57 @@ final class CieloClusterCard extends View {
     }
   };
 
+  private final Runnable slideTick = new Runnable() {
+    @Override
+    public void run() {
+      long elapsed = System.currentTimeMillis() - mediaSlideStartMs;
+      float t = Math.min(1f, Math.max(0f, elapsed / (float) MEDIA_SLIDE_MS));
+      float e = 1f - (1f - t) * (1f - t) * (1f - t);
+      mediaSlide = mediaSlideDir * (1f - e);
+      invalidate();
+      if (t < 1f) ui.postDelayed(this, 16L);
+      else mediaSlide = 0f;
+    }
+  };
+
+  private final Runnable volHideTick = new Runnable() {
+    @Override
+    public void run() {
+      invalidate();
+    }
+  };
+
+  private final Runnable liveTick = new Runnable() {
+    @Override
+    public void run() {
+      if (!liveRunning) return;
+      if (audioMgr != null) {
+        try {
+          int v = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC);
+          int m = Math.max(1, audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+          if (lastObservedVol >= 0 && v != lastObservedVol) {
+            showVolume(v, m);
+          }
+          lastObservedVol = v;
+        } catch (Throwable ignored) {}
+      }
+      long now = System.currentTimeMillis();
+      if (now - lastClimatePollMs >= 1500L) {
+        lastClimatePollMs = now;
+        pollClimateAsync();
+      }
+      ui.postDelayed(this, 250L);
+    }
+  };
+
   CieloClusterCard(Context ctx) {
     super(ctx);
+    tfBold = loadFont("/data/local/tmp/Inter-Bold.ttf", Typeface.create("sans-serif", Typeface.BOLD));
+    tfMed = loadFont("/data/local/tmp/Inter-Medium.ttf", Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    tfReg = loadFont("/data/local/tmp/Inter-Regular.ttf", Typeface.create("sans-serif", Typeface.NORMAL));
+    AudioManager am = null;
+    try { am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE); } catch (Throwable ignored) {}
+    audioMgr = am;
     strokePaint.setStyle(Paint.Style.STROKE);
     climate.connected = true;
     climate.powerOn = true;
@@ -68,6 +144,27 @@ final class CieloClusterCard extends View {
     climate.fan = 4;
     climate.ac = true;
     climate.auto = true;
+  }
+
+  private static Typeface loadFont(String path, Typeface fallback) {
+    try {
+      File f = new File(path);
+      if (f.isFile() && f.canRead()) return Typeface.createFromFile(f);
+    } catch (Throwable ignored) {}
+    return fallback;
+  }
+
+  void startLive() {
+    if (liveRunning) return;
+    liveRunning = true;
+    lastObservedVol = -1;
+    ui.removeCallbacks(liveTick);
+    ui.post(liveTick);
+  }
+
+  void stopLive() {
+    liveRunning = false;
+    ui.removeCallbacks(liveTick);
   }
 
   void setLightMode(boolean light) { setLightMode(light, true); }
@@ -104,12 +201,83 @@ final class CieloClusterCard extends View {
   }
 
   void setNav(String dist, String road, String eta, String rem, float prog) {
-    this.distanceText = dist;
-    this.roadText = road;
-    this.etaText = eta;
-    this.remText = rem;
-    this.progress = Math.max(0f, Math.min(1f, prog));
+    if (dist != null) this.distanceText = dist;
+    if (road != null) this.roadText = road;
+    if (eta != null) this.etaText = eta;
+    if (rem != null) this.remText = rem;
+    if (prog >= 0f) this.progress = Math.max(0f, Math.min(1f, prog));
     postInvalidate();
+  }
+
+  // Updates Now Playing card on the right; dir = +1 slides in from right (next), -1 from left (prev).
+  void setMedia(String title, String artist, int dir) {
+    this.mediaTitle = (title != null && title.trim().length() > 0) ? title.trim() : null;
+    this.mediaArtist = (artist != null && artist.trim().length() > 0) ? artist.trim() : null;
+    if (dir != 0 && this.mediaTitle != null) {
+      mediaSlideDir = dir > 0 ? 1 : -1;
+      mediaSlide = mediaSlideDir;
+      mediaSlideStartMs = System.currentTimeMillis();
+      ui.removeCallbacks(slideTick);
+      ui.post(slideTick);
+    } else {
+      mediaSlide = 0f;
+      postInvalidate();
+    }
+  }
+
+  void showVolume(int level, int max) {
+    this.volLevel = Math.max(0, level);
+    this.volMax = Math.max(1, max);
+    this.volUntilMs = System.currentTimeMillis() + VOL_SHOW_MS;
+    ui.removeCallbacks(volHideTick);
+    ui.postDelayed(volHideTick, VOL_SHOW_MS + 40L);
+    postInvalidate();
+  }
+
+  private void pollClimateAsync() {
+    Thread t = new Thread(new Runnable() {
+      @Override public void run() {
+        LocalSocket sock = new LocalSocket();
+        try {
+          sock.connect(new LocalSocketAddress(ClimateBridge.SOCKET, LocalSocketAddress.Namespace.ABSTRACT));
+          sock.setSoTimeout(600);
+          OutputStream out = sock.getOutputStream();
+          out.write("state\n".getBytes("UTF-8"));
+          out.flush();
+          BufferedReader br = new BufferedReader(new InputStreamReader(sock.getInputStream(), "UTF-8"));
+          String resp = br.readLine();
+          if (resp != null && resp.startsWith("ok ")) {
+            final CieloClimateBar.State ns = new CieloClimateBar.State();
+            ns.connected = parseKv(resp, "conn", 0) != 0;
+            ns.fan = parseKv(resp, "fan", 0);
+            ns.powerOn = ns.fan > 0 || parseKv(resp, "auto", 0) != 0;
+            int tempRaw = parseKv(resp, "temp", 71);
+            ns.tempF = tempRaw;
+            ns.ac = parseKv(resp, "ac", 0) != 0;
+            ns.auto = parseKv(resp, "auto", 0) != 0;
+            ui.post(new Runnable() {
+              @Override public void run() { setClimateState(ns); }
+            });
+          }
+        } catch (Throwable ignored) {
+        } finally {
+          try { sock.close(); } catch (Throwable ignored) {}
+        }
+      }
+    }, "cielo-cluster-clim");
+    t.setDaemon(true);
+    t.start();
+  }
+
+  private static int parseKv(String line, String key, int def) {
+    String tok = key + "=";
+    int i = line.indexOf(tok);
+    if (i < 0) return def;
+    int s = i + tok.length();
+    int e = line.indexOf(' ', s);
+    if (e < 0) e = line.length();
+    try { return Integer.parseInt(line.substring(s, e).trim()); }
+    catch (Throwable ignored) { return def; }
   }
 
   @Override
@@ -119,102 +287,134 @@ final class CieloClusterCard extends View {
     if (w <= 0 || h <= 0) return;
 
     float tb = themeBlend;
-    // Exact Android Auto 18.3.665024-release tokens (boardwalk / gm_ref_palette / cielo)
-    int frostedCard = CieloClimateBar.blendColor(0xEE282A2D, 0xF7F8F9FA, tb); // boardwalk_gray_868 / grey50
-    int washTop = CieloClimateBar.blendColor(CieloClimateBar.blendColor(0xFF2E3134, accentRgb, 0.22f),
+    int frostedCard = CieloClimateBar.blendColor(0xEE181A1E, 0xF7F8F9FA, tb);
+    int washTop = CieloClimateBar.blendColor(CieloClimateBar.blendColor(0xFF1F2328, accentRgb, 0.22f),
                                              CieloClimateBar.blendColor(0xFFF1F3F4, accentRgb, 0.24f), tb);
-    int washBot = CieloClimateBar.blendColor(0xFF202124, 0xFFE8EAED, tb);     // grey900 / grey200
-    int fgPrimary = CieloClimateBar.blendColor(0xFFFAFAFA, 0xFF202124, tb);   // gearhead_sdk_tint_light / grey900
-    int fgMuted = CieloClimateBar.blendColor(0xFFBDC1C6, 0xFF3C4043, tb);     // boardwalk_gray_400 / grey800
-    int softPill = CieloClimateBar.blendColor(0xFF3C4043, 0xFFE8EAED, tb);    // grey800 / grey200
+    int washBot = CieloClimateBar.blendColor(0xFF101215, 0xFFE8EAED, tb);
+    int fgPrimary = CieloClimateBar.blendColor(0xFFFAFAFA, 0xFF202124, tb);
+    int fgMuted = CieloClimateBar.blendColor(0xFFBDC1C6, 0xFF3C4043, tb);
+    int softPill = CieloClimateBar.blendColor(0xFF2E3238, 0xFFE8EAED, tb);
     int activePill = CieloClimateBar.blendColor(accentRgb, CieloClimateBar.blendColor(accentRgb, 0xFF202124, 0.08f), tb);
-    int activeInk = 0xFF1E1712;
-    int trackBg = CieloClimateBar.blendColor(0x27F0F1F4, 0x22202124, tb);     // dashboard_coolwalk_legacy_progress_surface
+    int activeInk = 0xFF0B1C19;
+    int trackBg = CieloClimateBar.blendColor(0x27F0F1F4, 0x22202124, tb);
 
-    float padX = 12f; // ~8dp * 1.5x (cielo_insets)
-    float topPad = Math.max(30f, h * 0.14f); // clear Civic speedometer digits
-    float botPad = 12f;
+    float padX = 12f;
+    float topPad = Math.max(28f, h * 0.13f);
+    float botPad = 10f;
     float cardH = h - topPad - botPad;
-    float r = 36f; // ~24dp * 1.5x (coolwalk_dashboard_card_radius / turncard)
+    float r = 32f;
 
-    // 1. Left borderless frosted Turn-by-Turn Card (66% width)
-    float gap = 14f;
-    float leftW = (w - padX * 2f - gap) * 0.66f;
+    // 1. Left borderless frosted Turn-by-Turn Card (64% width)
+    float gap = 12f;
+    float leftW = (w - padX * 2f - gap) * 0.64f;
     RectF navCard = new RectF(padX, topPad, padX + leftW, h - botPad);
     fillPill(c, navCard, r, frostedCard);
 
-    // Crisp floating circular arrow badge (soft tonal, no heavy box)
-    float circleS = Math.min(68f, cardH * 0.34f);
-    float cxBadge = navCard.left + 26f + circleS * 0.5f;
-    float cyBadge = navCard.top + 26f + circleS * 0.5f;
+    float circleS = Math.min(62f, cardH * 0.34f);
+    float cxBadge = navCard.left + 22f + circleS * 0.5f;
+    float cyBadge = navCard.top + 22f + circleS * 0.5f;
     paint.setStyle(Paint.Style.FILL);
     paint.setColor(activePill);
     c.drawCircle(cxBadge, cyBadge, circleS * 0.5f, paint);
     drawRightTurnArrow(c, cxBadge, cyBadge, circleS * 0.25f, activeInk);
 
-    // Distance + Road text
-    float tx = cxBadge + circleS * 0.5f + 20f;
+    float tx = cxBadge + circleS * 0.5f + 16f;
     paint.setStyle(Paint.Style.FILL);
     paint.setTextAlign(Paint.Align.LEFT);
     paint.setTypeface(tfMed);
-    paint.setTextSize(Math.min(40f, cardH * 0.19f));
+    paint.setTextSize(Math.min(36f, cardH * 0.20f));
     paint.setColor(fgPrimary);
     c.drawText(distanceText, tx, cyBadge - 2f, paint);
 
     paint.setTypeface(tfReg);
-    paint.setTextSize(Math.min(22f, cardH * 0.105f));
+    paint.setTextSize(Math.min(20f, cardH * 0.11f));
     paint.setColor(fgMuted);
-    c.drawText(roadText, tx, cyBadge + Math.min(28f, cardH * 0.13f), paint);
+    c.drawText(ellipsize(roadText, 24), tx, cyBadge + Math.min(24f, cardH * 0.13f), paint);
 
-    // Bottom row inside nav card: clean monochrome lane arrows (left) + Cielo speed/OP badge pair (right)
-    float bottomRowY = navCard.bottom - 52f;
+    // Bottom row inside nav card: lane arrows (left) + Cielo speed/OP badge pair (right)
+    float bottomRowY = navCard.bottom - 46f;
     for (int i = 0; i < 3; i++) {
-      float lx = navCard.left + 32f + i * 38f;
+      float lx = navCard.left + 28f + i * 34f;
       boolean active = (i == 2);
-      drawMiniLaneArrow(c, lx, bottomRowY, 10f, active, active ? fgPrimary : fgMuted);
+      drawMiniLaneArrow(c, lx, bottomRowY, 9f, active, active ? fgPrimary : fgMuted);
     }
 
-    // Authentic Cielo paired pill badge (matches real AA 18.x "25 MPH | --" rounded rectangle pair)
-    float bpW = 108f;
-    float bpH = 44f;
-    RectF badgePair = new RectF(navCard.right - 26f - bpW, bottomRowY - bpH * 0.5f, navCard.right - 26f, bottomRowY + bpH * 0.5f);
-    fillPill(c, badgePair, 14f, softPill);
-    // Left half: Speed limit (white crisp box inside pill)
+    float bpW = 104f;
+    float bpH = 40f;
+    RectF badgePair = new RectF(navCard.right - 22f - bpW, bottomRowY - bpH * 0.5f, navCard.right - 22f, bottomRowY + bpH * 0.5f);
+    fillPill(c, badgePair, 12f, softPill);
     RectF limRect = new RectF(badgePair.left + 4f, badgePair.top + 4f, badgePair.centerX() - 2f, badgePair.bottom - 4f);
-    fillPill(c, limRect, 10f, 0xFFF7F8FA);
-    drawCenteredText(c, speedLimit, limRect.centerX(), limRect.top + limRect.height() * 0.42f, 15f, 0xFF181A1F, tfBold);
-    drawCenteredText(c, "MPH", limRect.centerX(), limRect.top + limRect.height() * 0.78f, 7.5f, 0xFF5F6368, tfBold);
-    // Right half: OP engaged status (subtle mint/monochrome)
+    fillPill(c, limRect, 9f, 0xFFF7F8FA);
+    drawCenteredText(c, speedLimit, limRect.centerX(), limRect.top + limRect.height() * 0.42f, 14f, 0xFF181A1F, tfBold);
+    drawCenteredText(c, "MPH", limRect.centerX(), limRect.top + limRect.height() * 0.78f, 7f, 0xFF5F6368, tfBold);
     int opFg = opActive ? CieloClimateBar.blendColor(0xFF81C995, 0xFF137333, tb) : fgMuted;
-    drawCenteredText(c, vehicleSub, badgePair.centerX() + 26f, badgePair.centerY(), 14f, opFg, tfBold);
+    drawCenteredText(c, vehicleSub, badgePair.centerX() + 25f, badgePair.centerY(), 13.5f, opFg, tfBold);
 
-    // Whisper-thin rounded progress bar along very bottom
-    float barY = navCard.bottom - 18f;
-    tmpRect.set(navCard.left + 26f, barY, navCard.right - 26f, barY + 5f);
-    fillPill(c, tmpRect, 2.5f, trackBg);
-    tmpRect.right = tmpRect.left + (tmpRect.right - tmpRect.left) * progress;
-    fillPill(c, tmpRect, 2.5f, activePill);
+    // Bottom progress strip — temporarily morphs into a live Volume Bar on steering-wheel volume changes
+    boolean showingVol = volLevel >= 0 && System.currentTimeMillis() < volUntilMs;
+    float barY = navCard.bottom - 16f;
+    float barLeft = navCard.left + 22f;
+    float barRight = navCard.right - 22f;
+    if (showingVol) {
+      String vLbl = "VOL " + volLevel;
+      paint.setTypeface(tfBold);
+      paint.setTextSize(11f);
+      paint.setTextAlign(Paint.Align.LEFT);
+      paint.setColor(activePill);
+      c.drawText(vLbl, barLeft, barY + 6f, paint);
+      float vlW = paint.measureText(vLbl) + 10f;
+      tmpRect.set(barLeft + vlW, barY, barRight, barY + 6f);
+      fillPill(c, tmpRect, 3f, trackBg);
+      float frac = Math.max(0f, Math.min(1f, volLevel / (float) volMax));
+      tmpRect.right = tmpRect.left + (tmpRect.right - tmpRect.left) * frac;
+      fillPill(c, tmpRect, 3f, activePill);
+    } else {
+      tmpRect.set(barLeft, barY, barRight, barY + 5f);
+      fillPill(c, tmpRect, 2.5f, trackBg);
+      tmpRect.right = tmpRect.left + (tmpRect.right - tmpRect.left) * progress;
+      fillPill(c, tmpRect, 2.5f, activePill);
+    }
 
-    // 2. Right borderless warm album-wash ETA + Climate Card (34% width)
+    // 2. Right borderless warm-wash Card (36% width): Now Playing (when set) or ETA + Climate
     float rightX = navCard.right + gap;
-    RectF etaCard = new RectF(rightX, topPad, w - padX, h - botPad);
+    RectF rightCard = new RectF(rightX, topPad, w - padX, h - botPad);
     paint.setStyle(Paint.Style.FILL);
-    paint.setShader(new LinearGradient(etaCard.left, etaCard.top, etaCard.right, etaCard.bottom,
+    paint.setShader(new LinearGradient(rightCard.left, rightCard.top, rightCard.right, rightCard.bottom,
         washTop, washBot, Shader.TileMode.CLAMP));
-    c.drawRoundRect(etaCard, r, r, paint);
+    c.drawRoundRect(rightCard, r, r, paint);
     paint.setShader(null);
 
-    drawCenteredText(c, etaText, etaCard.centerX(), etaCard.top + cardH * 0.30f, Math.min(44f, cardH * 0.21f), fgPrimary, tfMed);
-    drawCenteredText(c, remText, etaCard.centerX(), etaCard.top + cardH * 0.49f, Math.min(18f, cardH * 0.088f), fgMuted, tfReg);
+    if (mediaTitle != null) {
+      c.save();
+      c.clipRect(rightCard);
+      float dx = mediaSlide * rightCard.width() * 0.45f;
+      drawCenteredText(c, ellipsize(mediaTitle, 15), rightCard.centerX() + dx, rightCard.top + cardH * 0.28f,
+          Math.min(24f, cardH * 0.14f), fgPrimary, tfBold);
+      if (mediaArtist != null) {
+        drawCenteredText(c, ellipsize(mediaArtist, 18), rightCard.centerX() + dx, rightCard.top + cardH * 0.46f,
+            Math.min(16f, cardH * 0.095f), fgMuted, tfReg);
+      }
+      c.restore();
+    } else {
+      drawCenteredText(c, etaText, rightCard.centerX(), rightCard.top + cardH * 0.28f,
+          Math.min(40f, cardH * 0.21f), fgPrimary, tfMed);
+      drawCenteredText(c, remText, rightCard.centerX(), rightCard.top + cardH * 0.47f,
+          Math.min(16f, cardH * 0.088f), fgMuted, tfReg);
+    }
 
-    // Synced Climate pill nested cleanly at bottom of ETA card (matches Cielo Play pill geometry)
-    float pillW = etaCard.width() * 0.78f;
-    float pillH = Math.min(54f, cardH * 0.23f);
-    RectF climPill = new RectF(etaCard.centerX() - pillW * 0.5f, etaCard.bottom - 24f - pillH,
-                               etaCard.centerX() + pillW * 0.5f, etaCard.bottom - 24f);
+    // Synced Climate pill nested cleanly at bottom of right card
+    float pillW = rightCard.width() * 0.80f;
+    float pillH = Math.min(46f, cardH * 0.24f);
+    RectF climPill = new RectF(rightCard.centerX() - pillW * 0.5f, rightCard.bottom - 18f - pillH,
+                               rightCard.centerX() + pillW * 0.5f, rightCard.bottom - 18f);
     fillPill(c, climPill, pillH * 0.5f, activePill);
     String cLabel = climate.powerOn ? (climate.tempF + "°  ·  " + (climate.ac ? "A/C" : "F" + climate.fan)) : "Off";
-    drawCenteredText(c, cLabel, climPill.centerX(), climPill.centerY(), Math.min(20f, pillH * 0.40f), activeInk, tfMed);
+    drawCenteredText(c, cLabel, climPill.centerX(), climPill.centerY(), Math.min(18f, pillH * 0.42f), activeInk, tfMed);
+  }
+
+  private static String ellipsize(String s, int max) {
+    if (s == null || s.length() <= max) return s == null ? "" : s;
+    return s.substring(0, Math.max(1, max - 1)) + "…";
   }
 
   private void fillPill(Canvas c, RectF r, float radius, int fillColor) {

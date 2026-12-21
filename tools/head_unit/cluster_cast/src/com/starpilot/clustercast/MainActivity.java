@@ -1,12 +1,14 @@
 package com.starpilot.clustercast;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,6 +19,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -25,6 +28,10 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -50,6 +57,9 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   private TextView statusTv, statusBadge, cropValueTv, modePillAa, modePillSp;
   private TextView tabCastBtn, tabTuneBtn, tabSourceBtn;
   private TextView netSummaryBadge, shizukuBadge, shizukuStatusTv;
+  private TextView clMapBtn, clCieloBtn, clCastBtn, clStockBtn;
+  private TextView barBubBtn, barBarBtn, barOffBtn;
+  private TextView clusterModeStatusTv;
   private Button projBtn, castUrlBtn, shizukuBtn;
   private UiKit.ClusterStripView clusterPreview;
   private LinearLayout castPane, netFieldsBox;
@@ -62,6 +72,8 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   private boolean isLive = false;
   private boolean netExpanded = false;
   private int activeCastMode = MODE_NONE;
+  private String clusterMode = "map";
+  private String aaBarMode = "bar";
   private int shizukuProbeState = -1; // -1 unknown, 0 off, 1 no-perm, 2 ready
   private String shizukuNotice = null;
   private boolean shizukuNoticeErr = false;
@@ -89,6 +101,8 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
     starPortMode = p.getBoolean("source_starport", false);
     activeCastMode = p.getInt("active_cast_mode", MODE_NONE);
+    clusterMode = p.getString("cluster_mode", "map");
+    aaBarMode = p.getString("aa_bar_mode", "bar");
 
     ScrollView sv = new ScrollView(this);
     sv.setBackgroundColor(UiKit.BG_CANVAS);
@@ -189,6 +203,63 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     castPane = new LinearLayout(this);
     castPane.setOrientation(LinearLayout.VERTICAL);
     root.addView(castPane);
+
+    // 3-Mode Cluster Display Switcher + AA Climate UI + HU Health Check (:5289)
+    LinearLayout clCard = UiKit.makeCard(this, 26, UiKit.CARD_BG, UiKit.HAIRLINE);
+    LinearLayout clHead = new LinearLayout(this);
+    clHead.setOrientation(LinearLayout.HORIZONTAL);
+    clHead.setGravity(Gravity.CENTER_VERTICAL);
+    clHead.addView(UiKit.makeText(this, "Cluster Display", 17, UiKit.TEXT_MAIN, true),
+        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    TextView healthPill = UiKit.makeBadge(this, "HU Health", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MAIN);
+    healthPill.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { showHealthDialog(); }
+    });
+    clHead.addView(healthPill);
+    clCard.addView(clHead);
+
+    LinearLayout clBar = new LinearLayout(this);
+    clBar.setOrientation(LinearLayout.HORIZONTAL);
+    clBar.setPadding(UiKit.dp(this, 3), UiKit.dp(this, 3), UiKit.dp(this, 3), UiKit.dp(this, 3));
+    clBar.setBackground(UiKit.strokedRect(UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 999)));
+    LinearLayout.LayoutParams clBarLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    clBarLp.setMargins(0, UiKit.dp(this, 11), 0, UiKit.dp(this, 10));
+
+    clMapBtn = makeClusterPill("Map", "map");
+    clCieloBtn = makeClusterPill("Cielo", "cielo");
+    clCastBtn = makeClusterPill("Cast", "cast");
+    clStockBtn = makeClusterPill("Stock", "stock");
+    clBar.addView(clMapBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    clBar.addView(clCieloBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    clBar.addView(clCastBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    clBar.addView(clStockBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    clCard.addView(clBar, clBarLp);
+
+    LinearLayout barRow = new LinearLayout(this);
+    barRow.setOrientation(LinearLayout.HORIZONTAL);
+    barRow.setGravity(Gravity.CENTER_VERTICAL);
+    TextView barLbl = UiKit.makeText(this, "AA Climate", 13.5f, UiKit.TEXT_MUTED, false);
+    barLbl.setPadding(0, 0, UiKit.dp(this, 10), 0);
+    barRow.addView(barLbl);
+
+    LinearLayout barSeg = new LinearLayout(this);
+    barSeg.setOrientation(LinearLayout.HORIZONTAL);
+    barSeg.setPadding(UiKit.dp(this, 3), UiKit.dp(this, 3), UiKit.dp(this, 3), UiKit.dp(this, 3));
+    barSeg.setBackground(UiKit.strokedRect(UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 999)));
+    barBubBtn = makeBarPill("Bubbles", "bubbles");
+    barBarBtn = makeBarPill("Bar", "bar");
+    barOffBtn = makeBarPill("Off", "off");
+    barSeg.addView(barBubBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
+    barSeg.addView(barBarBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
+    barSeg.addView(barOffBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
+    barRow.addView(barSeg, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    clCard.addView(barRow);
+
+    clusterModeStatusTv = UiKit.makeText(this, "", 13f, UiKit.TEXT_MUTED, false);
+    clusterModeStatusTv.setPadding(0, UiKit.dp(this, 9), 0, 0);
+    clCard.addView(clusterModeStatusTv);
+    castPane.addView(clCard);
 
     // Live 576x192 Cluster Bezel Preview + Dynamic Screen/Single-App Cast Card
     LinearLayout mirrorCard = UiKit.makeCard(this, 26, UiKit.CARD_BG, UiKit.HAIRLINE);
@@ -449,6 +520,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     clusterPreview.setState(cropSeek.getProgress(), fill, isLive);
 
     updateCastButtons();
+    updateClusterModeStyles();
     if (tuneTab != null) tuneTab.setAccentMode(starPortMode);
     updateTabStyles();
   }
@@ -753,6 +825,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   protected void onResume() {
     super.onResume();
     probeShizukuAsync();
+    syncClusterModeFromHuAsync();
     ui.post(statusTick);
   }
 
@@ -894,5 +967,250 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   private static int parseInt(EditText et, int def) {
     try { return Integer.parseInt(et.getText().toString().trim()); }
     catch (Throwable t) { return def; }
+  }
+
+  private TextView makeClusterPill(String label, final String modeVal) {
+    TextView tv = UiKit.makeMediumText(this, label, 13.5f, UiKit.TEXT_MUTED);
+    tv.setGravity(Gravity.CENTER);
+    tv.setSingleLine(true);
+    tv.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 8));
+    tv.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { applyClusterDisplay(modeVal, null); }
+    });
+    return tv;
+  }
+
+  private TextView makeBarPill(String label, final String barVal) {
+    TextView tv = UiKit.makeMediumText(this, label, 13f, UiKit.TEXT_MUTED);
+    tv.setGravity(Gravity.CENTER);
+    tv.setSingleLine(true);
+    tv.setPadding(0, UiKit.dp(this, 7), 0, UiKit.dp(this, 7));
+    tv.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { applyClusterDisplay(null, barVal); }
+    });
+    return tv;
+  }
+
+  private void updateClusterModeStyles() {
+    if (clMapBtn == null) return;
+    int fill = UiKit.accentFill(starPortMode);
+    int onFill = UiKit.accentOnFill(starPortMode);
+    styleTab(clMapBtn, "map".equals(clusterMode), fill, onFill);
+    styleTab(clCieloBtn, "cielo".equals(clusterMode), fill, onFill);
+    styleTab(clCastBtn, "cast".equals(clusterMode), fill, onFill);
+    styleTab(clStockBtn, "stock".equals(clusterMode), fill, onFill);
+    styleTab(barBubBtn, "bubbles".equals(aaBarMode), fill, onFill);
+    styleTab(barBarBtn, "bar".equals(aaBarMode), fill, onFill);
+    styleTab(barOffBtn, "off".equals(aaBarMode), fill, onFill);
+    if (clusterModeStatusTv != null && clusterModeStatusTv.getText().length() == 0) {
+      clusterModeStatusTv.setText("Active: " + prettyCluster(clusterMode) + " · AA Climate: " + prettyBar(aaBarMode));
+    }
+  }
+
+  private static String prettyCluster(String m) {
+    if ("cielo".equals(m)) return "Cielo HUD";
+    if ("cast".equals(m)) return "Cast Stream";
+    if ("stock".equals(m)) return "Stock Honda";
+    return "Cluster Map";
+  }
+
+  private static String prettyBar(String b) {
+    if ("bubbles".equals(b)) return "Bubbles";
+    if ("off".equals(b)) return "Off";
+    return "Persistent Bar";
+  }
+
+  private String bridgeBaseUrl() {
+    String ep = getSharedPreferences(PREFS, MODE_PRIVATE).getString("hu_switch_endpoint", "192.168.77.1:5289").trim();
+    if (ep.isEmpty()) ep = "192.168.77.1:5289";
+    if (!ep.startsWith("http://") && !ep.startsWith("https://")) ep = "http://" + ep;
+    return ep;
+  }
+
+  private void applyClusterDisplay(final String newMode, final String newBar) {
+    if (newMode != null) clusterMode = newMode;
+    if (newBar != null) aaBarMode = newBar;
+    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+        .putString("cluster_mode", clusterMode)
+        .putString("aa_bar_mode", aaBarMode)
+        .apply();
+    updateClusterModeStyles();
+    StringBuilder q = new StringBuilder("/cluster?");
+    if (newMode != null) q.append("mode=").append(newMode);
+    if (newBar != null) {
+      if (newMode != null) q.append("&");
+      q.append("bar=").append(newBar);
+    }
+    final String url = bridgeBaseUrl() + q.toString();
+    clusterModeStatusTv.setText("Applying to Civic HU...");
+    clusterModeStatusTv.setTextColor(UiKit.TEXT_MUTED);
+    new Thread(new Runnable() {
+      @Override public void run() {
+        final String[] r = httpReq("POST", url, 3500);
+        ui.post(new Runnable() {
+          @Override public void run() {
+            if ("200".equals(r[0])) {
+              parseClusterBody(r[1]);
+              updateClusterModeStyles();
+              clusterModeStatusTv.setText("Applied · " + prettyCluster(clusterMode) + " · AA Climate: " + prettyBar(aaBarMode));
+              clusterModeStatusTv.setTextColor(UiKit.accentFill(starPortMode));
+            } else {
+              clusterModeStatusTv.setText("Saved locally (HU :5289 offline: " + r[1] + ")");
+              clusterModeStatusTv.setTextColor(UiKit.TEXT_MUTED);
+            }
+          }
+        });
+      }
+    }, "cc-cluster-set").start();
+  }
+
+  private void syncClusterModeFromHuAsync() {
+    final String url = bridgeBaseUrl() + "/cluster";
+    new Thread(new Runnable() {
+      @Override public void run() {
+        final String[] r = httpReq("GET", url, 2200);
+        if ("200".equals(r[0])) {
+          ui.post(new Runnable() {
+            @Override public void run() {
+              parseClusterBody(r[1]);
+              updateClusterModeStyles();
+              clusterModeStatusTv.setText("Synced · " + prettyCluster(clusterMode) + " · AA Climate: " + prettyBar(aaBarMode));
+              clusterModeStatusTv.setTextColor(UiKit.TEXT_MUTED);
+            }
+          });
+        }
+      }
+    }, "cc-cluster-get").start();
+  }
+
+  private void parseClusterBody(String body) {
+    if (body == null) return;
+    String[] lines = body.split("\n");
+    for (int i = 0; i < lines.length; i++) {
+      String ln = lines[i].trim();
+      if (ln.startsWith("cluster=")) {
+        String v = ln.substring(8).trim();
+        if ("map".equals(v) || "cielo".equals(v) || "cast".equals(v) || "stock".equals(v)) clusterMode = v;
+      } else if (ln.startsWith("bar=")) {
+        String v = ln.substring(4).trim();
+        if ("bubbles".equals(v) || "bar".equals(v) || "off".equals(v)) aaBarMode = v;
+      }
+    }
+    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+        .putString("cluster_mode", clusterMode)
+        .putString("aa_bar_mode", aaBarMode)
+        .apply();
+  }
+
+  private void showHealthDialog() {
+    final Dialog dlg = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen);
+    dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+    int accent = UiKit.accentFill(starPortMode);
+    int onAccent = UiKit.accentOnFill(starPortMode);
+    int stroke = UiKit.accentStroke(starPortMode);
+
+    LinearLayout shell = new LinearLayout(this);
+    shell.setOrientation(LinearLayout.VERTICAL);
+    shell.setBackgroundColor(UiKit.BG_CANVAS);
+    shell.setFitsSystemWindows(true);
+    shell.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 20), UiKit.dp(this, 18), UiKit.dp(this, 24));
+
+    LinearLayout top = new LinearLayout(this);
+    top.setOrientation(LinearLayout.HORIZONTAL);
+    top.setGravity(Gravity.CENTER_VERTICAL);
+    LinearLayout tCol = new LinearLayout(this);
+    tCol.setOrientation(LinearLayout.VERTICAL);
+    tCol.addView(UiKit.makeText(this, "Civic HU Health", 23, UiKit.TEXT_MAIN, true));
+    tCol.addView(UiKit.makeText(this, bridgeBaseUrl() + "/health", 13f, UiKit.TEXT_MUTED, false));
+    top.addView(tCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    TextView closePill = UiKit.makeBadge(this, "Close", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MAIN);
+    closePill.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { dlg.dismiss(); }
+    });
+    top.addView(closePill);
+    shell.addView(top);
+
+    LinearLayout card = UiKit.makeCard(this, 22, UiKit.CARD_BG, UiKit.HAIRLINE);
+    LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+    cLp.setMargins(0, UiKit.dp(this, 14), 0, UiKit.dp(this, 12));
+    ScrollView sv = new ScrollView(this);
+    final TextView outTv = UiKit.makeText(this, "Querying Civic HU bridge...", 14f, UiKit.TEXT_BODY, false);
+    outTv.setTypeface(Typeface.MONOSPACE);
+    outTv.setLineSpacing(UiKit.dp(this, 5), 1f);
+    sv.addView(outTv);
+    card.addView(sv);
+    shell.addView(card, cLp);
+
+    final Runnable loadHealth = new Runnable() {
+      @Override public void run() {
+        outTv.setText("Querying " + bridgeBaseUrl() + "/health ...");
+        outTv.setTextColor(UiKit.TEXT_MUTED);
+        final String url = bridgeBaseUrl() + "/health";
+        new Thread(new Runnable() {
+          @Override public void run() {
+            final String[] r = httpReq("GET", url, 4000);
+            ui.post(new Runnable() {
+              @Override public void run() {
+                if ("200".equals(r[0])) {
+                  outTv.setText(r[1].trim());
+                  outTv.setTextColor(UiKit.TEXT_MAIN);
+                } else {
+                  outTv.setText("Civic HU unreachable (" + r[1] + ")\n\nConnect to the Civic HU Wi-Fi hotspot (192.168.77.1) or set your Tailscale IP in Source.");
+                  outTv.setTextColor(UiKit.DANGER_INK);
+                }
+              }
+            });
+          }
+        }, "cc-hu-health").start();
+      }
+    };
+
+    Button refBtn = UiKit.makeButton(this, "Refresh Health Check", accent, stroke, onAccent, 24);
+    refBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { loadHealth.run(); }
+    });
+    shell.addView(refBtn);
+
+    dlg.setContentView(shell);
+    Window w = dlg.getWindow();
+    if (w != null) {
+      w.setBackgroundDrawable(new ColorDrawable(UiKit.BG_CANVAS));
+      w.setStatusBarColor(UiKit.BG_CANVAS);
+      w.setNavigationBarColor(UiKit.BG_CANVAS);
+    }
+    dlg.show();
+    loadHealth.run();
+  }
+
+  private static String[] httpReq(String method, String urlStr, int timeoutMs) {
+    HttpURLConnection c = null;
+    try {
+      c = (HttpURLConnection) new URL(urlStr).openConnection();
+      c.setRequestMethod(method);
+      c.setConnectTimeout(timeoutMs);
+      c.setReadTimeout(timeoutMs);
+      if ("POST".equals(method)) {
+        c.setDoOutput(true);
+        c.getOutputStream().close();
+      }
+      int code = c.getResponseCode();
+      InputStream in = (code >= 200 && code < 400) ? c.getInputStream() : c.getErrorStream();
+      String body = "";
+      if (in != null) {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[1024];
+        int n;
+        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        body = new String(bos.toByteArray(), "UTF-8");
+      }
+      return new String[] { String.valueOf(code), body };
+    } catch (Throwable t) {
+      String m = t.getMessage();
+      return new String[] { "ERR", (m != null && !m.isEmpty()) ? m : t.getClass().getSimpleName() };
+    } finally {
+      if (c != null) c.disconnect();
+    }
   }
 }
