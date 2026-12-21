@@ -23,12 +23,15 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class MainActivity extends Activity {
   private static final int REQ_PROJ = 42;
   private static final String PREFS = "clustercast";
+  private static final Pattern URL_PAT = Pattern.compile("(https?://\\S+|stremio://\\S+|vnd\\.youtube:\\S+|magnet:\\?\\S+)");
 
-  private EditText hostEt, portEt, fpsEt, qualEt;
+  private EditText hostEt, portEt, fpsEt, qualEt, urlEt;
   private SeekBar cropSeek;
   private Spinner appSpin;
   private TextView statusTv, cropLabel;
@@ -40,7 +43,9 @@ public final class MainActivity extends Activity {
     @Override
     public void run() {
       if (ShizukuBridge.isRunning()) {
-        statusTv.setText("Shizuku VirtualDisplay active -> " + hostEt.getText() + ":" + portEt.getText());
+        int id = ShizukuBridge.readActiveDisplayId();
+        String dStr = id > 0 ? " (display #" + id + ", screen-off safe)" : "";
+        statusTv.setText("Shizuku VirtualDisplay active" + dStr + " -> " + hostEt.getText() + ":" + portEt.getText());
       } else if (!"Idle".equals(StreamService.statusLine)) {
         statusTv.setText(StreamService.statusLine);
       }
@@ -99,6 +104,18 @@ public final class MainActivity extends Activity {
     if (!appComponents.isEmpty()) appSpin.setSelection(defIdx);
     root.addView(appSpin);
 
+    urlEt = labeledInput(root, "Video URL (or use Share -> Cast to Cluster)", p.getString("last_url", ""));
+
+    Button castUrlBtn = actionButton(root, "Cast URL to Cluster (Screen-Off Safe)", 0xFF00897B);
+    castUrlBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { castUrl(urlEt.getText().toString().trim()); }
+    });
+
+    Button shizukuBtn = actionButton(root, "Start Shizuku Virtual Display", 0xFF1E88E5);
+    shizukuBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { startShizuku(); }
+    });
+
     int savedCrop = p.getInt("crop_y", 50);
     cropLabel = new TextView(this);
     cropLabel.setText("MediaProjection vertical crop: " + savedCrop + "%");
@@ -118,11 +135,6 @@ public final class MainActivity extends Activity {
     });
     root.addView(cropSeek);
 
-    Button shizukuBtn = actionButton(root, "Start Shizuku Virtual Display", 0xFF1E88E5);
-    shizukuBtn.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { startShizuku(); }
-    });
-
     Button projBtn = actionButton(root, "Start Screen / Single-App Cast", 0xFF2E7D32);
     projBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { startProjection(); }
@@ -134,6 +146,87 @@ public final class MainActivity extends Activity {
     });
 
     setContentView(sv);
+    handleIncomingIntent(getIntent());
+  }
+
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    setIntent(intent);
+    handleIncomingIntent(intent);
+  }
+
+  private void handleIncomingIntent(Intent intent) {
+    if (intent == null) return;
+    if (Intent.ACTION_SEND.equals(intent.getAction())) {
+      String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+      if (text != null) {
+        String url = extractUrl(text);
+        if (url != null) {
+          urlEt.setText(url);
+          castUrl(url);
+        } else {
+          statusTv.setText("No URL found in shared text");
+        }
+      }
+    }
+  }
+
+  private static String extractUrl(String text) {
+    Matcher m = URL_PAT.matcher(text);
+    return m.find() ? m.group(1) : null;
+  }
+
+  private String pickPackageForUrl(String url) {
+    String lower = url.toLowerCase();
+    if (lower.contains("youtube.com") || lower.contains("youtu.be") || lower.startsWith("vnd.youtube:")) {
+      // Prefer ReVanced / Morphe if installed (no lock-screen playback nag), else stock YouTube
+      String[] ytPkgs = new String[] {
+          "app.rvx.android.youtube",
+          "app.morphe.android.youtube",
+          "app.revanced.android.youtube",
+          "com.google.android.youtube"
+      };
+      PackageManager pm = getPackageManager();
+      for (String pkg : ytPkgs) {
+        try {
+          pm.getPackageInfo(pkg, 0);
+          return pkg;
+        } catch (Throwable ignored) {}
+      }
+    } else if (lower.startsWith("stremio://") || lower.contains("strem.io") || lower.startsWith("magnet:")) {
+      try {
+        getPackageManager().getPackageInfo("com.stremio.one", 0);
+        return "com.stremio.one";
+      } catch (Throwable ignored) {}
+    }
+    return null;
+  }
+
+  private void castUrl(final String url) {
+    if (url == null || url.isEmpty()) {
+      statusTv.setText("Enter or share a video URL first");
+      return;
+    }
+    savePrefs();
+    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("last_url", url).apply();
+    stopService(new Intent(this, StreamService.class));
+    final String host = hostEt.getText().toString().trim();
+    final int port = parseInt(portEt, 5290);
+    final int fps = parseInt(fpsEt, 60);
+    final int qual = parseInt(qualEt, 60);
+    final String pkg = pickPackageForUrl(url);
+    statusTv.setText("Casting URL -> " + (pkg != null ? pkg : "default") + "...");
+    new Thread(new Runnable() {
+      @Override public void run() {
+        final String res = ShizukuBridge.castUrl(MainActivity.this, host, port, fps, qual, url, pkg);
+        ui.post(new Runnable() {
+          @Override public void run() {
+            statusTv.setText("ok".equals(res) ? "Casting URL (screen-off safe): " + url : res);
+          }
+        });
+      }
+    }, "cc-shizuku-url").start();
   }
 
   @Override

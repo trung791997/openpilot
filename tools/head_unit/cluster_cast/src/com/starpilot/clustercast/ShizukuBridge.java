@@ -7,6 +7,11 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.util.Log;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
+import java.util.ArrayList;
+import java.util.List;
 import moe.shizuku.api.BinderContainer;
 
 // Minimal zero-dependency Shizuku binder client (API v11-v14+).
@@ -18,6 +23,7 @@ public final class ShizukuBridge {
   private static final String SERVICE_DESC = "moe.shizuku.server.IShizukuService";
   private static final String APP_DESC = "moe.shizuku.server.IShizukuApplication";
   private static final String REMOTE_PROC_DESC = "moe.shizuku.server.IRemoteProcess";
+  private static final String DISPLAY_ID_FILE = "/data/local/tmp/clustercast_display_id";
 
   // Verified against Shizuku 14.0.47-next (IShizukuService$Stub$Proxy)
   private static final int TX_NEW_PROCESS = 8;
@@ -88,7 +94,6 @@ public final class ShizukuBridge {
   }
 
   private static void attach(Context ctx, IBinder svc) {
-    // Try v13+ attachApplication(IShizukuApplication, Bundle) first
     Parcel data = Parcel.obtain();
     Parcel reply = Parcel.obtain();
     try {
@@ -110,7 +115,6 @@ public final class ShizukuBridge {
       data.recycle();
       reply.recycle();
     }
-    // Fallback to v11 attachApplication(IShizukuApplication, String)
     data = Parcel.obtain();
     reply = Parcel.obtain();
     try {
@@ -167,7 +171,24 @@ public final class ShizukuBridge {
     }
   }
 
-  public static String startVirtualDisplay(Context ctx, String host, int port, int fps, int quality, String component) {
+  public static int readActiveDisplayId() {
+    File f = new File(DISPLAY_ID_FILE);
+    if (!f.exists()) return -1;
+    try {
+      BufferedReader br = new BufferedReader(new FileReader(f));
+      String line = br.readLine();
+      br.close();
+      return line != null ? Integer.parseInt(line.trim()) : -1;
+    } catch (Throwable t) {
+      return -1;
+    }
+  }
+
+  public static String startVirtualDisplay(Context ctx, String host, int port, int fps, int quality, String target) {
+    return startVirtualDisplay(ctx, host, port, fps, quality, target, null);
+  }
+
+  public static String startVirtualDisplay(Context ctx, String host, int port, int fps, int quality, String target, String optPkg) {
     stopVirtualDisplay();
     try { Thread.sleep(150); } catch (InterruptedException ignored) {}
     IBinder svc = getBinder(ctx);
@@ -178,13 +199,12 @@ public final class ShizukuBridge {
       return "Approve Shizuku permission popup, then tap again";
     }
     String apk = ctx.getApplicationInfo().sourceDir;
-    // Pass argv directly via /system/bin/env with env=null so Shizuku inherits the full shell
-    // environment (PATH, BOOTCLASSPATH, ANDROID_ROOT) while never invoking sh -c (preserving '$'
-    // in inner-class activity names like YouTube Morphe's Shell$HomeActivity).
     String[] cmd = new String[] {
         "/system/bin/env", "CLASSPATH=" + apk,
         "/system/bin/app_process", "/", "com.starpilot.clustercast.ClusterCastRunner",
-        host, String.valueOf(port), String.valueOf(fps), String.valueOf(quality), component
+        host, String.valueOf(port), String.valueOf(fps), String.valueOf(quality),
+        target != null ? target : "-",
+        (optPkg != null && !optPkg.isEmpty()) ? optPkg : "-"
     };
     Parcel data = Parcel.obtain();
     Parcel reply = Parcel.obtain();
@@ -208,6 +228,51 @@ public final class ShizukuBridge {
     }
   }
 
+  // Cast a URL (e.g. from Share -> Cast to Cluster). Reuses an active VirtualDisplay if one is
+  // already running so playback switches seamlessly without dropping the H.264 stream.
+  public static String castUrl(Context ctx, String host, int port, int fps, int quality, String url, String optPkg) {
+    IBinder svc = getBinder(ctx);
+    if (svc == null) return "Shizuku not running";
+    if (!hasPermission(svc)) {
+      String err = requestPermission(svc, 1001);
+      if (err != null) return "Shizuku perm request error: " + err;
+      return "Approve Shizuku permission popup, then share again";
+    }
+    int activeId = isRunning() ? readActiveDisplayId() : -1;
+    if (activeId > 0) {
+      List<String> cmd = new ArrayList<String>();
+      cmd.add("/system/bin/am");
+      cmd.add("start");
+      cmd.add("--display");
+      cmd.add(String.valueOf(activeId));
+      cmd.add("-a");
+      cmd.add("android.intent.action.VIEW");
+      cmd.add("-d");
+      cmd.add(url);
+      if (optPkg != null && !optPkg.isEmpty()) {
+        cmd.add("-p");
+        cmd.add(optPkg);
+      }
+      Parcel data = Parcel.obtain();
+      Parcel reply = Parcel.obtain();
+      try {
+        data.writeInterfaceToken(SERVICE_DESC);
+        data.writeStringArray(cmd.toArray(new String[0]));
+        data.writeStringArray(null);
+        data.writeString(null);
+        svc.transact(TX_NEW_PROCESS, data, reply, 0);
+        reply.readException();
+        return "ok";
+      } catch (Throwable t) {
+        Log.w(TAG, "castUrl reuse failed, restarting display", t);
+      } finally {
+        data.recycle();
+        reply.recycle();
+      }
+    }
+    return startVirtualDisplay(ctx, host, port, fps, quality, url, optPkg);
+  }
+
   public static void stopVirtualDisplay() {
     IBinder proc = activeRemoteProc;
     activeRemoteProc = null;
@@ -223,14 +288,13 @@ public final class ShizukuBridge {
         reply.recycle();
       }
     }
-    // Also sweep any orphaned ClusterCastRunner (e.g. after app restart)
     IBinder svc = cachedSvc;
     if (svc != null && svc.isBinderAlive()) {
       Parcel data = Parcel.obtain();
       Parcel reply = Parcel.obtain();
       try {
         data.writeInterfaceToken(SERVICE_DESC);
-        data.writeStringArray(new String[] {"sh", "-c", "pkill -f '[C]lusterCastRunner' 2>/dev/null || true"});
+        data.writeStringArray(new String[] {"sh", "-c", "pkill -f '[C]lusterCastRunner' 2>/dev/null; rm -f " + DISPLAY_ID_FILE + " 2>/dev/null || true"});
         data.writeStringArray(null);
         data.writeString(null);
         svc.transact(TX_NEW_PROCESS, data, reply, 0);

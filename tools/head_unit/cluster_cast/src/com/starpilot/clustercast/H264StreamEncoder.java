@@ -31,33 +31,39 @@ public final class H264StreamEncoder {
   public H264StreamEncoder(String host, int port, int fps, int bitrateBps) throws Exception {
     this.sender = new FrameSender(host, port, 60);
     MediaCodec enc = MediaCodec.createEncoderByType("video/avc");
-    MediaFormat fmt = buildFormat(fps, bitrateBps, true);
     try {
-      enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-    } catch (Throwable t) {
+      enc.configure(buildFormat(fps, bitrateBps, 2), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+    } catch (Throwable t1) {
       enc.release();
       enc = MediaCodec.createEncoderByType("video/avc");
-      fmt = buildFormat(fps, bitrateBps, false);
-      enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+      try {
+        enc.configure(buildFormat(fps, bitrateBps, 1), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+      } catch (Throwable t2) {
+        enc.release();
+        enc = MediaCodec.createEncoderByType("video/avc");
+        enc.configure(buildFormat(fps, bitrateBps, 0), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+      }
     }
     this.codec = enc;
     this.inputSurface = enc.createInputSurface();
     this.codec.start();
   }
 
-  private static MediaFormat buildFormat(int fps, int bitrateBps, boolean setProfile) {
+  private static MediaFormat buildFormat(int fps, int bitrateBps, int tier) {
     MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", WIDTH, HEIGHT);
     fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
     fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps);
     fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
     fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-    fmt.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 500_000);
-    if (Build.VERSION.SDK_INT >= 29) {
-      fmt.setFloat("max-fps-to-encoder", (float) fps);
+    if (tier >= 1) {
+      fmt.setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 500_000);
+      if (Build.VERSION.SDK_INT >= 29) {
+        fmt.setFloat("max-fps-to-encoder", (float) fps);
+      }
+      fmt.setInteger("max-bframes", 0);
+      fmt.setInteger("prepend-sps-pps-to-idr-frames", 1);
     }
-    fmt.setInteger("max-bframes", 0);
-    fmt.setInteger("prepend-sps-pps-to-idr-frames", 1);
-    if (setProfile) {
+    if (tier >= 2) {
       fmt.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
       fmt.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31);
     }
