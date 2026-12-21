@@ -110,8 +110,8 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
 
     LinearLayout titleCol = new LinearLayout(this);
     titleCol.setOrientation(LinearLayout.VERTICAL);
-    titleCol.addView(UiKit.makeText(this, "ClusterCast", 25, UiKit.TEXT_MAIN, true));
-    titleCol.addView(UiKit.makeText(this, "2019 Civic · Cockpit Control", 12, UiKit.TEXT_MUTED, false));
+    titleCol.addView(UiKit.makeText(this, "ClusterCast", 27, UiKit.TEXT_MAIN, true));
+    titleCol.addView(UiKit.makeText(this, "2019 Civic · Cockpit Control", 13.5f, UiKit.TEXT_MUTED, false));
     topRow.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
     TextView guideBtn = UiKit.makeBadge(this, "Guide", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MAIN);
@@ -136,9 +136,9 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     mbLp.setMargins(0, UiKit.dp(this, 11), 0, UiKit.dp(this, 8));
 
-    modePillAa = UiKit.makeText(this, "Android Auto", 12, UiKit.AA_ON_FILL, true);
+    modePillAa = UiKit.makeMediumText(this, "Android Auto", 13.5f, UiKit.AA_ON_FILL);
     modePillAa.setGravity(Gravity.CENTER);
-    modePillAa.setPadding(0, UiKit.dp(this, 7), 0, UiKit.dp(this, 7));
+    modePillAa.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 8));
     modePillAa.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) {
         boolean changed = starPortMode;
@@ -149,9 +149,9 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     });
     modeBar.addView(modePillAa, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-    modePillSp = UiKit.makeText(this, "StarPort", 12, UiKit.TEXT_MUTED, true);
+    modePillSp = UiKit.makeMediumText(this, "StarPort", 13.5f, UiKit.TEXT_MUTED);
     modePillSp.setGravity(Gravity.CENTER);
-    modePillSp.setPadding(0, UiKit.dp(this, 7), 0, UiKit.dp(this, 7));
+    modePillSp.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 8));
     modePillSp.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) {
         boolean changed = !starPortMode;
@@ -163,7 +163,8 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     modeBar.addView(modePillSp, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     hero.addView(modeBar, mbLp);
 
-    statusTv = UiKit.makeText(this, "Idle · ready to cast", 12, UiKit.TEXT_MUTED, false);
+    statusTv = UiKit.makeText(this, "Idle · ready to cast", 13.5f, UiKit.TEXT_MUTED, false);
+    statusTv.setLineSpacing(UiKit.dp(this, 3), 1f);
     hero.addView(statusTv);
     root.addView(hero);
 
@@ -194,7 +195,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     LinearLayout cropHeader = new LinearLayout(this);
     cropHeader.setOrientation(LinearLayout.HORIZONTAL);
     cropHeader.setGravity(Gravity.CENTER_VERTICAL);
-    cropHeader.addView(UiKit.makeText(this, "Civic Cluster Strip", 15, UiKit.TEXT_MAIN, true),
+    cropHeader.addView(UiKit.makeText(this, "Civic Cluster Strip", 17, UiKit.TEXT_MAIN, true),
         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     int savedCrop = p.getInt("crop_y", 50);
     cropValueTv = UiKit.makeBadge(this, "Crop " + savedCrop + "%", UiKit.AA_TONAL, UiKit.AA_STROKE, UiKit.AA_FILL);
@@ -241,7 +242,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     LinearLayout netHeader = new LinearLayout(this);
     netHeader.setOrientation(LinearLayout.HORIZONTAL);
     netHeader.setGravity(Gravity.CENTER_VERTICAL);
-    netHeader.addView(UiKit.makeText(this, "Head Unit Target", 14, UiKit.TEXT_MAIN, true),
+    netHeader.addView(UiKit.makeText(this, "Head Unit Target", 16, UiKit.TEXT_MAIN, true),
         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     netSummaryBadge = UiKit.makeBadge(this, "", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MUTED);
     netHeader.addView(netSummaryBadge);
@@ -287,36 +288,49 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     LinearLayout shHead = new LinearLayout(this);
     shHead.setOrientation(LinearLayout.HORIZONTAL);
     shHead.setGravity(Gravity.CENTER_VERTICAL);
-    shHead.addView(UiKit.makeText(this, "Screen-Off Cast · Shizuku", 15, UiKit.TEXT_MAIN, true),
+    shHead.addView(UiKit.makeText(this, "Screen-Off Cast · Shizuku", 17, UiKit.TEXT_MAIN, true),
         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     shizukuBadge = UiKit.makeBadge(this, "CHECKING", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MUTED);
     shHead.addView(shizukuBadge);
     shizukuCard.addView(shHead);
 
     // Dedicated Shizuku VirtualDisplay status strip right inside the Shizuku card
-    shizukuStatusTv = UiKit.makeText(this, "Checking Shizuku service...", 12, UiKit.TEXT_MUTED, false);
-    shizukuStatusTv.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8));
+    shizukuStatusTv = UiKit.makeText(this, "Checking Shizuku service...", 13.5f, UiKit.TEXT_MUTED, false);
+    shizukuStatusTv.setLineSpacing(UiKit.dp(this, 3), 1f);
+    shizukuStatusTv.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
     shizukuStatusTv.setBackground(UiKit.strokedRect(UiKit.CARD_ELEV, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 14)));
     LinearLayout.LayoutParams shStLp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     shStLp.setMargins(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 2));
     shizukuCard.addView(shizukuStatusTv, shStLp);
 
-    TextView appLbl = UiKit.makeText(this, "Virtual Display App", 12, UiKit.TEXT_MUTED, false);
-    appLbl.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 5));
+    TextView appLbl = UiKit.makeText(this, "Virtual Display App", 13.5f, UiKit.TEXT_MUTED, false);
+    appLbl.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 5));
     shizukuCard.addView(appLbl);
 
     loadApps();
     appSpin = new Spinner(this);
     appSpin.setBackground(UiKit.strokedRect(UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 16)));
-    appSpin.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 4), UiKit.dp(this, 10), UiKit.dp(this, 4));
+    appSpin.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 4), UiKit.dp(this, 12), UiKit.dp(this, 4));
     ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, appLabels) {
       @Override
       public View getView(int position, View convertView, ViewGroup parent) {
         TextView tv = (TextView) super.getView(position, convertView, parent);
         tv.setTextColor(UiKit.TEXT_MAIN);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tv.setTypeface(UiKit.TF_REGULAR);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         tv.setSingleLine(true);
+        return tv;
+      }
+      @Override
+      public View getDropDownView(int position, View convertView, ViewGroup parent) {
+        TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+        tv.setTextColor(UiKit.TEXT_MAIN);
+        tv.setBackgroundColor(UiKit.CARD_ELEV);
+        tv.setTypeface(UiKit.TF_REGULAR);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        tv.setPadding(UiKit.dp(MainActivity.this, 16), UiKit.dp(MainActivity.this, 12),
+            UiKit.dp(MainActivity.this, 16), UiKit.dp(MainActivity.this, 12));
         return tv;
       }
     };
@@ -331,9 +345,9 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     }
     if (!appComponents.isEmpty()) appSpin.setSelection(defIdx);
     shizukuCard.addView(appSpin, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 46)));
+        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 50)));
 
-    TextView urlLbl = UiKit.makeText(this, "Video URL (or Share → Cast to Cluster)", 12, UiKit.TEXT_MUTED, false);
+    TextView urlLbl = UiKit.makeText(this, "Video URL (or Share → Cast to Cluster)", 13.5f, UiKit.TEXT_MUTED, false);
     urlLbl.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 5));
     shizukuCard.addView(urlLbl);
 
@@ -595,9 +609,9 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   }
 
   private TextView makeTabButton(String label, final int idx) {
-    TextView tv = UiKit.makeText(this, label, 13, UiKit.TEXT_MUTED, true);
+    TextView tv = UiKit.makeMediumText(this, label, 14f, UiKit.TEXT_MUTED);
     tv.setGravity(Gravity.CENTER);
-    tv.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 10));
+    tv.setPadding(0, UiKit.dp(this, 11), 0, UiKit.dp(this, 11));
     tv.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { selectTab(idx); }
     });
@@ -868,7 +882,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   }
 
   private EditText labeledInput(LinearLayout parent, String label, String def, String hint, int inputType) {
-    TextView tv = UiKit.makeText(this, label, 12, UiKit.TEXT_MUTED, false);
+    TextView tv = UiKit.makeText(this, label, 13.5f, UiKit.TEXT_MUTED, false);
     tv.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 5));
     parent.addView(tv);
     EditText et = UiKit.makeField(this, def, hint);

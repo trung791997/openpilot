@@ -78,8 +78,8 @@ final class TuneTab {
 
     LinearLayout dpiCol = new LinearLayout(act);
     dpiCol.setOrientation(LinearLayout.VERTICAL);
-    dpiCol.addView(UiKit.makeText(act, "800×480 Cielo Scale", 12, UiKit.TEXT_MUTED, false));
-    dpiHeroTv = UiKit.makeText(act, "Stock (160)", 26, UiKit.AA_FILL, true);
+    dpiCol.addView(UiKit.makeText(act, "800×480 Cielo Scale", 13.5f, UiKit.TEXT_MUTED, false));
+    dpiHeroTv = UiKit.makeText(act, "Stock (160)", 28, UiKit.AA_FILL, true);
     dpiCol.addView(dpiHeroTv);
     dpiTop.addView(dpiCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -131,7 +131,7 @@ final class TuneTab {
 
     // Endpoint card with quick-fill chips
     LinearLayout hostCard = UiKit.makeCard(act, 24, UiKit.CARD_BG, UiKit.HAIRLINE);
-    hostCard.addView(UiKit.makeText(act, "Tune Endpoint", 14, UiKit.TEXT_MAIN, true));
+    hostCard.addView(UiKit.makeText(act, "Tune Endpoint", 16.5f, UiKit.TEXT_MAIN, true));
     LinearLayout hostRow = new LinearLayout(act);
     hostRow.setOrientation(LinearLayout.HORIZONTAL);
     hostRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -174,7 +174,7 @@ final class TuneTab {
 
     // Video & logging + compact payload card
     LinearLayout optsCard = UiKit.makeCard(act, 24, UiKit.CARD_BG, UiKit.HAIRLINE);
-    optsCard.addView(UiKit.makeText(act, "Video & Logging", 14, UiKit.TEXT_MAIN, true));
+    optsCard.addView(UiKit.makeText(act, "Video & Logging", 16.5f, UiKit.TEXT_MAIN, true));
     LinearLayout optsRow = new LinearLayout(act);
     optsRow.setOrientation(LinearLayout.HORIZONTAL);
     optsRow.setPadding(0, UiKit.dp(act, 10), 0, UiKit.dp(act, 10));
@@ -235,7 +235,8 @@ final class TuneTab {
     actions.addView(applyBtn, applyLp);
     root.addView(actions);
 
-    statusTv = UiKit.makeText(act, "Ready · applies on next AA startGAL", 12, UiKit.TEXT_MUTED, false);
+    statusTv = UiKit.makeText(act, "Ready · applies on next AA startGAL", 13.5f, UiKit.TEXT_MUTED, false);
+    statusTv.setLineSpacing(UiKit.dp(act, 3), 1f);
     statusTv.setPadding(UiKit.dp(act, 4), UiKit.dp(act, 12), 0, 0);
     root.addView(statusTv);
 

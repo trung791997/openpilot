@@ -101,13 +101,13 @@ final class SourceTab {
     LinearLayout cfgHead = new LinearLayout(act);
     cfgHead.setOrientation(LinearLayout.HORIZONTAL);
     cfgHead.setGravity(Gravity.CENTER_VERTICAL);
-    cfgHead.addView(UiKit.makeText(act, "Civic HU Switch Bridge (:5289)", 15, UiKit.TEXT_MAIN, true),
+    cfgHead.addView(UiKit.makeText(act, "Civic HU Switch Bridge (:5289)", 16.5f, UiKit.TEXT_MAIN, true),
         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     pingBadge = UiKit.makeBadge(act, "Unchecked", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MUTED);
     cfgHead.addView(pingBadge);
     cfg.addView(cfgHead);
 
-    TextView epLbl = UiKit.makeText(act, "Head Unit Switch Endpoint (host:port)", 12, UiKit.TEXT_MUTED, false);
+    TextView epLbl = UiKit.makeText(act, "Head Unit Switch Endpoint (host:port)", 13.5f, UiKit.TEXT_MUTED, false);
     epLbl.setPadding(0, UiKit.dp(act, 10), 0, UiKit.dp(act, 5));
     cfg.addView(epLbl);
 
@@ -154,7 +154,8 @@ final class SourceTab {
     LinearLayout stCard = UiKit.makeCard(act, 20, UiKit.CARD_ELEV, UiKit.HAIRLINE);
     statusTv = UiKit.makeText(act,
         "One-tap full handoff: waa_bridge runs both the Civic HU Bluetooth HFP/A2DP switch and the comma StarPort API.",
-        12, UiKit.TEXT_MUTED, false);
+        13.5f, UiKit.TEXT_BODY, false);
+    statusTv.setLineSpacing(UiKit.dp(act, 3), 1f);
     stCard.addView(statusTv);
     root.addView(stCard);
 
@@ -213,10 +214,10 @@ final class SourceTab {
     LinearLayout c = new LinearLayout(act);
     c.setOrientation(LinearLayout.VERTICAL);
     c.setPadding(UiKit.dp(act, 14), UiKit.dp(act, 16), UiKit.dp(act, 14), UiKit.dp(act, 14));
-    TextView t = UiKit.makeText(act, title, 16, UiKit.TEXT_MAIN, true);
-    TextView s = UiKit.makeText(act, sub, 11, UiKit.TEXT_MUTED, false);
-    s.setPadding(0, UiKit.dp(act, 3), 0, UiKit.dp(act, 10));
-    TextView st = UiKit.makeText(act, "", 10, UiKit.TEXT_MUTED, true);
+    TextView t = UiKit.makeText(act, title, 17.5f, UiKit.TEXT_MAIN, true);
+    TextView s = UiKit.makeText(act, sub, 13f, UiKit.TEXT_MUTED, false);
+    s.setPadding(0, UiKit.dp(act, 4), 0, UiKit.dp(act, 10));
+    TextView st = UiKit.makeText(act, "", 11.5f, UiKit.TEXT_MUTED, true);
     st.setTypeface(Typeface.MONOSPACE);
     c.addView(t);
     c.addView(s);

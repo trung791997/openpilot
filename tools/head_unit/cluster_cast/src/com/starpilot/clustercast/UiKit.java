@@ -31,7 +31,12 @@ final class UiKit {
   static final int FIELD_BG = 0xFF13171D;
   static final int HAIRLINE = 0xFF20252D;
   static final int TEXT_MAIN = 0xFFF5F4F0;
-  static final int TEXT_MUTED = 0xFF8E939C;
+  static final int TEXT_BODY = 0xFFD0D5DD;
+  static final int TEXT_MUTED = 0xFFAEB4BE;
+
+  static final Typeface TF_REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
+  static final Typeface TF_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+  static final Typeface TF_BOLD = Typeface.create("sans-serif", Typeface.BOLD);
   static final int STONE_TONAL = 0xFF191C21;
   static final int STONE_INK = 0xFFF2ECE2;
   static final int DANGER_TONAL = 0xFF2E1215;
@@ -96,23 +101,33 @@ final class UiKit {
     tv.setText(s);
     tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
     tv.setTextColor(color);
-    if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+    tv.setTypeface(bold ? TF_BOLD : TF_REGULAR);
+    return tv;
+  }
+
+  static TextView makeMediumText(Context c, String s, float sp, int color) {
+    TextView tv = new TextView(c);
+    tv.setText(s);
+    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+    tv.setTextColor(color);
+    tv.setTypeface(TF_MEDIUM);
     return tv;
   }
 
   static TextView makeBadge(Context c, String s, int bg, int stroke, int fg) {
-    TextView tv = makeText(c, s, 11, fg, true);
+    TextView tv = makeMediumText(c, s, 12f, fg);
+    tv.setLetterSpacing(0.04f);
     tv.setGravity(Gravity.CENTER);
-    tv.setPadding(dp(c, 11), dp(c, 5), dp(c, 11), dp(c, 5));
+    tv.setPadding(dp(c, 12), dp(c, 6), dp(c, 12), dp(c, 6));
     tv.setBackground(strokedRect(bg, stroke, dp(c, 1), dp(c, 999)));
     return tv;
   }
 
   static TextView makeChip(Context c, String label) {
-    TextView tv = makeText(c, label, 12, TEXT_MAIN, true);
+    TextView tv = makeMediumText(c, label, 13.5f, TEXT_MAIN);
     tv.setGravity(Gravity.CENTER);
     tv.setSingleLine(true);
-    tv.setPadding(dp(c, 12), dp(c, 9), dp(c, 12), dp(c, 9));
+    tv.setPadding(dp(c, 13), dp(c, 10), dp(c, 13), dp(c, 10));
     tv.setBackground(rippleRect(FIELD_BG, HAIRLINE, dp(c, 1), dp(c, 18), 0x33FFFFFF));
     return tv;
   }
@@ -128,11 +143,12 @@ final class UiKit {
     et.setText(def);
     if (hint != null) et.setHint(hint);
     et.setSingleLine(true);
+    et.setTypeface(TF_REGULAR);
     et.setTextColor(TEXT_MAIN);
-    et.setHintTextColor(0xFF6C7077);
-    et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+    et.setHintTextColor(0xFF7B828D);
+    et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
     et.setBackground(strokedRect(FIELD_BG, HAIRLINE, dp(c, 1), dp(c, 16)));
-    et.setPadding(dp(c, 14), dp(c, 11), dp(c, 14), dp(c, 11));
+    et.setPadding(dp(c, 14), dp(c, 13), dp(c, 14), dp(c, 13));
     return et;
   }
 
@@ -140,11 +156,11 @@ final class UiKit {
     Button b = new Button(c);
     b.setText(label);
     b.setAllCaps(false);
-    b.setTypeface(Typeface.DEFAULT_BOLD);
-    b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+    b.setTypeface(TF_MEDIUM);
+    b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
     b.setTextColor(fg);
     b.setStateListAnimator(null);
-    b.setPadding(dp(c, 16), dp(c, 13), dp(c, 16), dp(c, 13));
+    b.setPadding(dp(c, 16), dp(c, 15), dp(c, 16), dp(c, 15));
     b.setBackground(rippleRect(bg, stroke, dp(c, 1), dp(c, radiusDp), 0x33FFFFFF));
     return b;
   }

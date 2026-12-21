@@ -38,8 +38,8 @@ final class HelpDialog {
 
     LinearLayout titleCol = new LinearLayout(act);
     titleCol.setOrientation(LinearLayout.VERTICAL);
-    titleCol.addView(UiKit.makeText(act, "How ClusterCast Works", 22, UiKit.TEXT_MAIN, true));
-    titleCol.addView(UiKit.makeText(act, "2019 Civic · Feature Guide", 12, UiKit.TEXT_MUTED, false));
+    titleCol.addView(UiKit.makeText(act, "How ClusterCast Works", 24, UiKit.TEXT_MAIN, true));
+    titleCol.addView(UiKit.makeText(act, "2019 Civic · Feature Guide", 13.5f, UiKit.TEXT_MUTED, false));
     topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
     TextView closePill = UiKit.makeBadge(act, "Close", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MAIN);
@@ -116,18 +116,18 @@ final class HelpDialog {
     LinearLayout head = new LinearLayout(act);
     head.setOrientation(LinearLayout.HORIZONTAL);
     head.setGravity(Gravity.CENTER_VERTICAL);
-    head.addView(UiKit.makeText(act, title, 14, UiKit.TEXT_MAIN, true),
+    head.addView(UiKit.makeText(act, title, 16.5f, UiKit.TEXT_MAIN, true),
         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     head.addView(UiKit.makeBadge(act, tag, tonal, stroke, accent));
     card.addView(head);
 
-    TextView leadTv = UiKit.makeText(act, lead, 13, UiKit.TEXT_MAIN, false);
-    leadTv.setPadding(0, UiKit.dp(act, 9), 0, UiKit.dp(act, 7));
-    leadTv.setLineSpacing(UiKit.dp(act, 2), 1f);
+    TextView leadTv = UiKit.makeText(act, lead, 14.5f, UiKit.TEXT_MAIN, false);
+    leadTv.setPadding(0, UiKit.dp(act, 10), 0, UiKit.dp(act, 8));
+    leadTv.setLineSpacing(UiKit.dp(act, 3), 1f);
     card.addView(leadTv);
 
-    TextView bTv = UiKit.makeText(act, bullets, 12, UiKit.TEXT_MUTED, false);
-    bTv.setLineSpacing(UiKit.dp(act, 3), 1f);
+    TextView bTv = UiKit.makeText(act, bullets, 13.5f, UiKit.TEXT_BODY, false);
+    bTv.setLineSpacing(UiKit.dp(act, 5), 1f);
     card.addView(bTv);
 
     parent.addView(card);
