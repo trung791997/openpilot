@@ -445,82 +445,124 @@ public class EmuActivity extends Activity {
       p.setColor(muted);
       c.drawText("Search", sx + 52f, sy + sh * 0.5f + 7f, p);
 
-      // 4. Borderless floating Media Widget Card (right side) with full-card warm album-art wash
-      float mw = 396f, mh = 236f;
-      float ml = w - mw - 20f, mt = 20f;
-      r.set(ml, mt, ml + mw, mt + mh);
-      int washStart = blend(0xE836251D, 0xF5FFE9D6, tb);
-      int washEnd = blend(0xE816171E, 0xF5F4EFF2, tb);
+      // 4. Full-height Cielo 18.3 Now Playing Card (right pane, scaled for 800x480 HU @ 1.5x = 1200x720)
+      float contentLeft = railX + railW + inset;
+      float contentRight = w - inset;
+      float mw = Math.round((contentRight - contentLeft - inset) * 0.385f); // ~414px on 1200px wide
+      float ml = contentRight - mw;
+      float mt = inset;
+      float mb = h - 96f; // matches rail bottom, 12px above climate bar
+      float mh = mb - mt;
+      float cardR = 36f; // coolwalk_dashboard_card_radius = 24dp * 1.5x
+
+      r.set(ml, mt, ml + mw, mb);
+      int washStart = blend(0xEE36261E, 0xF5FFE9D6, tb);
+      int washEnd = blend(0xEE202124, 0xF5F1F3F4, tb); // gm_ref_palette_grey900 / grey100
       android.graphics.LinearGradient mediaWash = new android.graphics.LinearGradient(
-          ml, mt, ml + mw, mt + mh, washStart, washEnd, android.graphics.Shader.TileMode.CLAMP);
+          ml, mt, ml + mw, mb, washStart, washEnd, android.graphics.Shader.TileMode.CLAMP);
       p.setShader(mediaWash);
-      c.drawRoundRect(r, 32f, 32f, p);
+      c.drawRoundRect(r, cardR, cardR, p);
       p.setShader(null);
 
-      // Rounded square album artwork with warm sunset gradient
-      float ax = ml + 22f, ay = mt + 22f, as = 92f;
-      r.set(ax, ay, ax + as, ay + as);
+      // Large rounded album artwork filling upper half of the card
+      float mPad = 24f;
+      float artW = mw - mPad * 2f;
+      float artH = Math.min(artW * 0.84f, mh * 0.50f);
+      float ax = ml + mPad, ay = mt + mPad;
+      r.set(ax, ay, ax + artW, ay + artH);
       android.graphics.LinearGradient artGrad = new android.graphics.LinearGradient(
-          ax, ay, ax + as, ay + as,
+          ax, ay, ax + artW, ay + artH,
           new int[] {0xFFFFA97A, 0xFF8C3B5E, 0xFF1F1D36}, null, android.graphics.Shader.TileMode.CLAMP);
       p.setShader(artGrad);
-      c.drawRoundRect(r, 20f, 20f, p);
+      c.drawRoundRect(r, 24f, 24f, p); // 16dp * 1.5x primary_icon_card_radius
       p.setShader(null);
-      // Minimal sun disc inside album art
+      // Minimal sunset motif inside album art
       p.setColor(0xCCFFE0C2);
-      c.drawCircle(ax + as * 0.5f, ay + as * 0.44f, 18f, p);
+      c.drawCircle(ax + artW * 0.5f, ay + artH * 0.44f, artH * 0.20f, p);
+      p.setColor(0x441F1D36);
+      r.set(ax, ay + artH * 0.64f, ax + artW, ay + artH);
+      c.drawRoundRect(r, 24f, 24f, p);
+
+      // Subtle source chip in top-left corner of album art
+      p.setColor(0x99202124);
+      r.set(ax + 14f, ay + 14f, ax + 110f, ay + 46f);
+      c.drawRoundRect(r, 16f, 16f, p);
+      p.setTextAlign(android.graphics.Paint.Align.CENTER);
+      p.setTypeface(tfMed);
+      p.setTextSize(15f);
+      p.setColor(0xFFFFFFFF);
+      c.drawText("Spotify", ax + 62f, ay + 35f, p);
 
       // Track & artist typography
+      float metaY = ay + artH + 46f;
       p.setTextAlign(android.graphics.Paint.Align.LEFT);
       p.setTypeface(tfBold);
-      p.setTextSize(24f);
+      p.setTextSize(29f);
       p.setColor(fg);
-      c.drawText("Midnight City", ax + as + 18f, ay + 36f, p);
+      c.drawText("Midnight City", ax, metaY, p);
       p.setTypeface(tfReg);
-      p.setTextSize(17f);
+      p.setTextSize(19f);
       p.setColor(muted);
-      c.drawText("M83 · Spotify", ax + as + 18f, ay + 66f, p);
+      c.drawText("M83 · Hurry Up, We're Dreaming", ax, metaY + 30f, p);
 
-      // Subtle playback progress track
-      float progY = ay + as + 24f;
-      float progL = ml + 22f, progR = ml + mw - 22f;
-      p.setColor(blend(0x30FFFFFF, 0x20000000, tb));
-      r.set(progL, progY, progR, progY + 5f);
-      c.drawRoundRect(r, 2.5f, 2.5f, p);
+      // Like/heart toggle pill on right of title row
+      p.setColor(blend(0x3DFFFFFF, 0x1A202124, tb));
+      c.drawCircle(ml + mw - mPad - 22f, metaY - 6f, 22f, p);
+      p.setTextAlign(android.graphics.Paint.Align.CENTER);
+      p.setTextSize(19f);
       p.setColor(blend(0xFFFFD8B5, 0xFF8A4B22, tb));
-      r.set(progL, progY, progL + (progR - progL) * 0.54f, progY + 5f);
-      c.drawRoundRect(r, 2.5f, 2.5f, p);
+      c.drawText("♥", ml + mw - mPad - 22f, metaY + 1f, p);
 
-      // Transport row: secondary icons + signature large peach pill Play/Pause button
-      float ctrlY = mt + mh - 46f;
+      // Full-width tactile progress scrubber + timestamps
+      float progY = metaY + 62f;
+      float progL = ax, progR = ml + mw - mPad;
+      p.setColor(blend(0x27F0F1F4, 0x22202124, tb)); // dashboard_coolwalk_legacy_progress_surface
+      r.set(progL, progY, progR, progY + 7f);
+      c.drawRoundRect(r, 3.5f, 3.5f, p);
+      float progFillX = progL + (progR - progL) * 0.47f;
+      p.setColor(blend(0xFFFFD8B5, 0xFF8A4B22, tb));
+      r.set(progL, progY, progFillX, progY + 7f);
+      c.drawRoundRect(r, 3.5f, 3.5f, p);
+      c.drawCircle(progFillX, progY + 3.5f, 8f, p);
+
+      p.setTypeface(tfReg);
+      p.setTextSize(14f);
+      p.setColor(muted);
+      p.setTextAlign(android.graphics.Paint.Align.LEFT);
+      c.drawText("1:54", progL, progY + 26f, p);
+      p.setTextAlign(android.graphics.Paint.Align.RIGHT);
+      c.drawText("4:03", progR, progY + 26f, p);
+
+      // Transport row anchored cleanly near bottom: secondary icons + large peach Play/Pause pill
+      float ctrlY = mb - 52f;
       p.setTextAlign(android.graphics.Paint.Align.CENTER);
       p.setTypeface(tfBold);
-      p.setTextSize(18f);
+      p.setTextSize(20f);
       p.setColor(muted);
-      c.drawText("⇄", ml + 52f, ctrlY + 6f, p);
+      c.drawText("⇄", ml + mPad + 22f, ctrlY + 7f, p);
       p.setColor(fg);
-      c.drawText("⏮", ml + 112f, ctrlY + 6f, p);
+      c.drawText("⏮", ml + mw * 0.25f, ctrlY + 7f, p);
 
-      // Large expressive peach pill Play/Pause button
-      float ppW = 104f, ppH = 54f;
-      float ppCx = ml + mw * 0.52f;
+      // Expressive oversized peach pill Play/Pause button
+      float ppW = 120f, ppH = 66f;
+      float ppCx = ml + mw * 0.50f;
       r.set(ppCx - ppW * 0.5f, ctrlY - ppH * 0.5f, ppCx + ppW * 0.5f, ctrlY + ppH * 0.5f);
       p.setColor(blend(0xFFFFD8B5, 0xFFEBC19C, tb));
       c.drawRoundRect(r, ppH * 0.5f, ppH * 0.5f, p);
       p.setColor(0xFF1F1610);
-      r.set(ppCx - 9f, ctrlY - 11f, ppCx - 3f, ctrlY + 11f);
-      c.drawRoundRect(r, 2f, 2f, p);
-      r.set(ppCx + 3f, ctrlY - 11f, ppCx + 9f, ctrlY + 11f);
-      c.drawRoundRect(r, 2f, 2f, p);
+      r.set(ppCx - 10f, ctrlY - 13f, ppCx - 3f, ctrlY + 13f);
+      c.drawRoundRect(r, 2.5f, 2.5f, p);
+      r.set(ppCx + 3f, ctrlY - 13f, ppCx + 10f, ctrlY + 13f);
+      c.drawRoundRect(r, 2.5f, 2.5f, p);
 
       p.setColor(fg);
-      c.drawText("⏭", ml + mw - 112f, ctrlY + 6f, p);
+      c.drawText("⏭", ml + mw * 0.75f, ctrlY + 7f, p);
       p.setColor(muted);
-      c.drawText("↻", ml + mw - 52f, ctrlY + 6f, p);
+      c.drawText("↻", ml + mw - mPad - 22f, ctrlY + 7f, p);
 
-      // 5. Rounded paired Speed-Limit + Current-Speed badge (bottom-right above climate bar)
+      // 5. Rounded paired Speed-Limit + Current-Speed badge (bottom-right of MAP area, beside Now Playing card)
       float bW = 132f, bH = 58f;
-      float bR = w - 20f, bB = h - 102f;
+      float bR = ml - inset, bB = mb;
       float bL = bR - bW, bT = bB - bH;
       p.setColor(frosted);
       r.set(bL, bT, bR, bB);
@@ -529,7 +571,7 @@ public class EmuActivity extends Activity {
       p.setColor(0xFFFFFFFF);
       r.set(bL + 8f, bT + 8f, bL + 56f, bB - 8f);
       c.drawRoundRect(r, (bH - 16f) * 0.5f, (bH - 16f) * 0.5f, p);
-      p.setColor(0xFF1A1C20);
+      p.setColor(0xFF202124);
       p.setTypeface(tfBold);
       p.setTextSize(19f);
       c.drawText("65", bL + 32f, bT + 36f, p);
