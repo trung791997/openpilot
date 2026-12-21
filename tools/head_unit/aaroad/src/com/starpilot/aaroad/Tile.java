@@ -49,11 +49,12 @@ public final class Tile {
       protected void beforeHookedMethod(MethodHookParam param) {
         try {
           Object title = XposedHelpers.getObjectField(param.args[0], "title");
-          if (title == null || !TITLE.equals(title.toString())) return;
+          String ts = title == null ? null : title.toString();
+          if (!TITLE.equals(ts) && !AA_TITLE.equals(ts)) return;
           if (sessionLive()) {
-            Xlog.log("waa: smartphone tile -> AA front (session live)");
+            Xlog.log("waa: smartphone tile (" + ts + ") -> AA front (session live)");
             Intent i = new Intent().setClassName(AA_PKG, AA_PKG + ".ui.MainActivity")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             ((Context) param.thisObject).startActivity(i);
             param.setResult(null);
           } else {
