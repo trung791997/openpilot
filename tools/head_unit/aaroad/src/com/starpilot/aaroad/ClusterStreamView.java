@@ -15,9 +15,6 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.view.Gravity;
-import android.view.Surface;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
 import android.view.View;
 import android.widget.FrameLayout;
 import java.io.DataInputStream;
@@ -25,12 +22,13 @@ import java.io.File;
 import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicInteger;
 
-// Hardware-accelerated H.264 (OMX.Nvidia.h264.decode) + legacy JPEG cluster overlay
-// inside externaldisplay. Stays GONE when idle (zero overhead / releases VDE decoder);
-// shows automatically when frames arrive on @"aaroad.cstream" and hides 4 s after idle.
-// All MediaCodec calls run strictly on a single HandlerThread (Android 4.2.2 / Tegra 3
-// OMX.Nvidia.h264.decode is not thread-safe, and UI-thread teardown can ANR).
-final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callback {
+// H.264 (OMX.google.h264.decoder -> ByteBuffer YUV420 -> RGB565 Bitmap) + legacy JPEG cluster overlay
+// inside externaldisplay. Uses software H.264 decode to ByteBuffer so it never contends with Android Auto's
+// Tegra 3 hardware VDE decoder (OMX.Nvidia.h264.decode) and avoids Tegra 3's Android 4.2.2 SurfaceView
+// YUV420P stride/tiling bug on the external cluster display.
+// Stays GONE when idle (zero overhead); shows automatically when frames arrive on @"aaroad.cstream"
+// and hides 4 s after idle. All MediaCodec calls run strictly on a single HandlerThread.
+final class ClusterStreamView extends FrameLayout {
   private static final long IDLE_HIDE_MS = 4000;
   private static final int VIDEO_W = 576;
   private static final int VIDEO_H = 192;
@@ -40,21 +38,25 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
   private final Handler ui = new Handler(Looper.getMainLooper());
   private final HandlerThread codecThread;
   private final Handler codecHandler;
-  private final SurfaceView videoView;
-  private final JpegLayer jpegLayer;
-
-  private final Object surfaceLock = new Object();
-  private volatile Surface videoSurface;
+  private final FrameLayer frameLayer;
   private final AtomicInteger pendingPackets = new AtomicInteger(0);
 
   // Owned exclusively by codecThread (no cross-thread MediaCodec access).
   private MediaCodec decoder;
   private ByteBuffer[] inputBuffers;
+  private ByteBuffer[] outputBuffers;
   private final MediaCodec.BufferInfo drainInfo = new MediaCodec.BufferInfo();
+  private int outW = VIDEO_W;
+  private int outH = VIDEO_H;
+  private int outStride = VIDEO_W;
+  private int outSliceH = VIDEO_H;
+  private int outColorFmt = 19; // COLOR_FormatYUV420Planar (I420)
+  private byte[] yuvTmp;
+  private byte[] rgb565Bytes;
+  private ByteBuffer rgb565Buf;
+  private Bitmap h264Bitmap;
   private long renderedFrames;
-  private long fedPackets;
   private int idleDrainTicks;
-  private boolean preferSwDecoder = true; // Tegra 3 VDE (OMX.Nvidia.h264.decode) is held by AA 800x480; SW handles 576x192 cleanly
   private byte[] cachedSps;
   private byte[] cachedPps;
   private byte[] activeSps;
@@ -86,7 +88,7 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     public void run() {
       if (getVisibility() != View.GONE) {
         setVisibility(View.GONE);
-        jpegLayer.clear();
+        frameLayer.clearJpeg();
         postReleaseDecoder();
         Xlog.log("aaroad: cstream idle -> hidden");
       }
@@ -103,42 +105,12 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     codecThread.start();
     codecHandler = new Handler(codecThread.getLooper());
 
-    videoView = new SurfaceView(ctx);
-    videoView.setZOrderOnTop(true);
-    videoView.getHolder().addCallback(this);
-    LayoutParams vlp = new LayoutParams(VIDEO_W, VIDEO_H, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-    vlp.topMargin = TOP_PAD;
-    addView(videoView, vlp);
-
-    jpegLayer = new JpegLayer(ctx);
-    jpegLayer.setVisibility(View.GONE);
-    addView(jpegLayer, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+    frameLayer = new FrameLayer(ctx);
+    LayoutParams flp = new LayoutParams(VIDEO_W, VIDEO_H, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+    flp.topMargin = TOP_PAD;
+    addView(frameLayer, flp);
 
     startReader();
-  }
-
-  @Override
-  public void surfaceCreated(SurfaceHolder holder) {
-    synchronized (surfaceLock) {
-      videoSurface = holder.getSurface();
-      surfaceLock.notifyAll();
-    }
-  }
-
-  @Override
-  public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-    synchronized (surfaceLock) {
-      videoSurface = holder.getSurface();
-      surfaceLock.notifyAll();
-    }
-  }
-
-  @Override
-  public void surfaceDestroyed(SurfaceHolder holder) {
-    synchronized (surfaceLock) {
-      videoSurface = null;
-    }
-    postReleaseDecoder();
   }
 
   private void postReleaseDecoder() {
@@ -146,15 +118,11 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     codecHandler.post(releaseTask);
   }
 
-  private void touchVisible(final boolean h264Mode) {
+  private void touchVisible() {
     ui.post(new Runnable() {
       @Override
       public void run() {
         if (getVisibility() != View.VISIBLE) setVisibility(View.VISIBLE);
-        int vVis = h264Mode ? View.VISIBLE : View.GONE;
-        int jVis = h264Mode ? View.GONE : View.VISIBLE;
-        if (videoView.getVisibility() != vVis) videoView.setVisibility(vVis);
-        if (jpegLayer.getVisibility() != jVis) jpegLayer.setVisibility(jVis);
         ui.removeCallbacks(hideTask);
         ui.postDelayed(hideTask, IDLE_HIDE_MS);
       }
@@ -187,17 +155,15 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
               if (len <= 0 || len > ClusterStreamRelay.MAX_FRAME) break;
               in.readFully(buf, 0, len);
               if (len >= 4 && buf[0] == (byte) 0xFF && buf[1] == (byte) 0xD8) {
-                // Legacy JPEG frame
                 final Bitmap bmp = BitmapFactory.decodeByteArray(buf, 0, len, opts);
                 if (bmp != null) {
                   frames++;
                   if (frames == 1) Xlog.log("aaroad: cstream JPEG first frame " + bmp.getWidth() + "x" + bmp.getHeight());
-                  jpegLayer.postBitmap(bmp);
-                  touchVisible(false);
+                  frameLayer.postJpegBitmap(bmp);
+                  touchVisible();
                 }
               } else if (len >= 5 && isAnnexB(buf, len)) {
-                // Hardware H.264 Annex-B NAL unit(s)
-                touchVisible(true);
+                touchVisible();
                 enqueueH264Packet(buf, len);
                 frames++;
                 if (frames == 1) Xlog.log("aaroad: cstream H264 first packet (" + len + " B)");
@@ -218,7 +184,7 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
   private void enqueueH264Packet(byte[] buf, int len) {
     boolean important = isConfigOnly(buf, len) || containsIdr(buf, len);
     if (!important && pendingPackets.get() >= MAX_PENDING_PACKETS) {
-      return; // drop non-IDR P-frame under backpressure to avoid queue buildup/OOM
+      return;
     }
     final byte[] copy = new byte[len];
     System.arraycopy(buf, 0, copy, 0, len);
@@ -307,8 +273,6 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     extractSpsPps(data, len);
     boolean configOnly = isConfigOnly(data, len);
 
-    // If SPS or PPS changed (e.g. switched app/encoder or reconnected from another phone),
-    // tear down the existing decoder so it reconfigures cleanly with the new parameters.
     if (decoder != null && cachedSps != null && cachedPps != null
         && (!java.util.Arrays.equals(cachedSps, activeSps) || !java.util.Arrays.equals(cachedPps, activePps))) {
       Xlog.log("aaroad: cstream H264 SPS/PPS changed -> reconfiguring decoder");
@@ -316,15 +280,10 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     }
 
     if (decoder == null) {
-      if (cachedSps == null || cachedPps == null) {
-        Xlog.log("aaroad: cstream waiting for SPS/PPS (sps=" + (cachedSps != null) + " pps=" + (cachedPps != null) + " pkt=" + len + "B)");
-        return;
-      }
+      if (cachedSps == null || cachedPps == null) return;
       if (!initDecoderOnCodecThread()) return;
-      if (configOnly) return; // already passed via csd-0/csd-1
+      if (configOnly) return;
     } else if (configOnly) {
-      // Same SPS/PPS arrived as a standalone config packet (new TCP session/reconnect):
-      // flush stale reference frames so the upcoming IDR locks on cleanly without artifacts.
       try {
         decoder.flush();
       } catch (Throwable t) {
@@ -353,16 +312,9 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
           inBuf.put(data, 0, len);
           long ptsUs = System.nanoTime() / 1000L;
           c.queueInputBuffer(inIdx, 0, len, ptsUs, 0);
-          fedPackets++;
         }
       }
       drainOutputsOnCodecThread();
-      if (renderedFrames == 0 && fedPackets == 15) {
-        Xlog.log("aaroad: cstream decoder stalled (0 frames after 15 pkts), switching decoder");
-        preferSwDecoder = !preferSwDecoder;
-        releaseDecoderOnCodecThread();
-        return;
-      }
       idleDrainTicks = 0;
       codecHandler.removeCallbacks(drainTick);
       codecHandler.postDelayed(drainTick, 8);
@@ -373,19 +325,6 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
   }
 
   private boolean initDecoderOnCodecThread() {
-    // Wait briefly for SurfaceView to attach after setVisibility(VISIBLE)
-    long deadline = System.currentTimeMillis() + 1500;
-    Surface surf;
-    synchronized (surfaceLock) {
-      while (videoSurface == null && System.currentTimeMillis() < deadline) {
-        try { surfaceLock.wait(50); } catch (InterruptedException ignored) {}
-      }
-      surf = videoSurface;
-    }
-    if (surf == null || !surf.isValid()) {
-      Xlog.log("aaroad: cstream no valid surface yet (vis=" + getVisibility() + " vVis=" + videoView.getVisibility() + " surf=" + surf + ")");
-      return false;
-    }
     if (decoder != null) return true;
 
     MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", VIDEO_W, VIDEO_H);
@@ -393,37 +332,124 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     fmt.setByteBuffer("csd-1", ByteBuffer.wrap(cachedPps));
 
     MediaCodec c = null;
-    String primary = preferSwDecoder ? "OMX.google.h264.decoder" : "OMX.Nvidia.h264.decode";
-    String fallback = preferSwDecoder ? "OMX.Nvidia.h264.decode" : "OMX.google.h264.decoder";
-    String name = primary;
+    String name = "OMX.google.h264.decoder";
     try {
-      c = MediaCodec.createByCodecName(primary);
-      c.configure(fmt, surf, null, 0);
+      c = MediaCodec.createByCodecName(name);
+      c.configure(fmt, null, null, 0);
       c.start();
-    } catch (Throwable err1) {
-      Xlog.log("aaroad: cstream " + primary + " failed (" + err1 + "), trying " + fallback);
+    } catch (Throwable err) {
+      Xlog.log("aaroad: cstream " + name + " init failed: " + err);
       if (c != null) try { c.release(); } catch (Throwable ignored) {}
-      try {
-        name = fallback;
-        c = MediaCodec.createByCodecName(fallback);
-        c.configure(fmt, surf, null, 0);
-        c.start();
-      } catch (Throwable err2) {
-        Xlog.log("aaroad: cstream AVC init failed: " + err2);
-        if (c != null) try { c.release(); } catch (Throwable ignored) {}
-        return false;
-      }
+      return false;
     }
 
     decoder = c;
     activeSps = cachedSps.clone();
     activePps = cachedPps.clone();
     inputBuffers = c.getInputBuffers();
+    outputBuffers = c.getOutputBuffers();
+    outW = VIDEO_W;
+    outH = VIDEO_H;
+    outStride = VIDEO_W;
+    outSliceH = VIDEO_H;
+    outColorFmt = 19;
     renderedFrames = 0;
-    fedPackets = 0;
     idleDrainTicks = 0;
-    Xlog.log("aaroad: cstream H264 decoder started (" + name + " " + VIDEO_W + "x" + VIDEO_H + ")");
+    Xlog.log("aaroad: cstream H264 SW ByteBuffer decoder started (" + name + " " + VIDEO_W + "x" + VIDEO_H + ")");
     return true;
+  }
+
+  private void updateOutputFormat(MediaFormat fmt) {
+    if (fmt == null) return;
+    if (fmt.containsKey(MediaFormat.KEY_WIDTH)) outW = fmt.getInteger(MediaFormat.KEY_WIDTH);
+    if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) outH = fmt.getInteger(MediaFormat.KEY_HEIGHT);
+    if (fmt.containsKey("crop-left") && fmt.containsKey("crop-right")) {
+      outW = fmt.getInteger("crop-right") - fmt.getInteger("crop-left") + 1;
+    }
+    if (fmt.containsKey("crop-top") && fmt.containsKey("crop-bottom")) {
+      outH = fmt.getInteger("crop-bottom") - fmt.getInteger("crop-top") + 1;
+    }
+    outStride = fmt.containsKey("stride") ? fmt.getInteger("stride") : outW;
+    if (outStride < outW) outStride = outW;
+    outSliceH = fmt.containsKey("slice-height") ? fmt.getInteger("slice-height") : outH;
+    if (outSliceH < outH) outSliceH = outH;
+    if (fmt.containsKey(MediaFormat.KEY_COLOR_FORMAT)) {
+      outColorFmt = fmt.getInteger(MediaFormat.KEY_COLOR_FORMAT);
+    }
+    Xlog.log("aaroad: cstream H264 format " + outW + "x" + outH + " stride=" + outStride + " sliceH=" + outSliceH + " fmt=" + outColorFmt);
+  }
+
+  private void renderYuvBuffer(ByteBuffer buf, int offset, int size) {
+    int w = outW, h = outH;
+    if (w <= 0 || h <= 0 || size <= 0) return;
+    if (yuvTmp == null || yuvTmp.length < size) yuvTmp = new byte[size];
+    buf.position(offset);
+    buf.limit(offset + size);
+    buf.get(yuvTmp, 0, size);
+
+    int needRgb = w * h * 2;
+    if (rgb565Bytes == null || rgb565Bytes.length != needRgb) {
+      rgb565Bytes = new byte[needRgb];
+      rgb565Buf = ByteBuffer.wrap(rgb565Bytes);
+    }
+
+    int stride = outStride;
+    int sliceH = outSliceH;
+    int yPlaneSize = stride * sliceH;
+    boolean semiPlanar = (outColorFmt == 21 || outColorFmt == 2141391872 || outColorFmt == 0x7F000100);
+    int uvStride = semiPlanar ? stride : (stride >> 1);
+    int uPlaneSize = uvStride * (sliceH >> 1);
+    if (yPlaneSize + (semiPlanar ? (stride * (sliceH >> 1)) : (uPlaneSize * 2)) > size) {
+      // Fallback if sliceH wasn't padded in buffer
+      sliceH = h;
+      yPlaneSize = stride * sliceH;
+      uPlaneSize = uvStride * (sliceH >> 1);
+    }
+    int uBase = yPlaneSize;
+    int vBase = yPlaneSize + uPlaneSize;
+
+    byte[] yuv = yuvTmp;
+    byte[] out = rgb565Bytes;
+    int dst = 0;
+    for (int y = 0; y < h; y++) {
+      int yRow = y * stride;
+      int uvRow = (y >> 1) * uvStride;
+      for (int x = 0; x < w; x++) {
+        int yVal = (yuv[yRow + x] & 0xFF) - 16;
+        if (yVal < 0) yVal = 0;
+        int uVal, vVal;
+        if (semiPlanar) {
+          int uvIdx = uBase + uvRow + (x & ~1);
+          uVal = (uvIdx < size ? (yuv[uvIdx] & 0xFF) : 128) - 128;
+          vVal = (uvIdx + 1 < size ? (yuv[uvIdx + 1] & 0xFF) : 128) - 128;
+        } else {
+          int uvOff = uvRow + (x >> 1);
+          uVal = (uBase + uvOff < size ? (yuv[uBase + uvOff] & 0xFF) : 128) - 128;
+          vVal = (vBase + uvOff < size ? (yuv[vBase + uvOff] & 0xFF) : 128) - 128;
+        }
+        int c = 298 * yVal;
+        int r = (c + 409 * vVal + 128) >> 8;
+        int g = (c - 100 * uVal - 208 * vVal + 128) >> 8;
+        int b = (c + 516 * uVal + 128) >> 8;
+        if (r < 0) r = 0; else if (r > 255) r = 255;
+        if (g < 0) g = 0; else if (g > 255) g = 255;
+        if (b < 0) b = 0; else if (b > 255) b = 255;
+        int rgb565 = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+        out[dst++] = (byte) (rgb565 & 0xFF);
+        out[dst++] = (byte) ((rgb565 >> 8) & 0xFF);
+      }
+    }
+
+    synchronized (frameLayer.bitmapLock) {
+      if (h264Bitmap == null || h264Bitmap.getWidth() != w || h264Bitmap.getHeight() != h) {
+        if (h264Bitmap != null) h264Bitmap.recycle();
+        h264Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
+      }
+      rgb565Buf.position(0);
+      h264Bitmap.copyPixelsFromBuffer(rgb565Buf);
+      frameLayer.setSharedBitmap(h264Bitmap);
+    }
+    frameLayer.postInvalidate();
   }
 
   private int drainOutputsOnCodecThread() {
@@ -434,13 +460,17 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
       while (decoder == c) {
         int outIdx = c.dequeueOutputBuffer(drainInfo, 0);
         if (outIdx >= 0) {
-          c.releaseOutputBuffer(outIdx, true);
-          renderedFrames++;
+          if (drainInfo.size > 0 && outputBuffers != null && outIdx < outputBuffers.length) {
+            renderYuvBuffer(outputBuffers[outIdx], drainInfo.offset, drainInfo.size);
+            renderedFrames++;
+            if (renderedFrames == 1) Xlog.log("aaroad: cstream H264 RGB565 first frame rendered!");
+          }
+          c.releaseOutputBuffer(outIdx, false);
           count++;
-          if (renderedFrames == 1) Xlog.log("aaroad: cstream H264 first frame rendered!");
-        } else if (outIdx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED
-            || outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-          continue;
+        } else if (outIdx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
+          outputBuffers = c.getOutputBuffers();
+        } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+          updateOutputFormat(c.getOutputFormat());
         } else {
           break;
         }
@@ -457,6 +487,7 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     MediaCodec c = decoder;
     decoder = null;
     inputBuffers = null;
+    outputBuffers = null;
     activeSps = null;
     activePps = null;
     if (c != null) {
@@ -469,38 +500,56 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
   }
 
-  private static final class JpegLayer extends View {
+  private static final class FrameLayer extends View {
+    final Object bitmapLock = new Object();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Rect srcRect = new Rect();
     private final Rect dstRect = new Rect();
-    private volatile Bitmap current;
+    private Bitmap sharedH264;
+    private volatile Bitmap jpegBmp;
 
-    JpegLayer(Context ctx) { super(ctx); }
+    FrameLayer(Context ctx) { super(ctx); }
 
-    void postBitmap(final Bitmap bmp) {
+    void setSharedBitmap(Bitmap bmp) {
+      sharedH264 = bmp;
+      jpegBmp = null;
+    }
+
+    void postJpegBitmap(final Bitmap bmp) {
       ui.post(new Runnable() {
         @Override
         public void run() {
-          Bitmap prev = current;
-          current = bmp;
+          Bitmap prev = jpegBmp;
+          jpegBmp = bmp;
           invalidate();
           if (prev != null && prev != bmp) prev.recycle();
         }
       });
     }
 
-    void clear() {
-      Bitmap old = current;
-      current = null;
+    void clearJpeg() {
+      Bitmap old = jpegBmp;
+      jpegBmp = null;
       if (old != null) old.recycle();
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
       canvas.drawColor(Color.BLACK);
-      Bitmap bmp = current;
-      if (bmp == null || bmp.isRecycled()) return;
+      Bitmap j = jpegBmp;
+      if (j != null && !j.isRecycled()) {
+        drawScaled(canvas, j);
+        return;
+      }
+      synchronized (bitmapLock) {
+        if (sharedH264 != null && !sharedH264.isRecycled()) {
+          drawScaled(canvas, sharedH264);
+        }
+      }
+    }
+
+    private void drawScaled(Canvas canvas, Bitmap bmp) {
       int vw = getWidth(), vh = getHeight();
       int bw = bmp.getWidth(), bh = bmp.getHeight();
       if (vw <= 0 || vh <= 0 || bw <= 0 || bh <= 0) return;
