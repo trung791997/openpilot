@@ -72,7 +72,8 @@ public class MainActivity extends Activity {
 
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
-    root.setPadding(dp(20), dp(24), dp(20), dp(24));
+    root.setPadding(dp(20), dp(48), dp(20), dp(36));
+    scroll.setFitsSystemWindows(true);
     scroll.addView(root);
 
     root.addView(makeText("WAA Tune · Phone Companion", 22, TEXT_MAIN, true));
@@ -144,9 +145,11 @@ public class MainActivity extends Activity {
     for (int i = 0; i < PRESET_DPIS.length; i++) {
       final int val = PRESET_DPIS[i];
       TextView pill = makePill(PRESET_LABELS[i]);
+      pill.setSingleLine(true);
+      pill.setPadding(dp(4), dp(9), dp(4), dp(9));
       pill.setGravity(Gravity.CENTER);
       LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
-      lp.setMargins(i == 0 ? 0 : dp(6), 0, 0, 0);
+      lp.setMargins(i == 0 ? 0 : dp(5), 0, 0, 0);
       pill.setOnClickListener(new View.OnClickListener() {
         @Override
         public void onClick(View v) {
