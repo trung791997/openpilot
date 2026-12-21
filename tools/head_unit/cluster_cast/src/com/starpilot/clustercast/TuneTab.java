@@ -4,10 +4,6 @@ import android.app.Activity;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.os.Handler;
-import android.os.Looper;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,28 +12,18 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.os.Handler;
+import android.os.Looper;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * Self-contained "AA DPI" tab inside ClusterCast matching Android Auto Cielo (18.3)
- * Material 3 Expressive styling. Talks GET/POST /tune to WaaTune (Civic HU :5299)
- * or dhu_tune_bridge.py (Mac DHU :5299, emulator 10.0.2.2:5299).
+ * "AA DPI" tab inside ClusterCast with a live 800x480 Cielo layout wireframe preview.
+ * Talks GET/POST /tune to WaaTune (Civic HU :5299) or dhu_tune_bridge.py (10.0.2.2:5299).
  */
 final class TuneTab {
-  private static final int CARD_BG = 0xFF1F2124;
-  private static final int FIELD_BG = 0xFF2A2D31;
-  private static final int TEAL_FILL = 0xFF8CE0D0;
-  private static final int TEAL_ON_FILL = 0xFF0D2421;
-  private static final int TEAL_TONAL = 0xFF1E3A37;
-  private static final int STONE_TONAL = 0xFF3E3B34;
-  private static final int STONE_INK = 0xFFF5EFE6;
-  private static final int TEXT_MAIN = 0xFFF5F3EF;
-  private static final int TEXT_MUTED = 0xFFA8A59E;
-  private static final int ERR_COLOR = 0xFFFFB4AB;
-
   private static final String PREFS = "clustercast";
   private static final int MIN_DPI = 80;
   private static final int MAX_DPI = 240;
@@ -49,10 +35,12 @@ final class TuneTab {
   private int fps = 60;
   private int dpi = 0;
   private int vtime = 1;
+  private boolean starPortAccent = false;
 
   private EditText endpointEt;
   private TextView dpiHeroTv;
   private TextView layoutBadge;
+  private UiKit.CieloPreviewView previewCanvas;
   private SeekBar dpiSeek;
   private TextView[] presetBtns;
   private TextView fps60Btn;
@@ -60,9 +48,15 @@ final class TuneTab {
   private TextView vtimeBtn;
   private TextView previewTv;
   private TextView statusTv;
+  private Button applyBtn;
 
   TuneTab(Activity act) {
     this.act = act;
+  }
+
+  void setAccentMode(boolean starPort) {
+    this.starPortAccent = starPort;
+    if (dpiHeroTv != null) refresh();
   }
 
   View build(String defaultHost) {
@@ -75,64 +69,34 @@ final class TuneTab {
     LinearLayout root = new LinearLayout(act);
     root.setOrientation(LinearLayout.VERTICAL);
 
-    // Endpoint card
-    LinearLayout hostCard = makeCard();
-    hostCard.addView(makeText("Tune Endpoint", 14, TEXT_MAIN, true));
-    LinearLayout hostRow = new LinearLayout(act);
-    hostRow.setOrientation(LinearLayout.HORIZONTAL);
-    hostRow.setGravity(Gravity.CENTER_VERTICAL);
-    hostRow.setPadding(0, dp(10), 0, 0);
-
-    endpointEt = new EditText(act);
-    endpointEt.setText(savedEndpoint);
-    endpointEt.setTextColor(TEXT_MAIN);
-    endpointEt.setHintTextColor(TEXT_MUTED);
-    endpointEt.setSingleLine(true);
-    endpointEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-    endpointEt.setBackground(roundRect(FIELD_BG, dp(16)));
-    endpointEt.setPadding(dp(14), dp(11), dp(14), dp(11));
-    hostRow.addView(endpointEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-    Button pullBtn = makeButton("Pull", false);
-    pullBtn.setPadding(dp(20), dp(11), dp(20), dp(11));
-    pullBtn.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { sendRequest("GET", null); }
-    });
-    LinearLayout.LayoutParams pullLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    pullLp.setMargins(dp(8), 0, 0, 0);
-    hostRow.addView(pullBtn, pullLp);
-    hostCard.addView(hostRow);
-
-    TextView hint = makeText("Civic HU: 192.168.77.1:5299 · Mac DHU (emu): 10.0.2.2:5299", 11, TEXT_MUTED, false);
-    hint.setPadding(0, dp(8), 0, 0);
-    hostCard.addView(hint);
-    root.addView(hostCard);
-
-    // DPI hero card
-    LinearLayout dpiCard = makeCard();
+    // DPI Hero + Live 800x480 Cielo Wireframe card
+    LinearLayout dpiCard = UiKit.makeCard(act, 28, UiKit.CARD_BG, UiKit.HAIRLINE);
     LinearLayout dpiTop = new LinearLayout(act);
     dpiTop.setOrientation(LinearLayout.HORIZONTAL);
     dpiTop.setGravity(Gravity.CENTER_VERTICAL);
 
     LinearLayout dpiCol = new LinearLayout(act);
     dpiCol.setOrientation(LinearLayout.VERTICAL);
-    dpiCol.addView(makeText("Android Auto Scale", 13, TEXT_MUTED, false));
-    dpiHeroTv = makeText("Stock (160)", 26, TEAL_FILL, true);
+    dpiCol.addView(UiKit.makeText(act, "800×480 Cielo Scale", 12, UiKit.TEXT_MUTED, false));
+    dpiHeroTv = UiKit.makeText(act, "Stock (160)", 26, UiKit.AA_FILL, true);
     dpiCol.addView(dpiHeroTv);
     dpiTop.addView(dpiCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-    layoutBadge = makeText("Bottom Dock", 12, STONE_INK, true);
-    layoutBadge.setPadding(dp(12), dp(6), dp(12), dp(6));
-    layoutBadge.setBackground(roundRect(STONE_TONAL, dp(16)));
+    layoutBadge = UiKit.makeBadge(act, "Bottom Dock", UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK);
     dpiTop.addView(layoutBadge);
     dpiCard.addView(dpiTop);
 
+    previewCanvas = new UiKit.CieloPreviewView(act);
+    LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(act, 134));
+    pcLp.setMargins(0, UiKit.dp(act, 12), 0, UiKit.dp(act, 8));
+    dpiCard.addView(previewCanvas, pcLp);
+
     dpiSeek = new SeekBar(act);
     dpiSeek.setMax(MAX_DPI - MIN_DPI);
-    dpiSeek.setPadding(dp(2), dp(18), dp(2), dp(14));
-    dpiSeek.setProgressTintList(ColorStateList.valueOf(TEAL_FILL));
-    dpiSeek.setThumbTintList(ColorStateList.valueOf(TEAL_FILL));
+    dpiSeek.setPadding(UiKit.dp(act, 2), UiKit.dp(act, 8), UiKit.dp(act, 2), UiKit.dp(act, 12));
+    dpiSeek.setProgressTintList(ColorStateList.valueOf(UiKit.AA_FILL));
+    dpiSeek.setThumbTintList(ColorStateList.valueOf(UiKit.AA_FILL));
     dpiSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
       @Override
       public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -151,12 +115,10 @@ final class TuneTab {
     presetBtns = new TextView[PRESET_DPIS.length];
     for (int i = 0; i < PRESET_DPIS.length; i++) {
       final int val = PRESET_DPIS[i];
-      TextView pill = makePill(PRESET_LABELS[i]);
-      pill.setSingleLine(true);
-      pill.setPadding(dp(4), dp(10), dp(4), dp(10));
-      pill.setGravity(Gravity.CENTER);
-      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1f);
-      lp.setMargins(i == 0 ? 0 : dp(5), 0, 0, 0);
+      TextView pill = UiKit.makeChip(act, PRESET_LABELS[i]);
+      pill.setPadding(UiKit.dp(act, 4), UiKit.dp(act, 10), UiKit.dp(act, 4), UiKit.dp(act, 10));
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, UiKit.dp(act, 40), 1f);
+      lp.setMargins(i == 0 ? 0 : UiKit.dp(act, 5), 0, 0, 0);
       pill.setOnClickListener(new View.OnClickListener() {
         @Override public void onClick(View v) { dpi = val; refresh(); }
       });
@@ -166,52 +128,91 @@ final class TuneTab {
     dpiCard.addView(presetsRow);
     root.addView(dpiCard);
 
-    // Video & logging card
-    LinearLayout optsCard = makeCard();
-    optsCard.addView(makeText("Video & Logging", 14, TEXT_MAIN, true));
+    // Endpoint card with quick-fill chips
+    LinearLayout hostCard = UiKit.makeCard(act, 24, UiKit.CARD_BG, UiKit.HAIRLINE);
+    hostCard.addView(UiKit.makeText(act, "Tune Endpoint", 14, UiKit.TEXT_MAIN, true));
+    LinearLayout hostRow = new LinearLayout(act);
+    hostRow.setOrientation(LinearLayout.HORIZONTAL);
+    hostRow.setGravity(Gravity.CENTER_VERTICAL);
+    hostRow.setPadding(0, UiKit.dp(act, 10), 0, 0);
+
+    endpointEt = UiKit.makeField(act, savedEndpoint, "192.168.77.1:5299");
+    hostRow.addView(endpointEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+    Button pullBtn = UiKit.makeButton(act, "Pull", UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK, 18);
+    pullBtn.setPadding(UiKit.dp(act, 18), UiKit.dp(act, 11), UiKit.dp(act, 18), UiKit.dp(act, 11));
+    pullBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { sendRequest("GET", null); }
+    });
+    LinearLayout.LayoutParams pullLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    pullLp.setMargins(UiKit.dp(act, 8), 0, 0, 0);
+    hostRow.addView(pullBtn, pullLp);
+    hostCard.addView(hostRow);
+
+    LinearLayout qRow = new LinearLayout(act);
+    qRow.setOrientation(LinearLayout.HORIZONTAL);
+    qRow.setPadding(0, UiKit.dp(act, 8), 0, 0);
+    TextView qHu = UiKit.makeChip(act, "Civic HU · 192.168.77.1:5299");
+    qHu.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { endpointEt.setText("192.168.77.1:5299"); }
+    });
+    qRow.addView(qHu);
+
+    TextView qEmu = UiKit.makeChip(act, "Mac DHU · 10.0.2.2:5299");
+    qEmu.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { endpointEt.setText("10.0.2.2:5299"); }
+    });
+    LinearLayout.LayoutParams qeLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    qeLp.setMargins(UiKit.dp(act, 8), 0, 0, 0);
+    qRow.addView(qEmu, qeLp);
+    hostCard.addView(qRow);
+    root.addView(hostCard);
+
+    // Video & logging + compact payload card
+    LinearLayout optsCard = UiKit.makeCard(act, 24, UiKit.CARD_BG, UiKit.HAIRLINE);
+    optsCard.addView(UiKit.makeText(act, "Video & Logging", 14, UiKit.TEXT_MAIN, true));
     LinearLayout optsRow = new LinearLayout(act);
     optsRow.setOrientation(LinearLayout.HORIZONTAL);
-    optsRow.setPadding(0, dp(10), 0, 0);
+    optsRow.setPadding(0, UiKit.dp(act, 10), 0, UiKit.dp(act, 10));
 
-    fps60Btn = makePill("60 fps");
+    fps60Btn = UiKit.makeChip(act, "60 fps");
     fps60Btn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { fps = 60; refresh(); }
     });
     optsRow.addView(fps60Btn);
 
-    fps30Btn = makePill("30 fps");
+    fps30Btn = UiKit.makeChip(act, "30 fps");
     fps30Btn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { fps = 30; refresh(); }
     });
     LinearLayout.LayoutParams m8 = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    m8.setMargins(dp(8), 0, 0, 0);
+    m8.setMargins(UiKit.dp(act, 8), 0, 0, 0);
     optsRow.addView(fps30Btn, m8);
 
-    vtimeBtn = makePill("vtime log: ON");
+    vtimeBtn = UiKit.makeChip(act, "vtime log: ON");
     vtimeBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { vtime = vtime == 1 ? 0 : 1; refresh(); }
     });
     LinearLayout.LayoutParams m12 = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    m12.setMargins(dp(12), 0, 0, 0);
+    m12.setMargins(UiKit.dp(act, 10), 0, 0, 0);
     optsRow.addView(vtimeBtn, m12);
     optsCard.addView(optsRow);
-    root.addView(optsCard);
 
-    // Payload preview
-    LinearLayout previewCard = makeCard();
-    previewCard.addView(makeText("aa_tune.properties payload", 12, TEXT_MUTED, true));
-    previewTv = makeText("", 13, TEXT_MAIN, false);
+    previewTv = UiKit.makeText(act, "", 12, UiKit.TEXT_MUTED, false);
     previewTv.setTypeface(Typeface.MONOSPACE);
-    previewTv.setPadding(0, dp(6), 0, 0);
-    previewCard.addView(previewTv);
-    root.addView(previewCard);
+    previewTv.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 9), UiKit.dp(act, 12), UiKit.dp(act, 9));
+    previewTv.setBackground(UiKit.strokedRect(UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.dp(act, 1), UiKit.dp(act, 12)));
+    optsCard.addView(previewTv);
+    root.addView(optsCard);
 
     // Actions
     LinearLayout actions = new LinearLayout(act);
     actions.setOrientation(LinearLayout.HORIZONTAL);
-    Button resetBtn = makeButton("Reset Stock", false);
+    Button resetBtn = UiKit.makeButton(act, "Reset Stock", UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK, 24);
     resetBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) {
         fps = 60; dpi = 0; vtime = 1;
@@ -221,19 +222,19 @@ final class TuneTab {
     });
     actions.addView(resetBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-    Button applyBtn = makeButton("Apply to HU", true);
+    applyBtn = UiKit.makeButton(act, "Apply to HU", UiKit.AA_FILL, UiKit.AA_STROKE, UiKit.AA_ON_FILL, 24);
     applyBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) {
         sendRequest("POST", "dpi=" + dpi + "&fps=" + fps + "&vtime=" + vtime);
       }
     });
     LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-    applyLp.setMargins(dp(10), 0, 0, 0);
+    applyLp.setMargins(UiKit.dp(act, 10), 0, 0, 0);
     actions.addView(applyBtn, applyLp);
     root.addView(actions);
 
-    statusTv = makeText("Ready · applies on next AA startGAL", 12, TEXT_MUTED, false);
-    statusTv.setPadding(0, dp(12), 0, 0);
+    statusTv = UiKit.makeText(act, "Ready · applies on next AA startGAL", 12, UiKit.TEXT_MUTED, false);
+    statusTv.setPadding(UiKit.dp(act, 4), UiKit.dp(act, 12), 0, 0);
     root.addView(statusTv);
 
     refresh();
@@ -304,15 +305,28 @@ final class TuneTab {
 
   private void setStatus(String msg, boolean err) {
     statusTv.setText(msg);
-    statusTv.setTextColor(err ? ERR_COLOR : TEAL_FILL);
+    statusTv.setTextColor(err ? UiKit.DANGER_INK : UiKit.accentFill(starPortAccent));
   }
 
   private void refresh() {
+    int fill = UiKit.accentFill(starPortAccent);
+    int onFill = UiKit.accentOnFill(starPortAccent);
+    int tonal = UiKit.accentTonal(starPortAccent);
+    int stroke = UiKit.accentStroke(starPortAccent);
+
     int eff = dpi == 0 ? 160 : dpi;
     dpiHeroTv.setText(dpi == 0 ? "Stock (160)" : (dpi + " DPI"));
-    layoutBadge.setText(eff <= 120 ? "Left Rail" : (eff <= 145 ? "Compact" : "Bottom Dock"));
-    layoutBadge.setBackground(roundRect(eff <= 120 ? TEAL_TONAL : STONE_TONAL, dp(16)));
-    layoutBadge.setTextColor(eff <= 120 ? TEAL_FILL : STONE_INK);
+    dpiHeroTv.setTextColor(fill);
+
+    String modeLabel = eff <= 120 ? "Left Rail" : (eff <= 145 ? "Compact" : "Bottom Dock");
+    layoutBadge.setText(modeLabel);
+    layoutBadge.setBackground(UiKit.strokedRect(eff <= 120 ? tonal : UiKit.STONE_TONAL,
+        eff <= 120 ? stroke : UiKit.HAIRLINE, UiKit.dp(act, 1), UiKit.dp(act, 999)));
+    layoutBadge.setTextColor(eff <= 120 ? fill : UiKit.STONE_INK);
+
+    previewCanvas.setDpi(eff, fill);
+    dpiSeek.setProgressTintList(ColorStateList.valueOf(fill));
+    dpiSeek.setThumbTintList(ColorStateList.valueOf(fill));
 
     int pos = eff - MIN_DPI;
     if (pos < 0) pos = 0;
@@ -320,68 +334,17 @@ final class TuneTab {
     dpiSeek.setProgress(pos);
 
     for (int i = 0; i < PRESET_DPIS.length; i++) {
-      stylePill(presetBtns[i], dpi == PRESET_DPIS[i], false);
+      UiKit.styleChip(act, presetBtns[i], dpi == PRESET_DPIS[i], fill, stroke, onFill);
     }
-    stylePill(fps60Btn, fps == 60, true);
-    stylePill(fps30Btn, fps == 30, true);
+    UiKit.styleChip(act, fps60Btn, fps == 60, tonal, stroke, fill);
+    UiKit.styleChip(act, fps30Btn, fps == 30, tonal, stroke, fill);
     vtimeBtn.setText("vtime log: " + (vtime == 1 ? "ON" : "OFF"));
-    stylePill(vtimeBtn, vtime == 1, true);
-    previewTv.setText("fps=" + fps + "\ndpi=" + dpi + "\nvtime=" + vtime);
-  }
+    UiKit.styleChip(act, vtimeBtn, vtime == 1, tonal, stroke, fill);
 
-  private LinearLayout makeCard() {
-    LinearLayout card = new LinearLayout(act);
-    card.setOrientation(LinearLayout.VERTICAL);
-    card.setPadding(dp(16), dp(14), dp(16), dp(16));
-    card.setBackground(roundRect(CARD_BG, dp(24)));
-    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    lp.setMargins(0, 0, 0, dp(12));
-    card.setLayoutParams(lp);
-    return card;
-  }
-
-  private TextView makePill(String label) {
-    TextView tv = makeText(label, 12, TEXT_MAIN, true);
-    tv.setPadding(dp(12), dp(9), dp(12), dp(9));
-    stylePill(tv, false, false);
-    return tv;
-  }
-
-  private void stylePill(TextView tv, boolean active, boolean tonal) {
-    tv.setBackground(roundRect(active ? (tonal ? TEAL_TONAL : TEAL_FILL) : FIELD_BG, dp(18)));
-    tv.setTextColor(active ? (tonal ? TEAL_FILL : TEAL_ON_FILL) : TEXT_MAIN);
-  }
-
-  private Button makeButton(String label, boolean primary) {
-    Button b = new Button(act);
-    b.setText(label);
-    b.setAllCaps(false);
-    b.setTypeface(Typeface.DEFAULT_BOLD);
-    b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-    b.setPadding(dp(16), dp(13), dp(16), dp(13));
-    b.setBackground(roundRect(primary ? TEAL_FILL : STONE_TONAL, dp(24)));
-    b.setTextColor(primary ? TEAL_ON_FILL : STONE_INK);
-    return b;
-  }
-
-  private TextView makeText(String s, float sp, int color, boolean bold) {
-    TextView tv = new TextView(act);
-    tv.setText(s);
-    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-    tv.setTextColor(color);
-    if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
-    return tv;
-  }
-
-  private GradientDrawable roundRect(int color, float radiusPx) {
-    GradientDrawable gd = new GradientDrawable();
-    gd.setColor(color);
-    gd.setCornerRadius(radiusPx);
-    return gd;
-  }
-
-  private int dp(int v) {
-    return (int) (v * act.getResources().getDisplayMetrics().density + 0.5f);
+    if (applyBtn != null) {
+      applyBtn.setBackground(UiKit.rippleRect(fill, stroke, UiKit.dp(act, 1), UiKit.dp(act, 24), 0x33000000));
+      applyBtn.setTextColor(onFill);
+    }
+    previewTv.setText("fps=" + fps + "   dpi=" + dpi + "   vtime=" + vtime);
   }
 }
