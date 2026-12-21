@@ -20,12 +20,16 @@ import android.widget.FrameLayout;
 import java.io.DataInputStream;
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.nio.ShortBuffer;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
-// H.264 (OMX.google.h264.decoder -> ByteBuffer YUV420 -> RGB565 Bitmap) + legacy JPEG cluster overlay
-// inside externaldisplay. Uses software H.264 decode to ByteBuffer so it never contends with Android Auto's
-// Tegra 3 hardware VDE decoder (OMX.Nvidia.h264.decode) and avoids Tegra 3's Android 4.2.2 SurfaceView
-// YUV420P stride/tiling bug on the external cluster display.
+// H.264 (OMX.google.h264.decoder -> ByteBuffer YUV420 -> fast 2-thread LUT RGB565 Bitmap) + legacy JPEG
+// cluster overlay inside externaldisplay. Uses software H.264 decode to ByteBuffer so it never contends
+// with Android Auto's Tegra 3 hardware VDE decoder (OMX.Nvidia.h264.decode) and avoids Tegra 3's
+// Android 4.2.2 SurfaceView YUV420P stride/tiling bug on the external cluster display.
 // Stays GONE when idle (zero overhead); shows automatically when frames arrive on @"aaroad.cstream"
 // and hides 4 s after idle. All MediaCodec calls run strictly on a single HandlerThread.
 final class ClusterStreamView extends FrameLayout {
@@ -35,9 +39,43 @@ final class ClusterStreamView extends FrameLayout {
   private static final int TOP_PAD = 24;
   private static final int MAX_PENDING_PACKETS = 4;
 
+  // Precomputed zero-multiply, zero-branch YUV -> RGB565 lookup tables (BT.601 studio range).
+  // Offset bias of 512 keeps all indices safely in [0..1023].
+  private static final int LUT_BIAS = 512;
+  private static final int[] Y_LUT = new int[256];
+  private static final int[] V_R = new int[256];
+  private static final int[] U_G = new int[256];
+  private static final int[] V_G = new int[256];
+  private static final int[] U_B = new int[256];
+  private static final short[] R5_LUT = new short[1024];
+  private static final short[] G6_LUT = new short[1024];
+  private static final short[] B5_LUT = new short[1024];
+
+  static {
+    for (int i = 0; i < 256; i++) {
+      int yv = i - 16;
+      if (yv < 0) yv = 0;
+      Y_LUT[i] = ((298 * yv + 128) >> 8) + LUT_BIAS;
+      int d = i - 128;
+      V_R[i] = (409 * d) >> 8;
+      U_G[i] = (-100 * d) >> 8;
+      V_G[i] = (-208 * d) >> 8;
+      U_B[i] = (516 * d) >> 8;
+    }
+    for (int i = 0; i < 1024; i++) {
+      int v = i - LUT_BIAS;
+      if (v < 0) v = 0;
+      else if (v > 255) v = 255;
+      R5_LUT[i] = (short) ((v & 0xF8) << 8);
+      G6_LUT[i] = (short) ((v & 0xFC) << 3);
+      B5_LUT[i] = (short) (v >> 3);
+    }
+  }
+
   private final Handler ui = new Handler(Looper.getMainLooper());
   private final HandlerThread codecThread;
   private final Handler codecHandler;
+  private final ExecutorService yuvWorker;
   private final FrameLayer frameLayer;
   private final AtomicInteger pendingPackets = new AtomicInteger(0);
 
@@ -52,10 +90,13 @@ final class ClusterStreamView extends FrameLayout {
   private int outSliceH = VIDEO_H;
   private int outColorFmt = 19; // COLOR_FormatYUV420Planar (I420)
   private byte[] yuvTmp;
-  private byte[] rgb565Bytes;
-  private ByteBuffer rgb565Buf;
+  private short[] rgb565Shorts;
+  private ShortBuffer rgb565Buf;
   private Bitmap h264Bitmap;
   private long renderedFrames;
+  private long statsWindowStartMs;
+  private long statsWindowFrames;
+  private long statsYuvNs;
   private int idleDrainTicks;
   private byte[] cachedSps;
   private byte[] cachedPps;
@@ -69,9 +110,9 @@ final class ClusterStreamView extends FrameLayout {
       if (decoder == null) return;
       if (drainOutputsOnCodecThread() > 0) {
         idleDrainTicks = 0;
+        codecHandler.postDelayed(this, 4);
+      } else if (++idleDrainTicks < 8) {
         codecHandler.postDelayed(this, 8);
-      } else if (++idleDrainTicks < 10) {
-        codecHandler.postDelayed(this, 10);
       }
     }
   };
@@ -104,6 +145,8 @@ final class ClusterStreamView extends FrameLayout {
     codecThread.setDaemon(true);
     codecThread.start();
     codecHandler = new Handler(codecThread.getLooper());
+
+    yuvWorker = Executors.newSingleThreadExecutor();
 
     frameLayer = new FrameLayer(ctx);
     LayoutParams flp = new LayoutParams(VIDEO_W, VIDEO_H, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -300,7 +343,7 @@ final class ClusterStreamView extends FrameLayout {
       drainOutputsOnCodecThread();
       int inIdx = -1;
       int attempts = isIdr ? 4 : 2;
-      long waitUs = isIdr ? 12000 : 8000;
+      long waitUs = isIdr ? 10000 : 4000;
       for (int a = 0; a < attempts && inIdx < 0; a++) {
         inIdx = c.dequeueInputBuffer(waitUs);
         if (inIdx < 0) drainOutputsOnCodecThread();
@@ -317,7 +360,7 @@ final class ClusterStreamView extends FrameLayout {
       drainOutputsOnCodecThread();
       idleDrainTicks = 0;
       codecHandler.removeCallbacks(drainTick);
-      codecHandler.postDelayed(drainTick, 8);
+      codecHandler.postDelayed(drainTick, 4);
     } catch (Throwable t) {
       Xlog.log("aaroad: cstream H264 feed error: " + t);
       releaseDecoderOnCodecThread();
@@ -354,8 +397,11 @@ final class ClusterStreamView extends FrameLayout {
     outSliceH = VIDEO_H;
     outColorFmt = 19;
     renderedFrames = 0;
+    statsWindowStartMs = System.currentTimeMillis();
+    statsWindowFrames = 0;
+    statsYuvNs = 0;
     idleDrainTicks = 0;
-    Xlog.log("aaroad: cstream H264 SW ByteBuffer decoder started (" + name + " " + VIDEO_W + "x" + VIDEO_H + ")");
+    Xlog.log("aaroad: cstream H264 fast-LUT SW decoder started (" + name + " " + VIDEO_W + "x" + VIDEO_H + ")");
     return true;
   }
 
@@ -379,66 +425,118 @@ final class ClusterStreamView extends FrameLayout {
     Xlog.log("aaroad: cstream H264 format " + outW + "x" + outH + " stride=" + outStride + " sliceH=" + outSliceH + " fmt=" + outColorFmt);
   }
 
+  // Convert rows [yStart, yEnd) (both even) in 2x2 blocks using precomputed LUTs (0 multiplies, 0 branches).
+  private static void convertBand(
+      byte[] yuv, short[] out, int w, int stride, int uvStride,
+      int uBase, int vBase, boolean semiPlanar, int yStart, int yEnd) {
+    final int[] yLut = Y_LUT;
+    final int[] vR = V_R;
+    final int[] uG = U_G;
+    final int[] vG = V_G;
+    final int[] uB = U_B;
+    final short[] r5 = R5_LUT;
+    final short[] g6 = G6_LUT;
+    final short[] b5 = B5_LUT;
+
+    int wEven = w & ~1;
+    for (int y = yStart; y < yEnd; y += 2) {
+      int yRow0 = y * stride;
+      int yRow1 = yRow0 + stride;
+      int uvRow = (y >> 1) * uvStride;
+      int dst0 = y * w;
+      int dst1 = dst0 + w;
+      if (semiPlanar) {
+        int uvPos = uBase + uvRow;
+        for (int x = 0; x < wEven; x += 2) {
+          int u = yuv[uvPos] & 0xFF;
+          int v = yuv[uvPos + 1] & 0xFF;
+          uvPos += 2;
+          int rv = vR[v];
+          int guv = uG[u] + vG[v];
+          int bu = uB[u];
+
+          int y00 = yLut[yuv[yRow0 + x] & 0xFF];
+          out[dst0 + x] = (short) (r5[y00 + rv] | g6[y00 + guv] | b5[y00 + bu]);
+          int y01 = yLut[yuv[yRow0 + x + 1] & 0xFF];
+          out[dst0 + x + 1] = (short) (r5[y01 + rv] | g6[y01 + guv] | b5[y01 + bu]);
+          int y10 = yLut[yuv[yRow1 + x] & 0xFF];
+          out[dst1 + x] = (short) (r5[y10 + rv] | g6[y10 + guv] | b5[y10 + bu]);
+          int y11 = yLut[yuv[yRow1 + x + 1] & 0xFF];
+          out[dst1 + x + 1] = (short) (r5[y11 + rv] | g6[y11 + guv] | b5[y11 + bu]);
+        }
+      } else {
+        int uPos = uBase + uvRow;
+        int vPos = vBase + uvRow;
+        for (int x = 0; x < wEven; x += 2) {
+          int u = yuv[uPos++] & 0xFF;
+          int v = yuv[vPos++] & 0xFF;
+          int rv = vR[v];
+          int guv = uG[u] + vG[v];
+          int bu = uB[u];
+
+          int y00 = yLut[yuv[yRow0 + x] & 0xFF];
+          out[dst0 + x] = (short) (r5[y00 + rv] | g6[y00 + guv] | b5[y00 + bu]);
+          int y01 = yLut[yuv[yRow0 + x + 1] & 0xFF];
+          out[dst0 + x + 1] = (short) (r5[y01 + rv] | g6[y01 + guv] | b5[y01 + bu]);
+          int y10 = yLut[yuv[yRow1 + x] & 0xFF];
+          out[dst1 + x] = (short) (r5[y10 + rv] | g6[y10 + guv] | b5[y10 + bu]);
+          int y11 = yLut[yuv[yRow1 + x + 1] & 0xFF];
+          out[dst1 + x + 1] = (short) (r5[y11 + rv] | g6[y11 + guv] | b5[y11 + bu]);
+        }
+      }
+    }
+  }
+
   private void renderYuvBuffer(ByteBuffer buf, int offset, int size) {
-    int w = outW, h = outH;
+    final int w = outW, h = outH;
     if (w <= 0 || h <= 0 || size <= 0) return;
+    long t0 = System.nanoTime();
+
     if (yuvTmp == null || yuvTmp.length < size) yuvTmp = new byte[size];
     buf.position(offset);
     buf.limit(offset + size);
     buf.get(yuvTmp, 0, size);
 
-    int needRgb = w * h * 2;
-    if (rgb565Bytes == null || rgb565Bytes.length != needRgb) {
-      rgb565Bytes = new byte[needRgb];
-      rgb565Buf = ByteBuffer.wrap(rgb565Bytes);
+    int needPixels = w * h;
+    if (rgb565Shorts == null || rgb565Shorts.length != needPixels) {
+      rgb565Shorts = new short[needPixels];
+      rgb565Buf = ShortBuffer.wrap(rgb565Shorts);
     }
 
-    int stride = outStride;
+    final int stride = outStride;
     int sliceH = outSliceH;
     int yPlaneSize = stride * sliceH;
-    boolean semiPlanar = (outColorFmt == 21 || outColorFmt == 2141391872 || outColorFmt == 0x7F000100);
-    int uvStride = semiPlanar ? stride : (stride >> 1);
+    final boolean semiPlanar = (outColorFmt == 21 || outColorFmt == 2141391872 || outColorFmt == 0x7F000100);
+    final int uvStride = semiPlanar ? stride : (stride >> 1);
     int uPlaneSize = uvStride * (sliceH >> 1);
     if (yPlaneSize + (semiPlanar ? (stride * (sliceH >> 1)) : (uPlaneSize * 2)) > size) {
-      // Fallback if sliceH wasn't padded in buffer
       sliceH = h;
       yPlaneSize = stride * sliceH;
       uPlaneSize = uvStride * (sliceH >> 1);
     }
-    int uBase = yPlaneSize;
-    int vBase = yPlaneSize + uPlaneSize;
+    final int uBase = yPlaneSize;
+    final int vBase = yPlaneSize + uPlaneSize;
+    if (vBase + (semiPlanar ? 0 : uPlaneSize) > size) return;
 
-    byte[] yuv = yuvTmp;
-    byte[] out = rgb565Bytes;
-    int dst = 0;
-    for (int y = 0; y < h; y++) {
-      int yRow = y * stride;
-      int uvRow = (y >> 1) * uvStride;
-      for (int x = 0; x < w; x++) {
-        int yVal = (yuv[yRow + x] & 0xFF) - 16;
-        if (yVal < 0) yVal = 0;
-        int uVal, vVal;
-        if (semiPlanar) {
-          int uvIdx = uBase + uvRow + (x & ~1);
-          uVal = (uvIdx < size ? (yuv[uvIdx] & 0xFF) : 128) - 128;
-          vVal = (uvIdx + 1 < size ? (yuv[uvIdx + 1] & 0xFF) : 128) - 128;
-        } else {
-          int uvOff = uvRow + (x >> 1);
-          uVal = (uBase + uvOff < size ? (yuv[uBase + uvOff] & 0xFF) : 128) - 128;
-          vVal = (vBase + uvOff < size ? (yuv[vBase + uvOff] & 0xFF) : 128) - 128;
+    final byte[] yuv = yuvTmp;
+    final short[] out = rgb565Shorts;
+    final int hEven = h & ~1;
+    final int mid = (hEven >> 1) & ~1;
+
+    // Split top & bottom halves across 2 Tegra 3 cores.
+    final CountDownLatch latch = new CountDownLatch(1);
+    yuvWorker.execute(new Runnable() {
+      @Override
+      public void run() {
+        try {
+          convertBand(yuv, out, w, stride, uvStride, uBase, vBase, semiPlanar, 0, mid);
+        } finally {
+          latch.countDown();
         }
-        int c = 298 * yVal;
-        int r = (c + 409 * vVal + 128) >> 8;
-        int g = (c - 100 * uVal - 208 * vVal + 128) >> 8;
-        int b = (c + 516 * uVal + 128) >> 8;
-        if (r < 0) r = 0; else if (r > 255) r = 255;
-        if (g < 0) g = 0; else if (g > 255) g = 255;
-        if (b < 0) b = 0; else if (b > 255) b = 255;
-        int rgb565 = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
-        out[dst++] = (byte) (rgb565 & 0xFF);
-        out[dst++] = (byte) ((rgb565 >> 8) & 0xFF);
       }
-    }
+    });
+    convertBand(yuv, out, w, stride, uvStride, uBase, vBase, semiPlanar, mid, hEven);
+    try { latch.await(); } catch (InterruptedException ignored) {}
 
     synchronized (frameLayer.bitmapLock) {
       if (h264Bitmap == null || h264Bitmap.getWidth() != w || h264Bitmap.getHeight() != h) {
@@ -450,22 +548,38 @@ final class ClusterStreamView extends FrameLayout {
       frameLayer.setSharedBitmap(h264Bitmap);
     }
     frameLayer.postInvalidate();
+
+    statsYuvNs += (System.nanoTime() - t0);
+    statsWindowFrames++;
+    long nowMs = System.currentTimeMillis();
+    if (nowMs - statsWindowStartMs >= 5000 && statsWindowFrames > 0) {
+      float fps = statsWindowFrames * 1000f / (nowMs - statsWindowStartMs);
+      float avgMs = (statsYuvNs / 1e6f) / statsWindowFrames;
+      Xlog.log(String.format("aaroad: cstream H264 %.1f fps (yuv %.1f ms/frame)", fps, avgMs));
+      statsWindowStartMs = nowMs;
+      statsWindowFrames = 0;
+      statsYuvNs = 0;
+    }
   }
 
   private int drainOutputsOnCodecThread() {
     MediaCodec c = decoder;
     if (c == null) return 0;
     int count = 0;
+    int latestIdx = -1;
+    int latestOffset = 0;
+    int latestSize = 0;
     try {
+      // Drain all ready outputs; if multiple frames queued, skip older ones and convert only the latest.
       while (decoder == c) {
         int outIdx = c.dequeueOutputBuffer(drainInfo, 0);
         if (outIdx >= 0) {
-          if (drainInfo.size > 0 && outputBuffers != null && outIdx < outputBuffers.length) {
-            renderYuvBuffer(outputBuffers[outIdx], drainInfo.offset, drainInfo.size);
-            renderedFrames++;
-            if (renderedFrames == 1) Xlog.log("aaroad: cstream H264 RGB565 first frame rendered!");
+          if (latestIdx >= 0) {
+            c.releaseOutputBuffer(latestIdx, false);
           }
-          c.releaseOutputBuffer(outIdx, false);
+          latestIdx = outIdx;
+          latestOffset = drainInfo.offset;
+          latestSize = drainInfo.size;
           count++;
         } else if (outIdx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
           outputBuffers = c.getOutputBuffers();
@@ -474,6 +588,14 @@ final class ClusterStreamView extends FrameLayout {
         } else {
           break;
         }
+      }
+      if (latestIdx >= 0) {
+        if (latestSize > 0 && outputBuffers != null && latestIdx < outputBuffers.length) {
+          renderYuvBuffer(outputBuffers[latestIdx], latestOffset, latestSize);
+          renderedFrames++;
+          if (renderedFrames == 1) Xlog.log("aaroad: cstream H264 fast-LUT RGB565 first frame rendered!");
+        }
+        c.releaseOutputBuffer(latestIdx, false);
       }
     } catch (Throwable t) {
       Xlog.log("aaroad: cstream H264 drain error: " + t);
