@@ -155,18 +155,20 @@ final class TuneTab {
     LinearLayout qRow = new LinearLayout(act);
     qRow.setOrientation(LinearLayout.HORIZONTAL);
     qRow.setPadding(0, UiKit.dp(act, 8), 0, 0);
-    TextView qHu = UiKit.makeChip(act, "Civic HU · 192.168.77.1:5289");
+    TextView qHu = UiKit.makeChip(act, "Civic HU · 192.168.77.1");
+    qHu.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
     qHu.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { endpointEt.setText("192.168.77.1:5289"); }
     });
-    qRow.addView(qHu);
+    qRow.addView(qHu, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f));
 
-    TextView qEmu = UiKit.makeChip(act, "Mac DHU · 10.0.2.2:5289");
+    TextView qEmu = UiKit.makeChip(act, "Mac DHU · 10.0.2.2");
+    qEmu.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
     qEmu.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { endpointEt.setText("10.0.2.2:5289"); }
     });
     LinearLayout.LayoutParams qeLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
     qeLp.setMargins(UiKit.dp(act, 8), 0, 0, 0);
     qRow.addView(qEmu, qeLp);
     hostCard.addView(qRow);

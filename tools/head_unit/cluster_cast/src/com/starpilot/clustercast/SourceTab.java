@@ -132,18 +132,20 @@ final class SourceTab {
     LinearLayout quickRow = new LinearLayout(act);
     quickRow.setOrientation(LinearLayout.HORIZONTAL);
     quickRow.setPadding(0, UiKit.dp(act, 8), 0, 0);
-    TextView qHu = UiKit.makeChip(act, "Civic HU · " + DEFAULT_HU_SWITCH);
+    TextView qHu = UiKit.makeChip(act, "Civic HU · 192.168.77.1");
+    qHu.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
     qHu.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { huSwitchEt.setText(DEFAULT_HU_SWITCH); savePrefs(); }
     });
-    quickRow.addView(qHu);
+    quickRow.addView(qHu, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f));
 
-    TextView qDhu = UiKit.makeChip(act, "Mac DHU · " + DHU_SWITCH);
+    TextView qDhu = UiKit.makeChip(act, "Mac DHU · 10.0.2.2");
+    qDhu.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
     qDhu.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { huSwitchEt.setText(DHU_SWITCH); savePrefs(); }
     });
     LinearLayout.LayoutParams qhLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
     qhLp.setMargins(UiKit.dp(act, 8), 0, 0, 0);
     quickRow.addView(qDhu, qhLp);
     cfg.addView(quickRow);
