@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <boolean name="viper4android.headphone_xhifi.enable" value="true" />
+    <boolean name="viper4android.headphone_xhifi.xfisound.enable" value="true" />
+    <string name="viper4android.headphone_xhifi.xfisound.process">35</string>
+    <string name="viper4android.headphone_xhifi.xfisound.locontour">25</string>
+    <string name="viper4android.headphone_xhifi.outvol">90</string>
+    <string name="viper4android.headphone_xhifi.limiter">100</string>
+</map>
