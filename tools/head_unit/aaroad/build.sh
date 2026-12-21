@@ -2,8 +2,10 @@
 set -eo pipefail
 cd "$(dirname "$0")"
 # SDK (build-tools 34.0.0 + platforms;android-17) and the Xposed API jar; override with SDK=... XPOSED_JAR=...
-SDK=${SDK:-/tmp/hu/sdk}; BT=$SDK/build-tools/34.0.0; AJ=$SDK/platforms/android-17/android.jar
-XPOSED_JAR=${XPOSED_JAR:-/tmp/hu/api-82.jar}; export PATH="$BT:$PATH"  # aapt, zipalign, apksigner from build-tools
+SDK=${SDK:-$HOME/Library/Android/sdk}
+BT=${BT:-$( (ls -d $SDK/build-tools/34.0.0 $SDK/build-tools/* 2>/dev/null || true) | head -n 1)}
+AJ=${AJ:-$( (ls -d $SDK/platforms/android-17/android.jar $SDK/platforms/android-*/android.jar 2>/dev/null || true) | head -n 1)}
+XPOSED_JAR=${XPOSED_JAR:-/tmp/hu/api-82.jar}; export PATH="/opt/homebrew/opt/openjdk@17/bin:$BT:$PATH"  # aapt, zipalign, apksigner from build-tools
 rm -rf out; mkdir -p out/classes out/dex
 # javac's exit status decides; its warning noise is filtered (grep exiting 1 on no output is not an error)
 javac -source 8 -target 8 -bootclasspath $AJ -cp "$XPOSED_JAR" -d out/classes $(find src -name '*.java') > out/javac.log 2>&1 \

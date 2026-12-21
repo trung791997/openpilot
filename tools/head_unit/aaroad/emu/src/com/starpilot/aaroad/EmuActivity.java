@@ -27,6 +27,10 @@ public class EmuActivity extends Activity {
   protected void onCreate(Bundle b) {
     super.onCreate(b);
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    if (getIntent().getBooleanExtra("cielo", false)) {
+      setupCieloShowcase(getIntent().getBooleanExtra("light", false));
+      return;
+    }
     boolean gpu = getIntent().getBooleanExtra("gpu", true);
     int w = getIntent().getIntExtra("w", 584), h = getIntent().getIntExtra("h", 215);
     ModPath.modulePath = getPackageCodePath();
@@ -156,5 +160,167 @@ public class EmuActivity extends Activity {
     Log.i(TAG, "audit " + what + " compile " + (ok[0] != 0 ? "OK" : "FAILED") + ": " + GLES20.glGetShaderInfoLog(s).trim());
     if (ok[0] == 0) Log.i(TAG, "audit " + what + " source:\n" + src);
     return ok[0] != 0 ? s : 0;
+  }
+
+  // Dual-display Android Auto Ultra (Cielo Design) interactive cockpit preview for emulator testing.
+  // Left: 800x480 main screen (scaled 1.5x -> 1200x720) with edge-to-edge Cielo map, floating rail/media pill,
+  //       and live interactive CieloClimateBar (84px = 56px native).
+  // Right: 584x215 instrument cluster (scaled 1.5x -> 876x322) with live synced CieloClusterCard.
+  private void setupCieloShowcase(boolean initialLight) {
+    final android.widget.LinearLayout root = new android.widget.LinearLayout(this);
+    root.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+    root.setGravity(android.view.Gravity.CENTER);
+    root.setBackgroundColor(initialLight ? 0xFFE3E8F2 : 0xFF0B0E14);
+    root.setPadding(24, 24, 24, 24);
+
+    // Main 800x480 HU frame (1200x720)
+    final FrameLayout mainFrame = new FrameLayout(this);
+    final CieloAaBackdropView backdrop = new CieloAaBackdropView(this);
+    backdrop.setLightMode(initialLight);
+    mainFrame.addView(backdrop, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+    final CieloClimateBar climateBar = new CieloClimateBar(this);
+    climateBar.setDemoMode(true);
+    climateBar.setLightMode(initialLight);
+    mainFrame.addView(climateBar, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, 84, android.view.Gravity.BOTTOM));
+
+    android.widget.LinearLayout.LayoutParams mainLp = new android.widget.LinearLayout.LayoutParams(1200, 720);
+    mainLp.rightMargin = 28;
+    root.addView(mainFrame, mainLp);
+
+    // Right column: Cluster 584x215 frame (876x322) + label
+    android.widget.LinearLayout rightCol = new android.widget.LinearLayout(this);
+    rightCol.setOrientation(android.widget.LinearLayout.VERTICAL);
+    rightCol.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+
+    final android.widget.TextView title = new android.widget.TextView(this);
+    title.setText("2019 Civic Cluster (584×215 · Cielo Ultra)");
+    title.setTextSize(15f);
+    title.setTextColor(initialLight ? 0xFF334055 : 0xFF9AA6BC);
+    title.setPadding(0, 0, 0, 12);
+    rightCol.addView(title);
+
+    final FrameLayout clusterFrame = new FrameLayout(this);
+    clusterFrame.setBackgroundColor(initialLight ? 0xFFE9EEF7 : 0xFF0E121A);
+    final CieloClusterCard clusterCard = new CieloClusterCard(this);
+    clusterCard.setLightMode(initialLight);
+    clusterCard.setClimateState(climateBar.snapshotState());
+    clusterFrame.addView(clusterCard, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    rightCol.addView(clusterFrame, new android.widget.LinearLayout.LayoutParams(876, 322));
+
+    root.addView(rightCol);
+    setContentView(root);
+
+    climateBar.setThemeListener(new CieloClimateBar.ThemeListener() {
+      @Override
+      public void onThemeChanged(boolean light) {
+        root.setBackgroundColor(light ? 0xFFE3E8F2 : 0xFF0B0E14);
+        clusterFrame.setBackgroundColor(light ? 0xFFE9EEF7 : 0xFF0E121A);
+        title.setTextColor(light ? 0xFF334055 : 0xFF9AA6BC);
+        backdrop.setLightMode(light);
+        clusterCard.setLightMode(light);
+      }
+    });
+
+    // Periodically mirror live climateBar demo state into CieloClusterCard
+    final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+    final Runnable sync = new Runnable() {
+      @Override
+      public void run() {
+        clusterCard.setClimateState(climateBar.snapshotState());
+        h.postDelayed(this, 120);
+      }
+    };
+    h.postDelayed(sync, 120);
+    Log.i(TAG, "cielo ultra showcase ready (light=" + initialLight + ")");
+  }
+
+  // Stylized Android Auto Cielo (Material 3 Expressive) main-screen canvas for emulator preview.
+  private static final class CieloAaBackdropView extends View {
+    private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.RectF r = new android.graphics.RectF();
+    private final android.graphics.Typeface tfBold = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD);
+    private final android.graphics.Typeface tfReg = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL);
+    private boolean light;
+
+    CieloAaBackdropView(android.content.Context ctx) { super(ctx); }
+
+    void setLightMode(boolean light) { this.light = light; postInvalidate(); }
+
+    @Override
+    protected void onDraw(android.graphics.Canvas c) {
+      int w = getWidth(), h = getHeight();
+      // Edge-to-edge map background (Cielo dark/light)
+      c.drawColor(light ? 0xFFEAF0F7 : 0xFF1A2230);
+      // Subtle road grid + highlighted blue navigation route
+      p.setStyle(android.graphics.Paint.Style.STROKE);
+      p.setStrokeWidth(14f);
+      p.setColor(light ? 0xFFFFFFFF : 0xFF283449);
+      c.drawLine(0, h * 0.34f, w, h * 0.42f, p);
+      c.drawLine(w * 0.25f, 0, w * 0.32f, h, p);
+      c.drawLine(w * 0.68f, 0, w * 0.62f, h, p);
+
+      p.setStrokeWidth(18f);
+      p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+      p.setColor(light ? 0xFF1A73E8 : 0xFF4C8DF6);
+      c.drawLine(w * 0.48f, h * 0.85f, w * 0.50f, h * 0.44f, p);
+      c.drawLine(w * 0.50f, h * 0.44f, w * 0.78f, h * 0.40f, p);
+
+      // Left floating Cielo rail pill
+      int surface = light ? 0xF5FFFFFF : 0xEE181D27;
+      int fg = light ? 0xFF131823 : 0xFFF1F4FA;
+      int muted = light ? 0xFF5A657A : 0xFF9AA5BA;
+      p.setStyle(android.graphics.Paint.Style.FILL);
+      p.setColor(surface);
+      r.set(16, 18, 92, h - 102);
+      c.drawRoundRect(r, 38, 38, p);
+      p.setTextAlign(android.graphics.Paint.Align.CENTER);
+      p.setTypeface(tfBold);
+      p.setTextSize(17f);
+      p.setColor(fg);
+      c.drawText("12:24", 54, 58, p);
+      // App dots on rail
+      int[] dotColors = {0xFF4285F4, 0xFF34A853, 0xFFEA4335, 0xFFFBBC04};
+      for (int i = 0; i < dotColors.length; i++) {
+        p.setColor(dotColors[i]);
+        c.drawCircle(54, 130 + i * 74, 22, p);
+      }
+
+      // Floating Cielo Turn Card (top-left beside rail)
+      p.setColor(light ? 0xFF0B57D0 : 0xFF15457A);
+      r.set(112, 18, 490, 146);
+      c.drawRoundRect(r, 28, 28, p);
+      p.setTextAlign(android.graphics.Paint.Align.LEFT);
+      p.setColor(0xFFFFFFFF);
+      p.setTextSize(34f);
+      c.drawText("0.4 mi", 142, 72, p);
+      p.setTypeface(tfReg);
+      p.setTextSize(21f);
+      p.setColor(0xFFDCE9FF);
+      c.drawText("Turn right onto US-75 N", 142, 114, p);
+
+      // Floating Cielo Media Widget Card (top-right)
+      p.setColor(surface);
+      r.set(w - 340, 18, w - 18, 178);
+      c.drawRoundRect(r, 28, 28, p);
+      p.setColor(light ? 0xFFD3E3FD : 0xFF28354D);
+      r.set(w - 320, 38, w - 236, 122);
+      c.drawRoundRect(r, 18, 18, p);
+      p.setTypeface(tfBold);
+      p.setTextSize(20f);
+      p.setColor(fg);
+      c.drawText("Midnight City", w - 220, 74, p);
+      p.setTypeface(tfReg);
+      p.setTextSize(16f);
+      p.setColor(muted);
+      c.drawText("M83 · Spotify", w - 220, 104, p);
+      p.setTypeface(tfBold);
+      p.setTextSize(18f);
+      p.setColor(fg);
+      c.drawText("◀◀    ❚❚    ▶▶", w - 220, 152, p);
+    }
   }
 }
