@@ -2071,7 +2071,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
       get_lead(
         self.v_ego,
         self.ready,
-        lead_candidates,
+        self._lead_policy_native_gate(lead_candidates, leads[index], model_v_ego, self.prev_lead_track_ids[index]),
         leads[index],
         model_v_ego,
         self.starpilot_toggles,

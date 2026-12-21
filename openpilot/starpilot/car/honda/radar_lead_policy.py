@@ -30,6 +30,22 @@ XCP_ANCHOR_MAX_KIN_AGE_MS = 300.0   # matches XCP_R1_FRESH_MAX_S (0.3 s) for mea
 XCP_ANCHOR_COAST_GRACE_S = 0.35     # brief coasting hysteresis for already-locked tracks only
 XCP_MEASURED_FLAG_BIT = 0x4000
 
+# Native lead gate. Replay of route 000001d0 seg 20 t=1253.6: a stopped roadside object 3.1 m right of the path became a
+# native track, and on its first frame (cnt=1) won leadOne through match_vision_to_track's 10 m/s speed tolerance while
+# confident vision had the departing lead at 7.06 m/s. Seg 1 t=99.4: a native track held from before a launch published
+# a stopped lead 7 m ahead while vision, camera point 16 and its own linked XCP slot had the car pulling away at ~5.5 m/s.
+# This gates lead SELECTION only: native tracks stay in self.tracks and the published track list; a gated track just
+# cannot become leadOne/leadTwo, and selection falls back to exactly what it was before native tracks existed.
+# Replay, 8 on-device routes (000001c0/c3/c4/ca/cb/cc/cf/d0, 88,849 moving-lead frames), candidate -> gated:
+# stopped-vs-moving native leads 21 frames / 5 episodes -> 0; native lead |dv|>4 vs vision 162 -> 31 frames;
+# radar/vision transitions 401 -> 382; bounces <=1s 143 -> 135; moving radar coverage 59.0% -> 58.8%.
+XCP_NATIVE_GATE = True
+XCP_NATIVE_GATE_VISION_PROB = 0.35      # the speed rules apply only with a model lead at the lead-detection threshold
+XCP_NATIVE_GATE_MIN_CNT = 2             # takeover: >= 2 frames old (3 cost +16 transitions on 000001d0; 0 vs 2 was noise)
+XCP_NATIVE_GATE_TAKEOVER_DV_MPS = 3.0   # takeover: |native vLead - vision vLead| (000001d0 candidate r2v |dv| p90 = 1.74)
+XCP_NATIVE_GATE_STOPPED_MPS = 1.0       # always, also for the held lead: a native track below this ...
+XCP_NATIVE_GATE_VISION_MOVING_MPS = 3.0 # ... cannot be the lead while confident vision says the lead moves above this
+
 
 def _xcp_anchor_stage_kin_ok(t: dict[str, Any], *, is_locked: bool = False, coast_elapsed_s: float = 0.0) -> bool:
   """Anchor-only stage + kinematic-age check: accepts measured, fresh bit-14 stale blips (<=300 ms),
@@ -318,6 +334,28 @@ class LeadPolicyMixin:
       ident: tr for ident, tr in self.tracks.items()
       if tr.xcp_active or (0.0 <= tr.xcp_hold_age < R.XCP_ANCHOR_HOLD_S and tr.vLead <= cam_floor)
     }
+
+  def _lead_policy_native_gate(self, candidates: dict[int, Track], lead_msg, model_v_ego: float, preferred_id: int) -> dict[int, Track]:
+    """Lead-selection gate for NATIVE (camera-uncorroborated) XCP tracks; camera-bank tracks pass untouched."""
+    if not XCP_NATIVE_GATE or not any(k >= XCP_NATIVE_TRACK_ID_BASE for k in candidates):
+      return candidates
+    vision_ok = float(lead_msg.prob) >= XCP_NATIVE_GATE_VISION_PROB
+    vis_vlead = self.v_ego + float(lead_msg.v[0]) - model_v_ego
+    out: dict[int, Track] = {}
+    for ident, tr in candidates.items():
+      if ident < XCP_NATIVE_TRACK_ID_BASE:
+        out[ident] = tr
+        continue
+      held = ident == preferred_id
+      if vision_ok and tr.vLead < XCP_NATIVE_GATE_STOPPED_MPS and vis_vlead > XCP_NATIVE_GATE_VISION_MOVING_MPS:
+        continue
+      if not held:
+        if tr.cnt < XCP_NATIVE_GATE_MIN_CNT:
+          continue
+        if vision_ok and abs(tr.vLead - vis_vlead) > XCP_NATIVE_GATE_TAKEOVER_DV_MPS:
+          continue
+      out[ident] = tr
+    return out
 
   def _lead_policy_prev_vs(self) -> dict[int, float]:
     """Last paired XCP vRel per track (the R2 far-cluster speed reference)."""
