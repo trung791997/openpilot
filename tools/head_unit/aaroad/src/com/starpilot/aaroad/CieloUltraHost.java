@@ -20,7 +20,7 @@ import java.util.Properties;
 final class CieloUltraHost {
   private static final String PKG = "com.mitsubishielectric.ada.app.androidauto";
   private static final String PROPS_PATH = "/data/local/tmp/cielo_ultra.properties";
-  private static final int DEFAULT_BAR_H = 56;
+  private static final int DEFAULT_BAR_H = 42;
   private static boolean installed;
 
   static synchronized void install(String pkg, ClassLoader cl) {
@@ -32,6 +32,7 @@ final class CieloUltraHost {
         protected void afterHookedMethod(MethodHookParam param) {
           Activity act = (Activity) param.thisObject;
           if (!PKG.equals(act.getPackageName())) return;
+          if (act.isFinishing() || !act.getClass().getName().endsWith(".MainActivity")) return;
           attachBar(act);
         }
       });

@@ -50,6 +50,7 @@ public class WaaService extends Service {
       UUID.fromString("4de17a00-52cb-11e6-bdf4-0800200c9a66");
   private static final int DEFAULT_PORT = 5288;
   private static final int SWITCH_HTTP_PORT = 5289;
+  private static final String TUNE_PATH = "/data/local/tmp/aa_tune.properties";
   private static final int PUMP_BUF_BYTES = 64 * 1024;
   private static final String BLUETOOTHD_CMDLINE_PREFIX = "/system/bin/bluetoothd";
   private static final long WATCHDOG_INTERVAL_MS = 2000L;
@@ -100,6 +101,9 @@ public class WaaService extends Service {
   private boolean started;
   private volatile ServerSocket tcpServer;
   private volatile ServerSocket switchHttpServer;
+  private volatile boolean switchHttpStarted;
+  private volatile Socket activeTcpClient;
+  private final HotspotGuard hotspotGuard = new HotspotGuard();
   private volatile String pendingBt;
 
   private final Object rfcommLock = new Object();
@@ -169,11 +173,9 @@ public class WaaService extends Service {
     if (hb != null) {
       hb.interrupt();
     }
-    Thread hs = hotspotThread;
-    if (hs != null) {
-      hs.interrupt();
-    }
+    hotspotGuard.stop();
     logI("waa: service destroyed");
+    closeQuietly(activeTcpClient);
     closeQuietly(tcpServer);
     closeQuietly(switchHttpServer);
     super.onDestroy();
@@ -255,7 +257,7 @@ public class WaaService extends Service {
     hb.setDaemon(true);
     heartbeatThread = hb;
     hb.start();
-    startHotspotThread();
+    hotspotGuard.start();
   }
 
   private Config loadConfig() {
@@ -308,112 +310,115 @@ public class WaaService extends Service {
   }
 
   private void runTcpLoop(Config cfg) {
-    try {
-      boolean haveIp = hasLocalIp(cfg.ip);
-      logI("waa: config ip " + cfg.ip + " present=" + haveIp);
-      if (!haveIp && cfg.apScript != null) {
-        runApScript(cfg.apScript);
-      }
+    long lastLogMs = 0L;
+    while (running) {
       ServerSocket ss = null;
-      long startMs = SystemClock.elapsedRealtime();
-      long lastLogMs = 0L;
-      while (running) {
+      try {
+        boolean haveIp = hasLocalIp(cfg.ip);
+        if (!haveIp && cfg.apScript != null) {
+          logI("waa: config ip " + cfg.ip + " absent; running ap_script");
+          runApScript(cfg.apScript);
+        }
         ServerSocket attempt = new ServerSocket();
         try {
           attempt.setReuseAddress(true);
           attempt.bind(new InetSocketAddress(InetAddress.getByName(cfg.ip), cfg.port));
           ss = attempt;
-          break;
-        } catch (BindException e) {
+        } catch (IOException e) {
           closeQuietly(attempt);
           long now = SystemClock.elapsedRealtime();
-          // Retry only when we manage the hotspot; otherwise keep the old fail-once behaviour.
-          if (cfg.apScript == null || now - startMs >= BIND_RETRY_MAX_MS) {
-            logE("waa: TCP bind failed (giving up): " + e);
-            throw e;
-          }
           if (lastLogMs == 0L || now - lastLogMs >= BIND_LOG_INTERVAL_MS) {
             lastLogMs = now;
             logW("waa: TCP bind failed, retrying every " + BIND_RETRY_INTERVAL_MS + "ms: " + e);
           }
+          if (!sleepWatchdog(BIND_RETRY_INTERVAL_MS)) return;
+          continue;
+        }
+        lastLogMs = 0L;
+        tcpServer = ss;
+        startSwitchHttpServerOnce(cfg.ip);
+        logI("waa: TCP listening on " + cfg.ip + ":" + cfg.port);
+        while (running) {
+          final Socket tcp = ss.accept();
           try {
-            Thread.sleep(BIND_RETRY_INTERVAL_MS);
-          } catch (InterruptedException ie) {
-            return;
+            String pb = pendingBt;
+            if (pb != null) {
+              SwitchActivity.classifyPeer(this, pb, tcp.getInetAddress().getHostAddress());
+              pendingBt = null;
+            }
+          } catch (Throwable t) {
+            logW("waa: switch peer check failed: " + t);
           }
-        } catch (IOException e) {
-          closeQuietly(attempt);
-          throw e;
+          logI("waa: TCP accept from " + tcp.getInetAddress().getHostAddress() + ":"
+              + tcp.getPort() + " on " + cfg.port);
+          Socket prev = activeTcpClient;
+          activeTcpClient = tcp;
+          if (prev != null && prev != tcp) {
+            logI("waa: closing previous AA TCP relay before starting new session");
+            closeQuietly(prev);
+          }
+          Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+              handleTcpClient(tcp);
+            }
+          }, "waa-tcp-client");
+          t.setDaemon(true);
+          t.start();
         }
-      }
-      if (ss == null) return;
-      tcpServer = ss;
-      startSwitchHttpServer(cfg.ip);
-      logI("waa: TCP listening on " + cfg.ip + ":" + cfg.port);
-      while (running) {
-        final Socket tcp = ss.accept();
-        try {
-          String pb = pendingBt;
-          if (pb != null) {
-            SwitchActivity.classifyPeer(this, pb, tcp.getInetAddress().getHostAddress());
-            pendingBt = null;
-          }
-        } catch (Throwable t) {
-          logW("waa: switch peer check failed: " + t);
+      } catch (IOException e) {
+        if (running) {
+          logW("waa: TCP server error, retrying in " + BIND_RETRY_INTERVAL_MS + "ms: " + e);
+          if (!sleepWatchdog(BIND_RETRY_INTERVAL_MS)) return;
         }
-        logI("waa: TCP accept from " + tcp.getInetAddress().getHostAddress() + ":"
-            + tcp.getPort() + " on " + cfg.port);
-        Thread t = new Thread(new Runnable() {
-          @Override
-          public void run() {
-            handleTcpClient(tcp);
-          }
-        }, "waa-tcp-client");
-        t.setDaemon(true);
-        t.start();
+      } finally {
+        closeQuietly(ss);
+        if (tcpServer == ss) tcpServer = null;
       }
-    } catch (IOException e) {
-      if (running) logE("waa: TCP server error: " + e);
-    } finally {
-      closeQuietly(tcpServer);
-      tcpServer = null;
     }
   }
 
-  // ---- remote source-switch HTTP endpoint (bound to HU AP IP :5289) ----
+  // ---- remote control HTTP endpoint (bound to HU AP IP :5289) ----
   // GET  /switch              -> status key=value lines
   // POST /switch?to=phone     -> full comma BT disconnect + HU HFP connect
   // POST /switch?to=starport  -> full HU BT drop + comma StarPort start
-  private void startSwitchHttpServer(final String bindIp) {
+  // GET  /tune                -> aa_tune.properties text
+  // POST /tune?dpi=..&fps=..&vtime=.. -> update aa_tune.properties atomically
+  private synchronized void startSwitchHttpServerOnce(final String bindIp) {
+    if (switchHttpStarted) return;
+    switchHttpStarted = true;
     Thread t = new Thread(new Runnable() {
       @Override
       public void run() {
-        ServerSocket ss = null;
-        try {
-          ss = new ServerSocket();
-          ss.setReuseAddress(true);
-          ss.bind(new InetSocketAddress(InetAddress.getByName(bindIp), SWITCH_HTTP_PORT));
-          switchHttpServer = ss;
-          logI("waa: switch HTTP listening on " + bindIp + ":" + SWITCH_HTTP_PORT);
-          while (running) {
-            final Socket client = ss.accept();
-            Thread h = new Thread(new Runnable() {
-              @Override
-              public void run() {
-                handleSwitchHttpClient(client);
-              }
-            }, "waa-switch-http-req");
-            h.setDaemon(true);
-            h.start();
+        while (running) {
+          ServerSocket ss = null;
+          try {
+            ss = new ServerSocket();
+            ss.setReuseAddress(true);
+            ss.bind(new InetSocketAddress(InetAddress.getByName(bindIp), SWITCH_HTTP_PORT));
+            switchHttpServer = ss;
+            logI("waa: control HTTP listening on " + bindIp + ":" + SWITCH_HTTP_PORT);
+            while (running) {
+              final Socket client = ss.accept();
+              Thread h = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                  handleSwitchHttpClient(client);
+                }
+              }, "waa-http-req");
+              h.setDaemon(true);
+              h.start();
+            }
+          } catch (IOException e) {
+            if (running) logW("waa: control HTTP server error: " + e);
+          } finally {
+            closeQuietly(ss);
+            if (switchHttpServer == ss) switchHttpServer = null;
           }
-        } catch (IOException e) {
-          if (running) logW("waa: switch HTTP server error: " + e);
-        } finally {
-          closeQuietly(ss);
-          if (switchHttpServer == ss) switchHttpServer = null;
+          if (!sleepWatchdog(BIND_RETRY_INTERVAL_MS)) return;
         }
       }
-    }, "waa-switch-http");
+    }, "waa-control-http");
     t.setDaemon(true);
     t.start();
   }
@@ -438,6 +443,10 @@ public class WaaService extends Service {
         path = target.substring(0, q);
         query = target.substring(q + 1);
       }
+      if ("/tune".equals(path)) {
+        handleTuneHttp(sock, method, query);
+        return;
+      }
       if (!"/switch".equals(path)) {
         writeHttpResponse(sock, 404, "not found\n");
         return;
@@ -458,13 +467,124 @@ public class WaaService extends Service {
       }
       writeHttpResponse(sock, 405, "method not allowed\n");
     } catch (Throwable t) {
-      logW("waa: switch HTTP request failed: " + t);
+      logW("waa: control HTTP request failed: " + t);
     } finally {
       closeQuietly(sock);
     }
   }
 
-  private static String queryParam(String query, String key) {
+  private void handleTuneHttp(Socket sock, String method, String query) throws IOException {
+    if (!"GET".equalsIgnoreCase(method) && !"POST".equalsIgnoreCase(method)) {
+      writeHttpResponse(sock, 405, "method not allowed\n");
+      return;
+    }
+    int[] cfg = loadTuneConfig();
+    if ("POST".equalsIgnoreCase(method) && query.length() > 0) {
+      applyTuneQuery(cfg, query);
+      saveTuneConfig(cfg);
+      logI("waa: tune updated via HTTP fps=" + cfg[0] + " dpi=" + cfg[1] + " vtime=" + cfg[2]);
+    }
+    writeHttpResponse(sock, 200, formatTuneProps(cfg));
+  }
+
+  private int[] loadTuneConfig() {
+    int[] cfg = new int[] {60, 0, 1};
+    File f = new File(TUNE_PATH);
+    if (!f.isFile() || !f.canRead()) {
+      File fb = new File(getFilesDir(), "aa_tune.properties");
+      if (fb.isFile()) f = fb;
+    }
+    if (!f.isFile()) return cfg;
+    FileInputStream in = null;
+    try {
+      Properties p = new Properties();
+      in = new FileInputStream(f);
+      p.load(in);
+      try {
+        int fps = Integer.parseInt(p.getProperty("fps", "60").trim());
+        if (fps == 30 || fps == 60) cfg[0] = fps;
+      } catch (Throwable ignored) {}
+      try {
+        int dpi = Integer.parseInt(p.getProperty("dpi", "0").trim());
+        if (dpi >= 0 && dpi < 1000) cfg[1] = dpi;
+      } catch (Throwable ignored) {}
+      try {
+        cfg[2] = Integer.parseInt(p.getProperty("vtime", "1").trim()) == 0 ? 0 : 1;
+      } catch (Throwable ignored) {}
+    } catch (Throwable ignored) {
+    } finally {
+      closeQuietly(in);
+    }
+    return cfg;
+  }
+
+  private void saveTuneConfig(int[] cfg) throws IOException {
+    byte[] bytes = formatTuneProps(cfg).getBytes("UTF-8");
+    File target = new File(TUNE_PATH);
+    try {
+      writeAtomically(target, bytes);
+      try { target.setReadable(true, false); } catch (Throwable ignored) {}
+    } catch (IOException e) {
+      File fb = new File(getFilesDir(), "aa_tune.properties");
+      writeAtomically(fb, bytes);
+    }
+  }
+
+  private static void writeAtomically(File target, byte[] bytes) throws IOException {
+    File tmp = new File(target.getAbsolutePath() + ".tmp");
+    FileOutputStream out = null;
+    try {
+      out = new FileOutputStream(tmp, false);
+      out.write(bytes);
+      out.flush();
+      out.getFD().sync();
+    } finally {
+      if (out != null) try { out.close(); } catch (IOException ignored) {}
+    }
+    if (!tmp.renameTo(target)) {
+      FileOutputStream direct = null;
+      try {
+        direct = new FileOutputStream(target, false);
+        direct.write(bytes);
+        direct.flush();
+      } finally {
+        if (direct != null) try { direct.close(); } catch (IOException ignored) {}
+        tmp.delete();
+      }
+    }
+  }
+
+  // Pure helpers (package-private for WaaAuditTest): cfg = [fps, dpi, vtime].
+  static void applyTuneQuery(int[] cfg, String query) {
+    if (query == null || query.length() == 0) return;
+    String dpiStr = queryParam(query, "dpi");
+    if (dpiStr != null) {
+      try {
+        int v = Integer.parseInt(dpiStr);
+        if (v >= 0 && v < 1000) cfg[1] = v;
+      } catch (NumberFormatException ignored) {}
+    }
+    String fpsStr = queryParam(query, "fps");
+    if (fpsStr != null) {
+      try {
+        int v = Integer.parseInt(fpsStr);
+        if (v == 30 || v == 60) cfg[0] = v;
+      } catch (NumberFormatException ignored) {}
+    }
+    String vtStr = queryParam(query, "vtime");
+    if (vtStr != null) {
+      cfg[2] = "0".equals(vtStr) ? 0 : 1;
+    }
+  }
+
+  static String formatTuneProps(int[] cfg) {
+    return "# WAA video tuning (read by aaroad Waa.loadTune on startGAL)\n"
+        + "fps=" + cfg[0] + "\n"
+        + "dpi=" + cfg[1] + "\n"
+        + "vtime=" + cfg[2] + "\n";
+  }
+
+  static String queryParam(String query, String key) {
     if (query == null || query.length() == 0) return null;
     String[] pairs = query.split("&");
     for (int i = 0; i < pairs.length; i++) {
@@ -1010,7 +1130,7 @@ public class WaaService extends Service {
         logI("waa: WPP out id=" + WppCodec.MSG_WIFI_INFO_RESPONSE + " bytes=" + infoResp.length
             + " psk_len=" + cfg.psk.length());
         logI("waa: sent WifiInfoResponse ssid=" + cfg.ssid
-            + " bssid=" + redactMac(cfg.bssid));
+            + " bssid=" + maskMac(cfg.bssid));
       } else if (frame.msgId == WppCodec.MSG_WIFI_START_RESPONSE) {
         WppCodec.WifiStartResponse resp = WppCodec.decodeWifiStartResponse(frame.payload);
         logI("waa: WifiStartResponse status=" + resp.status
@@ -1157,7 +1277,7 @@ public class WaaService extends Service {
     return p.length() > 0;
   }
 
-  private static final class LineCollector implements Runnable {
+  static final class LineCollector implements Runnable {
     private final InputStream in;
     private final LinkedList<String> last = new LinkedList<String>();
 
@@ -1338,221 +1458,12 @@ public class WaaService extends Service {
     }
   }
 
-  // ---- hotspot client (wlan0) drop while an AA session is live ----
-  private static final String KEEP_HOTSPOT_FILE = "/data/local/tmp/waa_keep_hotspot";
-  private static final String WPA_CLI = "wpa_cli -p /dev/socket -i wpa_wlan0 ";
-  private static final long HS_POLL_MS = 2000L;
-  private static final long HS_LIVE_MIN_MS = 5000L;
-  private static final long HS_IDLE_MIN_MS = 10000L;
-  private static final long HS_COMMA_CACHE_MS = 30000L;
-  private static final long HS_SU_TIMEOUT_MS = 5000L;
-  private volatile Thread hotspotThread;
-  private boolean hsDropped;
-  private boolean hsCommaOnAp;
-  private boolean hsCommaKnown;
-  private long hsCommaAt;
-
-  private void startHotspotThread() {
-    Thread t = new Thread(new Runnable() {
-      @Override
-      public void run() {
-        try {
-          runHotspotLoop();
-        } catch (Throwable e) {
-          logE("waa: hotspot loop died: " + e);
-        }
-      }
-    }, "waa-hotspot");
-    t.setDaemon(true);
-    hotspotThread = t;
-    t.start();
-  }
-
-  private static String runSuTimeout(String cmd) {
-    try {
-      Process p = Runtime.getRuntime().exec(new String[] {"su", "-c", cmd});
-      try {
-        p.getOutputStream().close();
-      } catch (IOException ignored) {
-      }
-      LineCollector so = new LineCollector(p.getInputStream());
-      LineCollector se = new LineCollector(p.getErrorStream());
-      Thread t1 = new Thread(so, "waa-hs-out");
-      Thread t2 = new Thread(se, "waa-hs-err");
-      t1.setDaemon(true);
-      t2.setDaemon(true);
-      t1.start();
-      t2.start();
-      long deadline = SystemClock.elapsedRealtime() + HS_SU_TIMEOUT_MS;
-      boolean done = false;
-      while (!done) {
-        try {
-          p.exitValue();
-          done = true;
-        } catch (IllegalThreadStateException e) {
-          if (SystemClock.elapsedRealtime() >= deadline) break;
-          try {
-            Thread.sleep(100);
-          } catch (InterruptedException ie) {
-            break;
-          }
-        }
-      }
-      if (!done) {
-        logW("waa: hotspot su command timed out; destroying it");
-        p.destroy();
-      }
-      try {
-        t1.join(300);
-      } catch (InterruptedException ignored) {
-      }
-      return so.all();
-    } catch (Throwable e) {
-      logW("waa: hotspot su failed: " + e);
-      return "";
-    }
-  }
-
-  private static String wpaState() {
-    String out = runSuTimeout(WPA_CLI + "status | grep wpa_state");
-    int i = out.indexOf("wpa_state=");
-    if (i < 0) return "UNKNOWN";
-    int j = out.indexOf('\n', i);
-    return (j < 0 ? out.substring(i + 10) : out.substring(i + 10, j)).trim();
-  }
-
-  private static boolean aaLive() {
-    LocalSocket s = new LocalSocket();
-    try {
-      s.connect(new LocalSocketAddress("waa_state", LocalSocketAddress.Namespace.ABSTRACT));
-      s.setSoTimeout(1000);
-      return s.getInputStream().read() == '1';
-    } catch (Throwable e) {
-      return false;
-    } finally {
-      closeQuietly(s);
-    }
-  }
-
-  // IP of the first neighbour on the HU AP (ap0) that answers on port 22 (the comma), or null.
   static String commaIpOnAp() {
-    java.util.ArrayList<String> ips = new java.util.ArrayList<String>();
-    BufferedReader r = null;
-    try {
-      r = new BufferedReader(new InputStreamReader(new FileInputStream("/proc/net/arp")));
-      r.readLine();
-      String line;
-      while ((line = r.readLine()) != null) {
-        String[] f = line.trim().split("\\s+");
-        if (f.length >= 6 && "ap0".equals(f[5]) && "0x2".equals(f[2])) ips.add(f[0]);
-      }
-    } catch (Throwable ignored) {
-    } finally {
-      if (r != null) {
-        try {
-          r.close();
-        } catch (IOException ignored) {
-        }
-      }
-    }
-    for (int i = 0; i < ips.size(); i++) {
-      Socket s = new Socket();
-      try {
-        s.connect(new InetSocketAddress(ips.get(i), 22), 1500);
-        return ips.get(i);
-      } catch (Throwable ignored) {
-      } finally {
-        try {
-          s.close();
-        } catch (IOException ignored) {
-        }
-      }
-    }
-    return null;
-  }
-
-  private static boolean commaReachableOnAp() {
-    return commaIpOnAp() != null;
-  }
-
-  // Cached; re-checked at most every 30 s.
-  private boolean commaOnAp() {
-    long now = SystemClock.elapsedRealtime();
-    if (!hsCommaKnown || now - hsCommaAt >= HS_COMMA_CACHE_MS) {
-      boolean v = commaReachableOnAp();
-      hsCommaAt = SystemClock.elapsedRealtime();
-      if (!hsCommaKnown || v != hsCommaOnAp) {
-        logI("waa: comma on HU AP=" + v);
-      }
-      hsCommaOnAp = v;
-      hsCommaKnown = true;
-    }
-    return hsCommaOnAp;
-  }
-
-  private void hotspotReconnect(String why) {
-    runSuTimeout(WPA_CLI + "reconnect");
-    String st = "UNKNOWN";
-    for (int tries = 0; tries <= 3; tries++) {
-      if (!sleepWatchdog(10000L)) break;
-      st = wpaState();
-      if ("COMPLETED".equals(st) || tries == 3) break;
-      runSuTimeout(WPA_CLI + "reassociate");
-    }
-    hsDropped = false;
-    logI("waa: hotspot client on (" + why + ") state=" + st);
-  }
-
-  private void runHotspotLoop() {
-    try {
-      if ("DISCONNECTED".equals(wpaState())) {
-        logI("waa: hotspot client DISCONNECTED at start; reconnecting");
-        hotspotReconnect("startup");
-      }
-    } catch (Throwable e) {
-      logW("waa: hotspot startup check failed: " + e);
-    }
-    long liveSince = 0;
-    long idleSince = 0;
-    while (running) {
-      try {
-        long now = SystemClock.elapsedRealtime();
-        boolean live = aaLive();
-        if (live) {
-          if (liveSince == 0) liveSince = now;
-          idleSince = 0;
-        } else {
-          if (idleSince == 0) idleSince = now;
-          liveSince = 0;
-        }
-        boolean keep = new File(KEEP_HOTSPOT_FILE).exists();
-        if (!hsDropped) {
-          if (live && now - liveSince >= HS_LIVE_MIN_MS && !keep && commaOnAp()) {
-            runSuTimeout(WPA_CLI + "disconnect");
-            hsDropped = true;
-            logI("waa: hotspot client off (AA live)");
-          }
-        } else if (keep) {
-          hotspotReconnect("keep file");
-        } else if (!live && now - idleSince >= HS_IDLE_MIN_MS) {
-          hotspotReconnect("AA ended");
-        } else if (!commaOnAp()) {
-          hotspotReconnect("comma not on HU AP");
-        }
-      } catch (Throwable e) {
-        logW("waa: hotspot loop error: " + e);
-      }
-      if (!sleepWatchdog(HS_POLL_MS)) return;
-    }
+    return HotspotGuard.commaIpOnAp();
   }
 
   private static String yn(boolean b) {
     return b ? "y" : "n";
-  }
-
-  private static String redactMac(String mac) {
-    if (mac == null || mac.length() < 5) return "**";
-    return "**:**:**:**:" + mac.substring(mac.length() - 5);
   }
 
   private static int findBluetoothdPid() {

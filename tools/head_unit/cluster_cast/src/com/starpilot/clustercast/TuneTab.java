@@ -61,7 +61,8 @@ final class TuneTab {
 
   View build(String defaultHost) {
     SharedPreferences sp = act.getSharedPreferences(PREFS, Activity.MODE_PRIVATE);
-    String savedEndpoint = sp.getString("tune_endpoint", defaultHost + ":5299");
+    String savedEndpoint = sp.getString("tune_endpoint", defaultHost + ":5289");
+    if (savedEndpoint.endsWith(":5299")) savedEndpoint = savedEndpoint.substring(0, savedEndpoint.length() - 5) + ":5289";
     dpi = sp.getInt("tune_dpi", 0);
     fps = sp.getInt("tune_fps", 60);
     vtime = sp.getInt("tune_vtime", 1);
@@ -136,7 +137,7 @@ final class TuneTab {
     hostRow.setGravity(Gravity.CENTER_VERTICAL);
     hostRow.setPadding(0, UiKit.dp(act, 10), 0, 0);
 
-    endpointEt = UiKit.makeField(act, savedEndpoint, "192.168.77.1:5299");
+    endpointEt = UiKit.makeField(act, savedEndpoint, "192.168.77.1:5289");
     hostRow.addView(endpointEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
     Button pullBtn = UiKit.makeButton(act, "Pull", UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK, 18);
@@ -153,15 +154,15 @@ final class TuneTab {
     LinearLayout qRow = new LinearLayout(act);
     qRow.setOrientation(LinearLayout.HORIZONTAL);
     qRow.setPadding(0, UiKit.dp(act, 8), 0, 0);
-    TextView qHu = UiKit.makeChip(act, "Civic HU · 192.168.77.1:5299");
+    TextView qHu = UiKit.makeChip(act, "Civic HU · 192.168.77.1:5289");
     qHu.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { endpointEt.setText("192.168.77.1:5299"); }
+      @Override public void onClick(View v) { endpointEt.setText("192.168.77.1:5289"); }
     });
     qRow.addView(qHu);
 
-    TextView qEmu = UiKit.makeChip(act, "Mac DHU · 10.0.2.2:5299");
+    TextView qEmu = UiKit.makeChip(act, "Mac DHU · 10.0.2.2:5289");
     qEmu.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { endpointEt.setText("10.0.2.2:5299"); }
+      @Override public void onClick(View v) { endpointEt.setText("10.0.2.2:5289"); }
     });
     LinearLayout.LayoutParams qeLp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);

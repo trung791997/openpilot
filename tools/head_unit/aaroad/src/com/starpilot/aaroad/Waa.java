@@ -280,14 +280,15 @@ public final class Waa {
       final Runnable fin = (Runnable) XposedHelpers.getObjectField(svc, "mFinishRunnable");
       final Object cb = XposedHelpers.getObjectField(svc, "mAndroidAutoControlCallback");
       long t0 = System.currentTimeMillis();
-      if (Looper.myLooper() == Looper.getMainLooper()) {
+      boolean onMain = Looper.myLooper() == Looper.getMainLooper();
+      if (onMain) {
         fin.run();
       } else {
         Handler h = (Handler) XposedHelpers.getObjectField(svc, "mHandler");
         h.post(fin);
-      }
-      while (XposedHelpers.getObjectField(svc, "mGal") != null && System.currentTimeMillis() - t0 < 3000) {
-        Thread.sleep(50);
+        while (XposedHelpers.getObjectField(svc, "mGal") != null && System.currentTimeMillis() - t0 < 3000) {
+          Thread.sleep(50);
+        }
       }
       long dt = System.currentTimeMillis() - t0;
       if (XposedHelpers.getObjectField(svc, "mGal") != null) {

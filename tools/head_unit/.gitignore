@@ -1,0 +1,14 @@
+debug.keystore
+**/debug.keystore
+out/classes/
+out/dex/
+out/unsigned.apk
+out/aligned.apk
+out/javac.log
+*.idsig
+**/out/classes/
+**/out/dex/
+**/out/unsigned.apk
+**/out/aligned.apk
+**/out/javac.log
+**/*.idsig

@@ -20,7 +20,7 @@ import android.widget.Toast;
  * Civic HU (API 17, 800x480) DPI & video tuning UI redesigned with
  * Android Auto Cielo (18.3) Material 3 Expressive tonal styling.
  */
-public class MainActivity extends Activity implements TuneServer.Listener {
+public class MainActivity extends Activity {
   private static final int BG_CANVAS = 0xFF161719;
   private static final int CARD_BG = 0xFF1F2124;
   private static final int PILL_BG = 0xFF2A2D31;
@@ -38,7 +38,6 @@ public class MainActivity extends Activity implements TuneServer.Listener {
   private static final String[] PRESET_LABELS = {"110", "128", "140", "Stock", "180", "200"};
 
   private TuneStore.Config cfg;
-  private TuneServer server;
 
   private TextView dpiValueView;
   private TextView layoutBadge;
@@ -46,7 +45,6 @@ public class MainActivity extends Activity implements TuneServer.Listener {
   private TextView fps60Btn;
   private TextView fps30Btn;
   private TextView vtimeBtn;
-  private TextView serverBtn;
   private TextView previewView;
   private TextView statusView;
   private TextView[] presetBtns;
@@ -55,7 +53,6 @@ public class MainActivity extends Activity implements TuneServer.Listener {
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     cfg = TuneStore.load(this);
-    server = new TuneServer(this, this);
     setContentView(buildUi());
     refreshUi();
   }
@@ -63,14 +60,8 @@ public class MainActivity extends Activity implements TuneServer.Listener {
   @Override
   protected void onResume() {
     super.onResume();
-    server.start();
+    cfg = TuneStore.load(this);
     refreshUi();
-  }
-
-  @Override
-  protected void onPause() {
-    super.onPause();
-    server.stop();
   }
 
   private View buildUi() {
@@ -93,17 +84,6 @@ public class MainActivity extends Activity implements TuneServer.Listener {
     statusView = makeText("", 11, TEXT_MUTED, false);
     titleCol.addView(statusView);
     header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-    serverBtn = makePill("Phone Sync :" + TuneServer.PORT);
-    serverBtn.setOnClickListener(new View.OnClickListener() {
-      @Override
-      public void onClick(View v) {
-        if (server.isRunning()) server.stop();
-        else server.start();
-        refreshUi();
-      }
-    });
-    header.addView(serverBtn);
     root.addView(header);
 
     View spacer = new View(this);
@@ -268,36 +248,9 @@ public class MainActivity extends Activity implements TuneServer.Listener {
     vtimeBtn.setText("vtime: " + (cfg.vtime == 1 ? "ON" : "OFF"));
     stylePill(vtimeBtn, cfg.vtime == 1, true);
 
-    boolean on = server.isRunning();
-    serverBtn.setText(on ? "Phone Sync :" + TuneServer.PORT : "Phone Sync OFF");
-    stylePill(serverBtn, on, true);
-
     String pathNote = cfg.usingFallback ? "fallback: " + cfg.activePath : cfg.activePath;
-    statusView.setText("Target: " + pathNote + " · next AA startGAL");
+    statusView.setText("Target: " + pathNote + " · remote sync via waa_bridge :5289");
     previewView.setText("fps=" + cfg.fps + "   dpi=" + cfg.dpi + "   vtime=" + cfg.vtime);
-  }
-
-  @Override
-  public void onConfigUpdated(final TuneStore.Config updated) {
-    runOnUiThread(new Runnable() {
-      @Override
-      public void run() {
-        cfg = updated;
-        refreshUi();
-        Toast.makeText(MainActivity.this, "Updated from phone", Toast.LENGTH_SHORT).show();
-      }
-    });
-  }
-
-  @Override
-  public void onServerError(final String message) {
-    runOnUiThread(new Runnable() {
-      @Override
-      public void run() {
-        refreshUi();
-        statusView.setText("Phone Sync error: " + message);
-      }
-    });
   }
 
   private LinearLayout makeCard() {

@@ -1,0 +1,41 @@
+package com.starpilot.waabridge;
+
+// Standalone host JVM assert test for WaaService pure helpers (no Android runtime required).
+public final class WaaAuditTest {
+  private static void check(boolean cond, String msg) {
+    if (!cond) throw new AssertionError("FAIL: " + msg);
+  }
+
+  public static void main(String[] args) {
+    // queryParam
+    check("phone".equals(WaaService.queryParam("to=phone", "to")), "single param");
+    check("starport".equals(WaaService.queryParam("a=1&to=starport&b=2", "to")), "multi param");
+    check(WaaService.queryParam("a=1&b=2", "to") == null, "missing param");
+    check(WaaService.queryParam("", "to") == null, "empty query");
+    check(WaaService.queryParam(null, "to") == null, "null query");
+
+    // maskMac
+    check("..:AB:CD".equals(WaaService.maskMac("11:22:33:44:AB:CD")), "normal mac");
+    check("..:??:??".equals(WaaService.maskMac(null)), "null mac");
+    check("..:??:??".equals(WaaService.maskMac("1234")), "short mac");
+
+    // applyTuneQuery + formatTuneProps
+    int[] cfg = new int[] {60, 0, 1}; // [fps, dpi, vtime]
+    WaaService.applyTuneQuery(cfg, "dpi=110&fps=30&vtime=0");
+    check(cfg[0] == 30 && cfg[1] == 110 && cfg[2] == 0, "valid tune query");
+
+    // invalid values are ignored (keep previous valid values)
+    WaaService.applyTuneQuery(cfg, "dpi=1200&fps=45&vtime=9");
+    check(cfg[0] == 30 && cfg[1] == 110 && cfg[2] == 1, "invalid fps/dpi ignored, nonzero vtime=1");
+
+    WaaService.applyTuneQuery(cfg, "dpi=-5&fps=notanint");
+    check(cfg[0] == 30 && cfg[1] == 110, "negative dpi and bad int ignored");
+
+    String text = WaaService.formatTuneProps(cfg);
+    check(text.contains("fps=30\n"), "format fps");
+    check(text.contains("dpi=110\n"), "format dpi");
+    check(text.contains("vtime=1\n"), "format vtime");
+
+    System.out.println("WaaAuditTest: ALL PASSED");
+  }
+}

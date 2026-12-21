@@ -5,17 +5,19 @@ import android.net.LocalSocket;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 
-// Relays custom phone-to-cluster JPEG frames (TCP :5290 -> LocalSocket "aaroad.cstream").
+// Relays custom phone-to-cluster JPEG frames (TCP 192.168.77.1:5290 -> LocalSocket "aaroad.cstream").
 // Runs in cn.autohack.hondahack, which holds INTERNET permission; externaldisplay connects
 // over the abstract local socket and renders frames in ClusterStreamView.
 // Wire protocol (both hops): [u32 big-endian length][JPEG bytes], max 512 KB per frame.
 // Kill switch: /data/local/tmp/waa_no_cstream.
 final class ClusterStreamRelay {
   static final String SOCKET_NAME = "aaroad.cstream";
+  static final String BIND_IP = "192.168.77.1";
   static final int TCP_PORT = 5290;
   static final int MAX_FRAME = 512 * 1024;
   static final String KILL_FILE = "/data/local/tmp/waa_no_cstream";
@@ -23,6 +25,8 @@ final class ClusterStreamRelay {
   private static boolean started;
   private static final Object clientLock = new Object();
   private static final Object phoneLock = new Object();
+  private static final Object bufLock = new Object();
+  private static final byte[] FRAME_BUF = new byte[MAX_FRAME];
   private static volatile DataOutputStream meterOut;
   private static volatile LocalSocket meterSock;
   private static volatile Socket activePhoneSock;
@@ -64,46 +68,46 @@ final class ClusterStreamRelay {
     Thread tcpAccept = new Thread(new Runnable() {
       @Override
       public void run() {
-        ServerSocket srv = null;
-        try {
-          srv = new ServerSocket();
-          srv.setReuseAddress(true);
-          srv.bind(new InetSocketAddress(TCP_PORT));
-        } catch (Throwable e) {
-          Xlog.log("aaroad: cstream tcp listen :" + TCP_PORT + " failed: " + e);
-          return;
-        }
-        Xlog.log("aaroad: cstream tcp listening on :" + TCP_PORT);
         while (true) {
+          ServerSocket srv = null;
           try {
-            final Socket c = srv.accept();
-            c.setTcpNoDelay(true);
-            c.setSoTimeout(8000);
-            synchronized (phoneLock) {
-              closeQuietly(activePhoneSock);
-              activePhoneSock = c;
-            }
-            Xlog.log("aaroad: cstream phone connected " + c.getInetAddress().getHostAddress());
-            Thread reader = new Thread(new Runnable() {
-              @Override
-              public void run() {
-                try {
-                  servePhone(c);
-                } catch (Throwable e) {
-                  Xlog.log("aaroad: cstream phone ended: " + e);
-                } finally {
-                  synchronized (phoneLock) {
-                    if (activePhoneSock == c) activePhoneSock = null;
-                  }
-                  closeQuietly(c);
-                }
+            srv = new ServerSocket();
+            srv.setReuseAddress(true);
+            srv.bind(new InetSocketAddress(InetAddress.getByName(BIND_IP), TCP_PORT));
+            Xlog.log("aaroad: cstream tcp listening on " + BIND_IP + ":" + TCP_PORT);
+            while (true) {
+              final Socket c = srv.accept();
+              c.setTcpNoDelay(true);
+              c.setSoTimeout(8000);
+              synchronized (phoneLock) {
+                closeQuietly(activePhoneSock);
+                activePhoneSock = c;
               }
-            }, "cstream-phone");
-            reader.setDaemon(true);
-            reader.start();
+              Xlog.log("aaroad: cstream phone connected " + c.getInetAddress().getHostAddress());
+              Thread reader = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                  try {
+                    servePhone(c);
+                  } catch (Throwable e) {
+                    Xlog.log("aaroad: cstream phone ended: " + e);
+                  } finally {
+                    synchronized (phoneLock) {
+                      if (activePhoneSock == c) activePhoneSock = null;
+                    }
+                    closeQuietly(c);
+                  }
+                }
+              }, "cstream-phone");
+              reader.setDaemon(true);
+              reader.start();
+            }
           } catch (Throwable e) {
-            Xlog.log("aaroad: cstream tcp accept error: " + e);
+            Xlog.log("aaroad: cstream tcp listen " + BIND_IP + ":" + TCP_PORT + " error: " + e);
+          } finally {
+            if (srv != null) try { srv.close(); } catch (Throwable ignored) {}
           }
+          try { Thread.sleep(3000); } catch (InterruptedException ie) { return; }
         }
       }
     }, "cstream-tcp");
@@ -113,27 +117,29 @@ final class ClusterStreamRelay {
 
   private static void servePhone(Socket c) throws Exception {
     DataInputStream in = new DataInputStream(c.getInputStream());
-    byte[] buf = new byte[MAX_FRAME];
     long frames = 0;
     while (true) {
       int len = in.readInt();
       if (len <= 0 || len > MAX_FRAME) {
         throw new IllegalArgumentException("bad frame len=" + len);
       }
-      in.readFully(buf, 0, len);
-      if (new File(KILL_FILE).exists()) continue;
-      synchronized (clientLock) {
+      synchronized (bufLock) {
         if (activePhoneSock != c) return;
-        DataOutputStream out = meterOut;
-        if (out != null) {
-          try {
-            out.writeInt(len);
-            out.write(buf, 0, len);
-            out.flush();
-          } catch (Throwable e) {
-            closeQuietly(meterSock);
-            meterSock = null;
-            meterOut = null;
+        in.readFully(FRAME_BUF, 0, len);
+        if (new File(KILL_FILE).exists()) continue;
+        synchronized (clientLock) {
+          if (activePhoneSock != c) return;
+          DataOutputStream out = meterOut;
+          if (out != null) {
+            try {
+              out.writeInt(len);
+              out.write(FRAME_BUF, 0, len);
+              out.flush();
+            } catch (Throwable e) {
+              closeQuietly(meterSock);
+              meterSock = null;
+              meterOut = null;
+            }
           }
         }
       }
