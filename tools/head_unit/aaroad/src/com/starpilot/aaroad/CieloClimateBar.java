@@ -393,48 +393,54 @@ final class CieloClimateBar extends View {
     float tb = themeBlend;
     boolean light = (tb >= 0.5f);
 
-    // Exact Android Auto 18.3.665024-release tokens (boardwalk / gm_ref_palette / cielo)
-    int frostedBg = blendColor(0xEB282A2D, 0xF2F8F9FA, tb);   // boardwalk_gray_868 / gm_ref_palette_grey50
-    int softSurface = blendColor(0xFF3C4043, 0xFFE8EAED, tb); // gm_ref_palette_grey800 / grey200
+    // Calm OEM matte bottom strip tokens from Android Auto 18.3.665024-release
+    int frostedBg = blendColor(0xFF202124, 0xFFF8F9FA, tb);   // gm_ref_palette_grey900 / grey50
+    int softSurface = blendColor(0xFF2E3134, 0xFFE8EAED, tb); // boardwalk_gray_846 / grey200
     int softPressed = blendColor(0x3DFFFFFF, 0x26202124, tb); // boardwalk_gradient_white_24
     int fgPrimary = blendColor(0xFFFAFAFA, 0xFF202124, tb);   // gearhead_sdk_tint_light / grey900
-    int fgMuted = blendColor(0xFFBDC1C6, 0xFF3C4043, tb);     // boardwalk_gray_400 / grey800
+    int fgMuted = blendColor(0xFFBDC1C6, 0xFF5F6368, tb);     // boardwalk_gray_400
 
-    // Expressive active fills anchored to gm_ref_palette_blue300/blue600 + warm/peach option
-    int activePeachBg = blendColor(accentRgb, blendColor(accentRgb, 0xFF202124, 0.10f), tb);
-    int activePeachFg = 0xFF1F1610;
-    int activeCoolBg = blendColor(0xFF8AB4F8, 0xFF1A73E8, tb); // google_blue300 / google_blue600
-    int activeCoolFg = blendColor(0xFF0B2545, 0xFFFFFFFF, tb);
-    int activeWarmBg = blendColor(0xFFFFB4AB, 0xFFB3261E, tb);
-    int activeWarmFg = blendColor(0xFF3E0A07, 0xFFFFFFFF, tb);
-    int sliderTrack = blendColor(0x27F0F1F4, 0x22202124, tb);  // dashboard_coolwalk_legacy_progress_surface
+    // Monochrome active neutral; color reserved solely for active A/C (blue) and Defrost (coral)
+    int activePeachBg = blendColor(0xFF3C4043, 0xFFDADCE0, tb); // grey800 calm neutral fill
+    int activePeachFg = blendColor(0xFFFAFAFA, 0xFF202124, tb);
+    int activeCoolBg = blendColor(0x2E8AB4F8, 0xFF1A73E8, tb);  // subtle tinted google_blue300/600
+    int activeCoolFg = blendColor(0xFF8AB4F8, 0xFFFFFFFF, tb);
+    int activeWarmBg = blendColor(0x2EFFB4AB, 0xFFB3261E, tb);  // subtle tinted coral
+    int activeWarmFg = blendColor(0xFFFFB4AB, 0xFFFFFFFF, tb);
+    int sliderTrack = blendColor(0x27F0F1F4, 0x22202124, tb);   // dashboard_coolwalk_legacy_progress_surface
+    int hairline = blendColor(0x1FFFFFFF, 0x1A000000, tb);
 
-    float padX = Math.max(8f, h * 0.14f);  // cielo_insets = 8dp
-    float padY = Math.max(6f, h * 0.10f);
+    float padX = Math.max(10f, h * 0.18f);
+    float padY = Math.max(6f, h * 0.12f);
     float innerH = h - padY * 2f;
     float pillR = innerH * 0.5f;
 
     if (collapsed) {
-      // Minimal borderless floating frosted pill (matches Cielo Search / speed badge style)
-      float pillW = Math.min(w * 0.24f, 176f);
+      // Minimal borderless floating pill
+      float pillW = Math.min(w * 0.22f, 164f);
       RectF pr = new RectF(w - pillW - padX, padY, w - padX, h - padY);
-      fillPill(c, pr, pillR, frostedBg);
+      fillPill(c, pr, pillR, softSurface);
       zones.add(new HitZone(new RectF(pr), Key.COLLAPSE));
       String label = s.powerOn ? (formatTemp(s) + (s.ac ? "  ·  A/C" : "")) : "Climate off";
-      drawCenteredText(c, label, pr.centerX(), pr.centerY(), Math.min(18f, innerH * 0.34f), fgPrimary, tfMed);
+      drawCenteredText(c, label, pr.centerX(), pr.centerY(), Math.min(17f, innerH * 0.36f), fgPrimary, tfMed);
       return;
     }
 
-    // Borderless frosted outer dock capsule
-    RectF tray = new RectF(padX, padY, w - padX, h - padY);
-    fillPill(c, tray, pillR, frostedBg);
+    // Flat matte edge-to-edge OEM bar with whisper-thin top hairline (zero floating overlap clutter)
+    paint.setStyle(Paint.Style.FILL);
+    paint.setColor(frostedBg);
+    c.drawRect(0f, 0f, w, h, paint);
+    paint.setColor(hairline);
+    c.drawRect(0f, 0f, w, 1f, paint);
 
-    float x = tray.left + 8f;
-    float rightEdge = tray.right - 8f;
+    RectF tray = new RectF(padX, padY, w - padX, h - padY);
+
+    float x = tray.left + 2f;
+    float rightEdge = tray.right - 2f;
     float availW = rightEdge - x;
     float gap = Math.max(8f, availW * 0.011f);
-    float chipTop = tray.top + 6f;
-    float chipBot = tray.bottom - 6f;
+    float chipTop = tray.top + 2f;
+    float chipBot = tray.bottom - 2f;
     float chipH = chipBot - chipTop;
     float chipR = chipH * 0.5f;
 

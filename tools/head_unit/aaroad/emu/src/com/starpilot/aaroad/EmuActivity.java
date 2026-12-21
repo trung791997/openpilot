@@ -173,20 +173,21 @@ public class EmuActivity extends Activity {
     root.setBackgroundColor(initialLight ? 0xFFE3E8F2 : 0xFF0B0E14);
     root.setPadding(24, 24, 24, 24);
 
-    // Main 800x480 HU frame (1200x720)
-    final FrameLayout mainFrame = new FrameLayout(this);
+    // Main 800x480 HU frame (1200x720): AA viewport inset ABOVE reserved 64px (42px native) OEM climate bar
+    final android.widget.LinearLayout mainFrame = new android.widget.LinearLayout(this);
+    mainFrame.setOrientation(android.widget.LinearLayout.VERTICAL);
     final CieloAaBackdropView backdrop = new CieloAaBackdropView(this);
     backdrop.setLightMode(initialLight);
     backdrop.setFullMapMode(getIntent().getBooleanExtra("fullmap", false));
-    mainFrame.addView(backdrop, new FrameLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    mainFrame.addView(backdrop, new android.widget.LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
     final CieloClimateBar climateBar = new CieloClimateBar(this);
     climateBar.setDemoMode(true);
-    climateBar.setAccentColor(0xFFFFD8B5); // warm Cielo peach monet accent
+    climateBar.setAccentColor(0xFFFFD8B5); // warm Cielo peach monet accent for cluster/media
     climateBar.setLightMode(initialLight, false);
-    mainFrame.addView(climateBar, new FrameLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, 84, android.view.Gravity.BOTTOM));
+    mainFrame.addView(climateBar, new android.widget.LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, 64));
 
     android.widget.LinearLayout.LayoutParams mainLp = new android.widget.LinearLayout.LayoutParams(1200, 720);
     mainLp.rightMargin = 28;
@@ -357,7 +358,7 @@ public class EmuActivity extends Activity {
       int muted = blend(0xFFBDC1C6, 0xFF3C4043, tb);   // boardwalk_gray_400 / grey800
 
       float inset = 12f; // cielo_insets = 8dp * 1.5x
-      float railX = inset, railW = 72f, railTop = inset, railBot = h - 96f;
+      float railX = inset, railW = 72f, railTop = inset, railBot = h - inset;
       p.setColor(frosted);
       r.set(railX, railTop, railX + railW, railBot);
       c.drawRoundRect(r, 27f, 27f, p); // rail_coolwalk_status_bar_corner_radius=18dp * 1.5x
@@ -452,7 +453,7 @@ public class EmuActivity extends Activity {
       // 4. Media UI: either Full-Map mode with floating mini Now Playing pill, or Split Dashboard card
       float contentLeft = railX + railW + inset;
       float contentRight = w - inset;
-      float mb = h - 96f; // matches rail bottom, 12px above climate bar
+      float mb = h - inset; // backdrop now sits cleanly above reserved OEM climate bar (zero overlap)
 
       if (fullMapMode) {
         // Floating Cielo turn-by-turn pill (top-left beside Search pill? Keep clean next to rail)
