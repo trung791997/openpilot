@@ -393,22 +393,27 @@ final class CieloClimateBar extends View {
     float tb = themeBlend;
     boolean light = (tb >= 0.5f);
 
-    // Calm OEM matte bottom strip tokens from Android Auto 18.3.665024-release
-    int frostedBg = blendColor(0xFF202124, 0xFFF8F9FA, tb);   // gm_ref_palette_grey900 / grey50
-    int softSurface = blendColor(0xFF2E3134, 0xFFE8EAED, tb); // boardwalk_gray_846 / grey200
-    int softPressed = blendColor(0x3DFFFFFF, 0x26202124, tb); // boardwalk_gradient_white_24
-    int fgPrimary = blendColor(0xFFFAFAFA, 0xFF202124, tb);   // gearhead_sdk_tint_light / grey900
-    int fgMuted = blendColor(0xFFBDC1C6, 0xFF5F6368, tb);     // boardwalk_gray_400
+    // Android Auto Cielo (18.3.665024-release) Material 3 Expressive tonal palette
+    // Soft neutral surfaces matching the Cielo left rail & ETA card (no harsh saturated blocks)
+    int frostedBg = blendColor(0xFF1B1C1E, 0xFFECEAE4, tb);   // warm stone light / boardwalk dark
+    int softSurface = blendColor(0xFF282A2D, 0xFFE0DDD5, tb); // boardwalk_gray_868 / warm alabaster
+    int softPressed = blendColor(0x3DFFFFFF, 0x1F202124, tb); // boardwalk_gradient_white_24
+    int fgPrimary = blendColor(0xFFFAFAFA, 0xFF1F1F1F, tb);   // gearhead_sdk_tint_light / M3 on-surface
+    int fgMuted = blendColor(0xFFBDC1C6, 0xFF5C5B57, tb);     // boardwalk_gray_400 / warm muted ink
 
-    // Monochrome active neutral; color reserved solely for active A/C (blue) and Defrost (coral)
-    int activePeachBg = blendColor(0xFF3C4043, 0xFFDADCE0, tb); // grey800 calm neutral fill
-    int activePeachFg = blendColor(0xFFFAFAFA, 0xFF202124, tb);
-    int activeCoolBg = blendColor(0x2E8AB4F8, 0xFF1A73E8, tb);  // subtle tinted google_blue300/600
-    int activeCoolFg = blendColor(0xFF8AB4F8, 0xFFFFFFFF, tb);
-    int activeWarmBg = blendColor(0x2EFFB4AB, 0xFFB3261E, tb);  // subtle tinted coral
-    int activeWarmFg = blendColor(0xFFFFB4AB, 0xFFFFFFFF, tb);
-    int sliderTrack = blendColor(0x27F0F1F4, 0x22202124, tb);   // dashboard_coolwalk_legacy_progress_surface
-    int hairline = blendColor(0x1FFFFFFF, 0x1A000000, tb);
+    // Cielo tonal active pills (no stark neon blue):
+    //   - Neutral/Auto: warm stone tonal container matching Cielo's media card
+    //   - A/C / Cool:   soft M3 cyan-teal tonal container echoing Cielo's turn banner (#00695C)
+    //   - Defrost/Warm: soft M3 coral/terracotta tonal container
+    int activePeachBg = blendColor(0xFF3E3B34, 0xFFD6D0C4, tb);
+    int activePeachFg = blendColor(0xFFF5EFE6, 0xFF1F1F1F, tb);
+    int activeCoolBg = blendColor(0xFF1E3A37, 0xFFC5E5DE, tb);
+    int activeCoolFg = blendColor(0xFF8CE0D0, 0xFF004D43, tb);
+    int activeWarmBg = blendColor(0xFF472A27, 0xFFFADAD5, tb);
+    int activeWarmFg = blendColor(0xFFFFB4AB, 0xFF8C1D18, tb);
+    int sliderTrack = blendColor(0x27F0F1F4, 0x1F1F1F1F, tb);   // dashboard_coolwalk_legacy_progress_surface
+    int sliderFill = blendColor(0xFF8CE0D0, 0xFF00695C, tb);    // Cielo teal progress accent
+    int hairline = blendColor(0x14FFFFFF, 0x12000000, tb);
 
     float padX = Math.max(10f, h * 0.18f);
     float padY = Math.max(6f, h * 0.12f);
@@ -482,17 +487,21 @@ final class CieloClimateBar extends View {
     drawFanIcon(c, fMinus.centerX(), fMinus.centerY(), chipH * 0.20f, fgMuted);
     drawFanIcon(c, fPlus.centerX(), fPlus.centerY(), chipH * 0.26f, fgPrimary);
 
-    // Smooth capsule track + filled progress thumb
+    // Smooth capsule track + tonal Cielo teal fill + circular M3 thumb
     float trL = fMinus.right + 4f;
     float trR = fPlus.left - 4f;
-    float trH = Math.max(8f, chipH * 0.24f);
+    float trH = Math.max(7f, chipH * 0.20f);
     float cy = fanPill.centerY();
     tmpRect.set(trL, cy - trH * 0.5f, trR, cy + trH * 0.5f);
     fillPill(c, tmpRect, trH * 0.5f, sliderTrack);
     if (s.powerOn && s.fan > 0) {
       float frac = Math.max(0.14f, Math.min(1f, s.fan / 7f));
-      tmpRect.right = trL + (trR - trL) * frac;
-      fillPill(c, tmpRect, trH * 0.5f, fgPrimary);
+      float endX = trL + (trR - trL) * frac;
+      tmpRect.right = endX;
+      fillPill(c, tmpRect, trH * 0.5f, sliderFill);
+      paint.setStyle(Paint.Style.FILL);
+      paint.setColor(sliderFill);
+      c.drawCircle(endX, cy, Math.max(5.5f, chipH * 0.16f), paint);
     }
     x += fanW + gap;
 
