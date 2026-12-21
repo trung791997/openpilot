@@ -123,6 +123,7 @@ final class ClusterStreamRelay {
       in.readFully(buf, 0, len);
       if (new File(KILL_FILE).exists()) continue;
       synchronized (clientLock) {
+        if (activePhoneSock != c) return;
         DataOutputStream out = meterOut;
         if (out != null) {
           try {

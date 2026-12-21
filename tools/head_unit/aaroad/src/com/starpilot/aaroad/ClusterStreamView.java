@@ -12,6 +12,7 @@ import android.media.MediaFormat;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.Surface;
@@ -22,32 +23,61 @@ import android.widget.FrameLayout;
 import java.io.DataInputStream;
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicInteger;
 
 // Hardware-accelerated H.264 (OMX.Nvidia.h264.decode) + legacy JPEG cluster overlay
 // inside externaldisplay. Stays GONE when idle (zero overhead / releases VDE decoder);
 // shows automatically when frames arrive on @"aaroad.cstream" and hides 4 s after idle.
+// All MediaCodec calls run strictly on a single HandlerThread (Android 4.2.2 / Tegra 3
+// OMX.Nvidia.h264.decode is not thread-safe, and UI-thread teardown can ANR).
 final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callback {
   private static final long IDLE_HIDE_MS = 4000;
   private static final int VIDEO_W = 576;
   private static final int VIDEO_H = 192;
   private static final int TOP_PAD = 24;
+  private static final int MAX_PENDING_PACKETS = 4;
 
   private final Handler ui = new Handler(Looper.getMainLooper());
+  private final HandlerThread codecThread;
+  private final Handler codecHandler;
   private final SurfaceView videoView;
   private final JpegLayer jpegLayer;
 
-  private final Object codecLock = new Object();
+  private final Object surfaceLock = new Object();
   private volatile Surface videoSurface;
+  private final AtomicInteger pendingPackets = new AtomicInteger(0);
+
+  // Owned exclusively by codecThread (no cross-thread MediaCodec access).
   private MediaCodec decoder;
   private ByteBuffer[] inputBuffers;
-  private ByteBuffer[] outputBuffers;
-  private Thread drainThread;
-  private volatile boolean drainRunning;
+  private final MediaCodec.BufferInfo drainInfo = new MediaCodec.BufferInfo();
+  private long renderedFrames;
+  private int idleDrainTicks;
   private byte[] cachedSps;
   private byte[] cachedPps;
   private byte[] activeSps;
   private byte[] activePps;
   private boolean readerStarted;
+
+  private final Runnable drainTick = new Runnable() {
+    @Override
+    public void run() {
+      if (decoder == null) return;
+      if (drainOutputsOnCodecThread() > 0) {
+        idleDrainTicks = 0;
+        codecHandler.postDelayed(this, 8);
+      } else if (++idleDrainTicks < 10) {
+        codecHandler.postDelayed(this, 10);
+      }
+    }
+  };
+
+  private final Runnable releaseTask = new Runnable() {
+    @Override
+    public void run() {
+      releaseDecoderOnCodecThread();
+    }
+  };
 
   private final Runnable hideTask = new Runnable() {
     @Override
@@ -55,7 +85,7 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
       if (getVisibility() != View.GONE) {
         setVisibility(View.GONE);
         jpegLayer.clear();
-        releaseDecoder();
+        postReleaseDecoder();
         Xlog.log("aaroad: cstream idle -> hidden");
       }
     }
@@ -65,6 +95,11 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     super(ctx);
     setBackgroundColor(Color.BLACK);
     setVisibility(View.GONE);
+
+    codecThread = new HandlerThread("cstream-codec");
+    codecThread.setDaemon(true);
+    codecThread.start();
+    codecHandler = new Handler(codecThread.getLooper());
 
     videoView = new SurfaceView(ctx);
     videoView.setZOrderOnTop(true);
@@ -82,21 +117,31 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
 
   @Override
   public void surfaceCreated(SurfaceHolder holder) {
-    videoSurface = holder.getSurface();
-    synchronized (codecLock) {
-      codecLock.notifyAll();
+    synchronized (surfaceLock) {
+      videoSurface = holder.getSurface();
+      surfaceLock.notifyAll();
     }
   }
 
   @Override
   public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-    videoSurface = holder.getSurface();
+    synchronized (surfaceLock) {
+      videoSurface = holder.getSurface();
+      surfaceLock.notifyAll();
+    }
   }
 
   @Override
   public void surfaceDestroyed(SurfaceHolder holder) {
-    videoSurface = null;
-    releaseDecoder();
+    synchronized (surfaceLock) {
+      videoSurface = null;
+    }
+    postReleaseDecoder();
+  }
+
+  private void postReleaseDecoder() {
+    codecHandler.removeCallbacks(drainTick);
+    codecHandler.post(releaseTask);
   }
 
   private void touchVisible(final boolean h264Mode) {
@@ -125,7 +170,7 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
         opts.inPreferredConfig = Bitmap.Config.RGB_565;
         while (true) {
           if (new File(ClusterStreamRelay.KILL_FILE).exists()) {
-            releaseDecoder();
+            postReleaseDecoder();
             sleepQuiet(5000);
             continue;
           }
@@ -151,7 +196,7 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
               } else if (len >= 5 && isAnnexB(buf, len)) {
                 // Hardware H.264 Annex-B NAL unit(s)
                 touchVisible(true);
-                handleH264Packet(buf, len);
+                enqueueH264Packet(buf, len);
                 frames++;
                 if (frames == 1) Xlog.log("aaroad: cstream H264 first packet (" + len + " B)");
               }
@@ -166,6 +211,26 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     }, "cstream-view");
     t.setDaemon(true);
     t.start();
+  }
+
+  private void enqueueH264Packet(byte[] buf, int len) {
+    boolean important = isConfigOnly(buf, len) || containsIdr(buf, len);
+    if (!important && pendingPackets.get() >= MAX_PENDING_PACKETS) {
+      return; // drop non-IDR P-frame under backpressure to avoid queue buildup/OOM
+    }
+    final byte[] copy = new byte[len];
+    System.arraycopy(buf, 0, copy, 0, len);
+    pendingPackets.incrementAndGet();
+    codecHandler.post(new Runnable() {
+      @Override
+      public void run() {
+        try {
+          handleH264PacketOnCodecThread(copy, copy.length);
+        } finally {
+          pendingPackets.decrementAndGet();
+        }
+      }
+    });
   }
 
   private static boolean isAnnexB(byte[] b, int len) {
@@ -236,7 +301,7 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     return false;
   }
 
-  private void handleH264Packet(byte[] data, int len) {
+  private void handleH264PacketOnCodecThread(byte[] data, int len) {
     extractSpsPps(data, len);
     boolean configOnly = isConfigOnly(data, len);
 
@@ -245,134 +310,137 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     if (decoder != null && cachedSps != null && cachedPps != null
         && (!java.util.Arrays.equals(cachedSps, activeSps) || !java.util.Arrays.equals(cachedPps, activePps))) {
       Xlog.log("aaroad: cstream H264 SPS/PPS changed -> reconfiguring decoder");
-      releaseDecoder();
+      releaseDecoderOnCodecThread();
     }
 
     if (decoder == null) {
       if (cachedSps == null || cachedPps == null) return;
-      if (!initDecoder()) return;
+      if (!initDecoderOnCodecThread()) return;
       if (configOnly) return; // already passed via csd-0/csd-1
     } else if (configOnly) {
       // Same SPS/PPS arrived as a standalone config packet (new TCP session/reconnect):
       // flush stale reference frames so the upcoming IDR locks on cleanly without artifacts.
-      synchronized (codecLock) {
-        MediaCodec c = decoder;
-        if (c != null) {
-          try { c.flush(); } catch (Throwable ignored) {}
-        }
+      try {
+        decoder.flush();
+      } catch (Throwable t) {
+        Xlog.log("aaroad: cstream H264 flush error: " + t);
+        releaseDecoderOnCodecThread();
       }
       return;
     }
 
     boolean isIdr = containsIdr(data, len);
-    synchronized (codecLock) {
-      MediaCodec c = decoder;
-      if (c == null) return;
-      try {
-        int inIdx = -1;
-        int attempts = isIdr ? 4 : 1;
-        long waitUs = isIdr ? 25000 : 15000;
-        for (int a = 0; a < attempts && inIdx < 0; a++) {
-          inIdx = c.dequeueInputBuffer(waitUs);
-        }
-        if (inIdx < 0) return;
+    MediaCodec c = decoder;
+    if (c == null) return;
+    try {
+      drainOutputsOnCodecThread();
+      int inIdx = -1;
+      int attempts = isIdr ? 4 : 2;
+      long waitUs = isIdr ? 12000 : 8000;
+      for (int a = 0; a < attempts && inIdx < 0; a++) {
+        inIdx = c.dequeueInputBuffer(waitUs);
+        if (inIdx < 0) drainOutputsOnCodecThread();
+      }
+      if (inIdx >= 0) {
         ByteBuffer inBuf = inputBuffers[inIdx];
         inBuf.clear();
-        if (len > inBuf.capacity()) return;
-        inBuf.put(data, 0, len);
-        long ptsUs = System.nanoTime() / 1000L;
-        c.queueInputBuffer(inIdx, 0, len, ptsUs, 0);
-      } catch (Throwable t) {
-        Xlog.log("aaroad: cstream H264 feed error: " + t);
-        releaseDecoderLocked();
+        if (len <= inBuf.capacity()) {
+          inBuf.put(data, 0, len);
+          long ptsUs = System.nanoTime() / 1000L;
+          c.queueInputBuffer(inIdx, 0, len, ptsUs, 0);
+        }
       }
+      drainOutputsOnCodecThread();
+      idleDrainTicks = 0;
+      codecHandler.removeCallbacks(drainTick);
+      codecHandler.postDelayed(drainTick, 8);
+    } catch (Throwable t) {
+      Xlog.log("aaroad: cstream H264 feed error: " + t);
+      releaseDecoderOnCodecThread();
     }
   }
 
-  private boolean initDecoder() {
+  private boolean initDecoderOnCodecThread() {
     // Wait briefly for SurfaceView to attach after setVisibility(VISIBLE)
     long deadline = System.currentTimeMillis() + 1500;
-    synchronized (codecLock) {
+    Surface surf;
+    synchronized (surfaceLock) {
       while (videoSurface == null && System.currentTimeMillis() < deadline) {
-        try { codecLock.wait(50); } catch (InterruptedException ignored) {}
+        try { surfaceLock.wait(50); } catch (InterruptedException ignored) {}
       }
-      Surface surf = videoSurface;
-      if (surf == null || !surf.isValid()) return false;
-      if (decoder != null) return true;
+      surf = videoSurface;
+    }
+    if (surf == null || !surf.isValid()) return false;
+    if (decoder != null) return true;
 
-      MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", VIDEO_W, VIDEO_H);
-      fmt.setByteBuffer("csd-0", ByteBuffer.wrap(cachedSps));
-      fmt.setByteBuffer("csd-1", ByteBuffer.wrap(cachedPps));
+    MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", VIDEO_W, VIDEO_H);
+    fmt.setByteBuffer("csd-0", ByteBuffer.wrap(cachedSps));
+    fmt.setByteBuffer("csd-1", ByteBuffer.wrap(cachedPps));
 
-      MediaCodec c = null;
-      String name = "OMX.Nvidia.h264.decode";
+    MediaCodec c = null;
+    String name = "OMX.Nvidia.h264.decode";
+    try {
+      c = MediaCodec.createByCodecName(name);
+      c.configure(fmt, surf, null, 0);
+      c.start();
+    } catch (Throwable hwErr) {
+      Xlog.log("aaroad: cstream HW decode failed (" + hwErr + "), trying default AVC");
+      if (c != null) try { c.release(); } catch (Throwable ignored) {}
       try {
-        c = MediaCodec.createByCodecName(name);
+        name = "video/avc";
+        c = MediaCodec.createDecoderByType("video/avc");
         c.configure(fmt, surf, null, 0);
         c.start();
-      } catch (Throwable hwErr) {
-        Xlog.log("aaroad: cstream HW decode failed (" + hwErr + "), trying default AVC");
+      } catch (Throwable swErr) {
+        Xlog.log("aaroad: cstream AVC init failed: " + swErr);
         if (c != null) try { c.release(); } catch (Throwable ignored) {}
-        try {
-          name = "video/avc";
-          c = MediaCodec.createDecoderByType("video/avc");
-          c.configure(fmt, surf, null, 0);
-          c.start();
-        } catch (Throwable swErr) {
-          Xlog.log("aaroad: cstream AVC init failed: " + swErr);
-          if (c != null) try { c.release(); } catch (Throwable ignored) {}
-          return false;
+        return false;
+      }
+    }
+
+    decoder = c;
+    activeSps = cachedSps.clone();
+    activePps = cachedPps.clone();
+    inputBuffers = c.getInputBuffers();
+    renderedFrames = 0;
+    idleDrainTicks = 0;
+    Xlog.log("aaroad: cstream H264 decoder started (" + name + " " + VIDEO_W + "x" + VIDEO_H + ")");
+    return true;
+  }
+
+  private int drainOutputsOnCodecThread() {
+    MediaCodec c = decoder;
+    if (c == null) return 0;
+    int count = 0;
+    try {
+      while (decoder == c) {
+        int outIdx = c.dequeueOutputBuffer(drainInfo, 0);
+        if (outIdx >= 0) {
+          c.releaseOutputBuffer(outIdx, true);
+          renderedFrames++;
+          count++;
+          if (renderedFrames == 1) Xlog.log("aaroad: cstream H264 first frame rendered!");
+        } else if (outIdx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED
+            || outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+          continue;
+        } else {
+          break;
         }
       }
-
-      decoder = c;
-      activeSps = cachedSps.clone();
-      activePps = cachedPps.clone();
-      inputBuffers = c.getInputBuffers();
-      outputBuffers = c.getOutputBuffers();
-      drainRunning = true;
-      final MediaCodec fc = c;
-      drainThread = new Thread(new Runnable() {
-        @Override
-        public void run() {
-          MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-          long rendered = 0;
-          while (drainRunning) {
-            try {
-              int outIdx = fc.dequeueOutputBuffer(info, 20000);
-              if (outIdx >= 0) {
-                fc.releaseOutputBuffer(outIdx, true);
-                rendered++;
-                if (rendered == 1) Xlog.log("aaroad: cstream H264 first frame rendered!");
-              } else if (outIdx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
-                outputBuffers = fc.getOutputBuffers();
-              }
-            } catch (Throwable t) {
-              if (drainRunning) Xlog.log("aaroad: cstream H264 drain ended: " + t);
-              break;
-            }
-          }
-        }
-      }, "cstream-h264-drain");
-      drainThread.setDaemon(true);
-      drainThread.start();
-      Xlog.log("aaroad: cstream H264 decoder started (" + name + " " + VIDEO_W + "x" + VIDEO_H + ")");
-      return true;
+    } catch (Throwable t) {
+      Xlog.log("aaroad: cstream H264 drain error: " + t);
+      releaseDecoderOnCodecThread();
     }
+    return count;
   }
 
-  private void releaseDecoder() {
-    synchronized (codecLock) {
-      releaseDecoderLocked();
-    }
-  }
-
-  private void releaseDecoderLocked() {
-    drainRunning = false;
+  private void releaseDecoderOnCodecThread() {
+    codecHandler.removeCallbacks(drainTick);
     MediaCodec c = decoder;
     decoder = null;
     inputBuffers = null;
-    outputBuffers = null;
+    activeSps = null;
+    activePps = null;
     if (c != null) {
       try { c.stop(); } catch (Throwable ignored) {}
       try { c.release(); } catch (Throwable ignored) {}
