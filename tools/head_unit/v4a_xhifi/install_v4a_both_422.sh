@@ -93,8 +93,8 @@ done
 sync
 mount -o remount,ro /system 2>/dev/null || true
 
-# 4. Stage CivicSport_2019_Stock and CivicSport_2019_WarmBass presets (non-fatal if /sdcard not ready)
-for P in CivicSport_2019_Stock CivicSport_2019_WarmBass; do
+# 4. Stage presets, Convolver IRS kernels, ViPER-DDC pack, and OOM watchdog (non-fatal if /sdcard not ready)
+for P in CivicSport_2019_Stock CivicSport_2019_WarmBass CivicSport_2019_DolbyWarm; do
   if [ -d "$SRC/profiles/$P" ]; then
     (
       mkdir -p "/sdcard/ViPER4Android/Profile/$P"
@@ -109,5 +109,30 @@ for P in CivicSport_2019_Stock CivicSport_2019_WarmBass; do
     ) || echo "WARN: /sdcard not ready; $P presets skipped (system install succeeded)"
   fi
 done
+
+if [ -d "$SRC/kernel" ]; then
+  (
+    mkdir -p /sdcard/ViPER4Android/Kernel
+    cp "$SRC/kernel/"*.irs /sdcard/ViPER4Android/Kernel/
+    echo "Staged Convolver IRS kernels"
+  ) || echo "WARN: /sdcard not ready; IRS kernels skipped"
+fi
+
+if [ -d "$SRC/ddc" ]; then
+  (
+    mkdir -p /sdcard/ViPER4Android/DDC
+    cp "$SRC/ddc/"*.vdc /sdcard/ViPER4Android/DDC/
+    echo "Staged ViPER-DDC pack"
+  ) || echo "WARN: /sdcard not ready; DDC pack skipped"
+fi
+
+if [ -f "$SRC/v4a_watchdog_422.sh" ]; then
+  cp "$SRC/v4a_watchdog_422.sh" /data/local/tmp/v4a_watchdog_422.sh
+  chmod 755 /data/local/tmp/v4a_watchdog_422.sh
+  echo "Installed OOM watchdog to /data/local/tmp/v4a_watchdog_422.sh"
+fi
+
+# 5. Disable stock AOSP MusicFX if present (leaves Honda AvApService untouched)
+pm disable com.android.musicfx >/dev/null 2>&1 || true
 
 echo "V4A_BOTH_INSTALLED_OK"
