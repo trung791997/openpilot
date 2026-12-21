@@ -114,6 +114,15 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     titleCol.addView(UiKit.makeText(this, "2019 Civic · Cockpit Control", 12, UiKit.TEXT_MUTED, false));
     topRow.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+    TextView guideBtn = UiKit.makeBadge(this, "Guide", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MAIN);
+    guideBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { HelpDialog.show(MainActivity.this, starPortMode); }
+    });
+    LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    gLp.setMargins(0, 0, UiKit.dp(this, 6), 0);
+    topRow.addView(guideBtn, gLp);
+
     statusBadge = UiKit.makeBadge(this, "IDLE", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MUTED);
     topRow.addView(statusBadge);
     hero.addView(topRow);
