@@ -45,6 +45,19 @@ XCP_NATIVE_GATE_MIN_CNT = 2             # takeover: >= 2 frames old (3 cost +16 
 XCP_NATIVE_GATE_TAKEOVER_DV_MPS = 3.0   # takeover: |native vLead - vision vLead| (000001d0 candidate r2v |dv| p90 = 1.74)
 XCP_NATIVE_GATE_STOPPED_MPS = 1.0       # always, also for the held lead: a native track below this ...
 XCP_NATIVE_GATE_VISION_MOVING_MPS = 3.0 # ... cannot be the lead while confident vision says the lead moves above this
+# Release rule. The 31 frames above split 27 faster than vision / 4 slower. The faster ones that mattered were all a
+# native track on a DIFFERENT object than vision's lead, 10-22 m apart: 000001cc seg 7 t=470.5, an adjacent-lane car
+# (y=-3.0) pacing at 39 m read +5..+7.8 m/s over a slowing lead at 55-60 m; 000001cf seg 5 t=336.4 (y=-4.4, 39 vs 53 m);
+# 000001c0 seg 5/6 (y=-4.6..-6.5) and seg 20 t=1212 (71 vs 60 m). Where the two agree on range (<6 m) a speed gap is
+# either noise or vision being wrong: 000001ca seg 37 t=2235, creeping at 1.5 m/s, vision reads the lead stopped while
+# its own range falls 8 m in 1.6 s; the native range fits a lead at ~3 m/s, so speed alone must not release there.
+# Replay, 000001c0/ca/cc/cf/d0, gate -> gate+release: native |dv|>4 frames 31 -> 15, of which faster-than-vision on a
+# different object 27 -> 2 (the 3-frame debounce); 000001ca and 000001d0 unchanged; 000001c0 transitions 52 -> 55.
+XCP_NATIVE_GATE_RELEASE = True          # always, also for the held lead: a native track that confident vision places
+XCP_NATIVE_GATE_RELEASE_DD_M = 8.0      # elsewhere, |native dRel - vision range| > max(this, frac * vision range), ...
+XCP_NATIVE_GATE_RELEASE_DD_FRAC = 0.15
+XCP_NATIVE_GATE_RELEASE_DV_MPS = 3.0    # ... AND reads faster than vision by more than this ...
+XCP_NATIVE_GATE_RELEASE_FRAMES = 3      # ... for this many consecutive frames (per lead index) is released from the lead
 
 
 def _xcp_anchor_stage_kin_ok(t: dict[str, Any], *, is_locked: bool = False, coast_elapsed_s: float = 0.0) -> bool:
@@ -335,12 +348,18 @@ class LeadPolicyMixin:
       if tr.xcp_active or (0.0 <= tr.xcp_hold_age < R.XCP_ANCHOR_HOLD_S and tr.vLead <= cam_floor)
     }
 
-  def _lead_policy_native_gate(self, candidates: dict[int, Track], lead_msg, model_v_ego: float, preferred_id: int) -> dict[int, Track]:
+  def _lead_policy_native_gate(self, candidates: dict[int, Track], lead_msg, model_v_ego: float, preferred_id: int,
+                                lead_index: int = 0) -> dict[int, Track]:
     """Lead-selection gate for NATIVE (camera-uncorroborated) XCP tracks; camera-bank tracks pass untouched."""
     if not XCP_NATIVE_GATE or not any(k >= XCP_NATIVE_TRACK_ID_BASE for k in candidates):
+      rel_cnt = self._lead_policy_native_release_cnt()
+      for k in [k for k in rel_cnt if k[0] == lead_index]:
+        del rel_cnt[k]
       return candidates
     vision_ok = float(lead_msg.prob) >= XCP_NATIVE_GATE_VISION_PROB
     vis_vlead = self.v_ego + float(lead_msg.v[0]) - model_v_ego
+    rel_cnt = self._lead_policy_native_release_cnt()
+    new_cnt: dict[tuple[int, int], int] = {}
     out: dict[int, Track] = {}
     for ident, tr in candidates.items():
       if ident < XCP_NATIVE_TRACK_ID_BASE:
@@ -349,13 +368,33 @@ class LeadPolicyMixin:
       held = ident == preferred_id
       if vision_ok and tr.vLead < XCP_NATIVE_GATE_STOPPED_MPS and vis_vlead > XCP_NATIVE_GATE_VISION_MOVING_MPS:
         continue
+      if XCP_NATIVE_GATE_RELEASE:
+        bad = False
+        if vision_ok:
+          vis_d = float(lead_msg.x[0]) - R.RADAR_TO_CAMERA
+          dd_lim = max(XCP_NATIVE_GATE_RELEASE_DD_M, XCP_NATIVE_GATE_RELEASE_DD_FRAC * vis_d)
+          bad = abs(float(tr.dRel) - vis_d) > dd_lim and (tr.vLead - vis_vlead) > XCP_NATIVE_GATE_RELEASE_DV_MPS
+        n = rel_cnt.get((lead_index, ident), 0) + 1 if bad else 0
+        new_cnt[(lead_index, ident)] = n
+        if n >= XCP_NATIVE_GATE_RELEASE_FRAMES:
+          continue
       if not held:
         if tr.cnt < XCP_NATIVE_GATE_MIN_CNT:
           continue
         if vision_ok and abs(tr.vLead - vis_vlead) > XCP_NATIVE_GATE_TAKEOVER_DV_MPS:
           continue
       out[ident] = tr
+    for k in [k for k in rel_cnt if k[0] == lead_index]:
+      del rel_cnt[k]
+    rel_cnt.update(new_cnt)
     return out
+
+  def _lead_policy_native_release_cnt(self) -> dict[tuple[int, int], int]:
+    """Consecutive release-condition frames per (lead index, native track id)."""
+    cnt = getattr(self, '_native_release_cnt', None)
+    if cnt is None:
+      cnt = self._native_release_cnt = {}
+    return cnt
 
   def _lead_policy_prev_vs(self) -> dict[int, float]:
     """Last paired XCP vRel per track (the R2 far-cluster speed reference)."""

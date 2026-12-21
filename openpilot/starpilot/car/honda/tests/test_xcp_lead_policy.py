@@ -1992,6 +1992,7 @@ def test_anchor_only_native_xcp_track_lifecycle(monkeypatch):
 def _native_gate_policy(v_ego: float):
   rd = radar_mod.BoschALeadPolicy.__new__(radar_mod.BoschALeadPolicy)
   rd.v_ego = v_ego
+  rd._native_release_cnt = {}
   return rd
 
 
@@ -2001,15 +2002,15 @@ def test_native_lead_gate_blocks_stopped_native_vs_moving_vision():
   # Route 000001d0 seg 20 t=1253.6: stopped roadside native track (cnt=1) vs confident vision at 7.06 m/s.
   rd = _native_gate_policy(13.08)
   nid = lp.XCP_NATIVE_TRACK_ID_BASE + 5
-  cam = SimpleNamespace(vLead=14.6, cnt=40)
-  stopped = SimpleNamespace(vLead=0.0, cnt=1)
-  vision = SimpleNamespace(prob=0.62, v=[7.06])
+  cam = SimpleNamespace(dRel=48.48, vLead=14.6, cnt=40)
+  stopped = SimpleNamespace(dRel=48.48, vLead=0.0, cnt=1)
+  vision = SimpleNamespace(x=[50.0], prob=0.62, v=[7.06])
   assert set(rd._lead_policy_native_gate({59: cam, nid: stopped}, vision, 13.08, -1)) == {59}
   # The stopped rule also releases a native track that is already the lead (held), even when it is well established.
-  assert rd._lead_policy_native_gate({nid: SimpleNamespace(vLead=0.0, cnt=30)}, vision, 13.08, nid) == {}
+  assert rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=0.0, cnt=30)}, vision, 13.08, nid) == {}
   # A genuinely stopped lead that vision also reads as (nearly) stopped is not blocked.
-  slow_vision = SimpleNamespace(prob=0.9, v=[0.5])
-  assert set(rd._lead_policy_native_gate({nid: SimpleNamespace(vLead=0.0, cnt=30)}, slow_vision, 13.08, nid)) == {nid}
+  slow_vision = SimpleNamespace(x=[50.0], prob=0.9, v=[0.5])
+  assert set(rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=0.0, cnt=30)}, slow_vision, 13.08, nid)) == {nid}
 
 
 def test_native_lead_gate_takeover_needs_count_and_speed_agreement():
@@ -2017,13 +2018,13 @@ def test_native_lead_gate_takeover_needs_count_and_speed_agreement():
 
   rd = _native_gate_policy(20.0)
   nid = lp.XCP_NATIVE_TRACK_ID_BASE + 7
-  vision = SimpleNamespace(prob=0.9, v=[18.0])  # vision vLead 18.0 m/s
+  vision = SimpleNamespace(x=[50.0], prob=0.9, v=[18.0])  # vision vLead 18.0 m/s
   gate = rd._lead_policy_native_gate
-  assert gate({nid: SimpleNamespace(vLead=18.5, cnt=1)}, vision, 20.0, -1) == {}          # too new to take over
-  assert set(gate({nid: SimpleNamespace(vLead=18.5, cnt=2)}, vision, 20.0, -1)) == {nid}  # old enough, speeds agree
-  assert gate({nid: SimpleNamespace(vLead=14.5, cnt=9)}, vision, 20.0, -1) == {}          # 3.5 m/s off vision
+  assert gate({nid: SimpleNamespace(dRel=48.48, vLead=18.5, cnt=1)}, vision, 20.0, -1) == {}          # too new to take over
+  assert set(gate({nid: SimpleNamespace(dRel=48.48, vLead=18.5, cnt=2)}, vision, 20.0, -1)) == {nid}  # old enough, speeds agree
+  assert gate({nid: SimpleNamespace(dRel=48.48, vLead=14.5, cnt=9)}, vision, 20.0, -1) == {}          # 3.5 m/s off vision
   # Once it is the lead, the count and takeover-speed rules no longer apply (only the stopped rule does).
-  assert set(gate({nid: SimpleNamespace(vLead=14.5, cnt=1)}, vision, 20.0, nid)) == {nid}
+  assert set(gate({nid: SimpleNamespace(dRel=48.48, vLead=14.5, cnt=1)}, vision, 20.0, nid)) == {nid}
 
 
 def test_native_lead_gate_without_confident_vision_and_when_off(monkeypatch):
@@ -2031,17 +2032,79 @@ def test_native_lead_gate_without_confident_vision_and_when_off(monkeypatch):
 
   rd = _native_gate_policy(13.0)
   nid = lp.XCP_NATIVE_TRACK_ID_BASE + 3
-  weak = SimpleNamespace(prob=0.2, v=[9.0])
+  weak = SimpleNamespace(x=[50.0], prob=0.2, v=[9.0])
   # Below the lead-detection probability the speed rules do not apply; the count rule still does.
-  assert set(rd._lead_policy_native_gate({nid: SimpleNamespace(vLead=0.0, cnt=4)}, weak, 13.0, -1)) == {nid}
-  assert rd._lead_policy_native_gate({nid: SimpleNamespace(vLead=0.0, cnt=1)}, weak, 13.0, -1) == {}
+  assert set(rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=0.0, cnt=4)}, weak, 13.0, -1)) == {nid}
+  assert rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=0.0, cnt=1)}, weak, 13.0, -1) == {}
   # Gate off: candidates pass through untouched.
   monkeypatch.setattr(lp, "XCP_NATIVE_GATE", False)
-  cands = {nid: SimpleNamespace(vLead=0.0, cnt=1)}
-  assert rd._lead_policy_native_gate(cands, SimpleNamespace(prob=0.9, v=[9.0]), 13.0, -1) is cands
+  cands = {nid: SimpleNamespace(dRel=48.48, vLead=0.0, cnt=1)}
+  assert rd._lead_policy_native_gate(cands, SimpleNamespace(x=[50.0], prob=0.9, v=[9.0]), 13.0, -1) is cands
 
 
 def test_native_lead_gate_wired_into_lead_selection():
   # leads() must pass the gated candidates (per lead index, with that index's preferred id) to get_lead.
   src = Path(radar_mod.__file__).read_text()
-  assert "self._lead_policy_native_gate(lead_candidates, leads[index], model_v_ego, self.prev_lead_track_ids[index])," in src
+  assert "self._lead_policy_native_gate(lead_candidates, leads[index], model_v_ego, self.prev_lead_track_ids[index], index)," in src
+
+
+def test_native_lead_gate_releases_held_native_on_other_object_after_debounce():
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  # Route 000001cc seg 7 t=470.5: held native track on an adjacent-lane car pacing at 39 m, +5 m/s over a slowing
+  # vision lead at ~55 m. Released after XCP_NATIVE_GATE_RELEASE_FRAMES consecutive frames, not before.
+  rd = _native_gate_policy(13.9)
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 21
+  tr = SimpleNamespace(dRel=39.2, vLead=13.5, cnt=20)
+  vision = SimpleNamespace(x=[57.0], prob=0.84, v=[8.3])
+  for _ in range(lp.XCP_NATIVE_GATE_RELEASE_FRAMES - 1):
+    assert set(rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid)) == {nid}
+  assert rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid) == {}
+  # One frame where the condition fails resets the count.
+  rd._lead_policy_native_gate({nid: tr}, SimpleNamespace(x=[57.0], prob=0.84, v=[12.0]), 13.9, nid)
+  assert set(rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid)) == {nid}
+
+
+def test_native_lead_gate_release_needs_range_disagreement_and_faster():
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  n = lp.XCP_NATIVE_GATE_RELEASE_FRAMES + 2
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 30
+  # Route 000001ca seg 37 t=2235: creeping, ranges agree within a few metres, native +4 m/s over a vision lead that
+  # reads stopped (vision is the one that is wrong there). Not released.
+  rd = _native_gate_policy(1.5)
+  for _ in range(n):
+    out = rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=7.4, vLead=3.6, cnt=110)},
+                                      SimpleNamespace(x=[10.4], prob=0.6, v=[-0.5]), 1.5, nid)
+  assert set(out) == {nid}
+  # Ranges disagree but the native track is SLOWER than vision (the conservative direction): not released.
+  rd = _native_gate_policy(19.0)
+  for _ in range(n):
+    out = rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=40.0, vLead=12.0, cnt=50)},
+                                      SimpleNamespace(x=[60.0], prob=0.99, v=[16.0]), 19.0, nid)
+  assert set(out) == {nid}
+  # Without confident vision nothing is compared.
+  rd = _native_gate_policy(13.9)
+  for _ in range(n):
+    out = rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=39.2, vLead=13.5, cnt=20)},
+                                      SimpleNamespace(x=[57.0], prob=0.2, v=[8.3]), 13.9, nid)
+  assert set(out) == {nid}
+
+
+def test_native_lead_gate_release_counts_per_lead_index_and_can_be_turned_off(monkeypatch):
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 21
+  tr = SimpleNamespace(dRel=39.2, vLead=13.5, cnt=20)
+  vision = SimpleNamespace(x=[57.0], prob=0.84, v=[8.3])
+  rd = _native_gate_policy(13.9)
+  for _ in range(lp.XCP_NATIVE_GATE_RELEASE_FRAMES - 1):
+    rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid, 0)
+    rd._lead_policy_native_gate({nid: tr}, SimpleNamespace(x=[57.0], prob=0.84, v=[12.0]), 13.9, nid, 1)
+  assert rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid, 0) == {}
+  assert set(rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid, 1)) == {nid}
+  monkeypatch.setattr(lp, "XCP_NATIVE_GATE_RELEASE", False)
+  rd = _native_gate_policy(13.9)
+  for _ in range(lp.XCP_NATIVE_GATE_RELEASE_FRAMES + 2):
+    out = rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid)
+  assert set(out) == {nid}
