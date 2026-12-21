@@ -6,6 +6,7 @@ none of this runs and radar.py is the upstream assist exactly. Kept out of radar
 constant is read through R (radar.py binds it at the end of its import), so tests and radard set them on radar as before."""
 from __future__ import annotations
 
+from collections import deque
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -58,6 +59,26 @@ XCP_NATIVE_GATE_RELEASE_DD_M = 8.0      # elsewhere, |native dRel - vision range
 XCP_NATIVE_GATE_RELEASE_DD_FRAC = 0.15
 XCP_NATIVE_GATE_RELEASE_DV_MPS = 3.0    # ... AND reads faster than vision by more than this ...
 XCP_NATIVE_GATE_RELEASE_FRAMES = 3      # ... for this many consecutive frames (per lead index) is released from the lead
+# 2026-12-21 (REPLAY evidence only, not yet driven). Without a confident model lead every rule above is skipped,
+# so a native track (no camera point behind it) took the lead on cnt alone. 000001cf seg 5 t=283.4: native 10003,
+# stopped (vLead ~0.3 m/s) 25 -> 17 m in path, model prob 0.03, no camera-bank lead, no logged lead, 2.2 s engaged
+# while the car pulled away from 3 to 6.5 m/s. v1 blocked every stopped native take without vision and delayed real
+# stopped objects (000001c0 s20 2-4 m, c4 6 m, cc 7-8 m, c3 11-13 m, d0 2.6/13.5 m, cb 18-21 m while braking 4 -> 1 m/s).
+# v2 blocks the take only when the track is farther than NOVISION_STOPPED_MIN_D_M AND the ego is not slowing
+# (v_ego drop over the last NOVISION_SLOW_FRAMES frames < NOVISION_SLOW_DV_MPS): phantoms cf 283 (17-24 m, ego +1.7 m/s^2)
+# and c0 29.9 (19-23 m, ego steady). A native lead already held is not released by this rule. Selection only: the
+# track stays in self.tracks and the published list.
+# Konik replay vs 57920d89a0, 12 routes, 144.9 moving min: LOST vs anchor-off identical (58 eps, 42.2 s, 0 model-
+# confirmed while engaged); closing onsets missed 35 -> 35; anchor-only phantom frames 732 -> 560, engaged 77 -> 0;
+# never adds a lead. The 6 real stopped-object windows above are identical frame for frame. It drops 22 episodes
+# (11.0 s, 4.4 s engaged): all native leads at >= 15 m, mostly 1-3 frames; the engaged ones never appear in the car's
+# logged lead. Known cost: 000001c0 s20 t=1231.5 a probably real object at 15.1 m (ego 1.7 m/s, ~9 s away, not
+# engaged) is not taken for 3 frames, which BASE itself dropped after 0.3 s. Lead agreement with the car's log on
+# d2/d4 (driven anchor-on): 99.3 / 99.3 % of frames, same as BASE.
+XCP_NATIVE_GATE_NOVISION_STOPPED = True
+XCP_NATIVE_GATE_NOVISION_MIN_D_M = 15.0      # closer than this a stopped native may take the lead (real cases <= 13.5 m)
+XCP_NATIVE_GATE_NOVISION_SLOW_FRAMES = 10    # 0.5 s of v_ego history at DT_MDL
+XCP_NATIVE_GATE_NOVISION_SLOW_DV_MPS = 0.25  # v_ego drop over that window counted as slowing (0.5 m/s^2 mean)
 
 
 def _xcp_anchor_stage_kin_ok(t: dict[str, Any], *, is_locked: bool = False, coast_elapsed_s: float = 0.0) -> bool:
@@ -381,6 +402,9 @@ class LeadPolicyMixin:
       if not held:
         if tr.cnt < XCP_NATIVE_GATE_MIN_CNT:
           continue
+        if (XCP_NATIVE_GATE_NOVISION_STOPPED and not vision_ok and tr.vLead < XCP_NATIVE_GATE_STOPPED_MPS
+            and float(tr.dRel) > XCP_NATIVE_GATE_NOVISION_MIN_D_M and not self._lead_policy_ego_slowing()):
+          continue
         if vision_ok and abs(tr.vLead - vis_vlead) > XCP_NATIVE_GATE_TAKEOVER_DV_MPS:
           continue
       out[ident] = tr
@@ -388,6 +412,20 @@ class LeadPolicyMixin:
       del rel_cnt[k]
     rel_cnt.update(new_cnt)
     return out
+
+  def _lead_policy_note_v_ego(self) -> None:
+    """Once per frame (leads()): short v_ego history for the no-vision stopped-native rule."""
+    hist = getattr(self, '_gate_v_ego_hist', None)
+    if hist is None:
+      hist = self._gate_v_ego_hist = deque(maxlen=XCP_NATIVE_GATE_NOVISION_SLOW_FRAMES + 1)
+    hist.append(float(self.v_ego))
+
+  def _lead_policy_ego_slowing(self) -> bool:
+    """True when v_ego fell by at least NOVISION_SLOW_DV_MPS over the full history window; unknown counts as not slowing."""
+    hist = getattr(self, '_gate_v_ego_hist', None)
+    if hist is None or len(hist) < hist.maxlen:
+      return False
+    return hist[0] - hist[-1] >= XCP_NATIVE_GATE_NOVISION_SLOW_DV_MPS
 
   def _lead_policy_native_release_cnt(self) -> dict[tuple[int, int], int]:
     """Consecutive release-condition frames per (lead index, native track id)."""

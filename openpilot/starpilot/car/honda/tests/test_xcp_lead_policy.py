@@ -2034,12 +2034,45 @@ def test_native_lead_gate_without_confident_vision_and_when_off(monkeypatch):
   nid = lp.XCP_NATIVE_TRACK_ID_BASE + 3
   weak = SimpleNamespace(x=[50.0], prob=0.2, v=[9.0])
   # Below the lead-detection probability the speed rules do not apply; the count rule still does.
-  assert set(rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=0.0, cnt=4)}, weak, 13.0, -1)) == {nid}
-  assert rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=0.0, cnt=1)}, weak, 13.0, -1) == {}
+  assert set(rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=9.0, cnt=4)}, weak, 13.0, -1)) == {nid}
+  assert rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=9.0, cnt=1)}, weak, 13.0, -1) == {}
   # Gate off: candidates pass through untouched.
   monkeypatch.setattr(lp, "XCP_NATIVE_GATE", False)
   cands = {nid: SimpleNamespace(dRel=48.48, vLead=0.0, cnt=1)}
   assert rd._lead_policy_native_gate(cands, SimpleNamespace(x=[50.0], prob=0.9, v=[9.0]), 13.0, -1) is cands
+
+
+def test_native_lead_gate_novision_stopped_far_needs_ego_slowing():
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  # Route 000001cf seg 5 t=283.4: stopped native 10003 at 25 -> 17 m, model prob 0.03, ego accelerating 3 -> 6.5 m/s.
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 3
+  weak = SimpleNamespace(x=[50.0], prob=0.03, v=[3.0])
+  far = SimpleNamespace(dRel=24.2, vLead=0.1, cnt=4)
+  rd = _native_gate_policy(3.0)
+  for v in (3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9, 4.0):  # ego speeding up: far stopped native cannot take
+    rd.v_ego = v
+    rd._lead_policy_note_v_ego()
+  assert rd._lead_policy_native_gate({nid: far}, weak, rd.v_ego, -1) == {}
+  # Already the lead: not released by this rule.
+  assert set(rd._lead_policy_native_gate({nid: far}, weak, rd.v_ego, nid)) == {nid}
+  # Closer than NOVISION_MIN_D_M: allowed (000001c0 s20 t=1234.8, stopped object 3.8 m ahead at 1.5 m/s).
+  near = SimpleNamespace(dRel=lp.XCP_NATIVE_GATE_NOVISION_MIN_D_M - 0.1, vLead=0.1, cnt=4)
+  assert set(rd._lead_policy_native_gate({nid: near}, weak, rd.v_ego, -1)) == {nid}
+  # Far but the ego is slowing (000001cb s13 t=819.7, 21 m while braking 4 -> 1 m/s): allowed.
+  rd = _native_gate_policy(4.1)
+  for i in range(lp.XCP_NATIVE_GATE_NOVISION_SLOW_FRAMES + 1):
+    rd.v_ego = 4.1 - 0.1 * i
+    rd._lead_policy_note_v_ego()
+  assert set(rd._lead_policy_native_gate({nid: far}, weak, rd.v_ego, -1)) == {nid}
+  # A moving native is never touched by this rule.
+  rd = _native_gate_policy(4.0)
+  assert set(rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=24.2, vLead=5.0, cnt=4)}, weak, 4.0, -1)) == {nid}
+
+
+def test_native_lead_gate_ego_history_fed_once_per_frame():
+  src = Path(radar_mod.__file__).read_text()
+  assert src.count("self._lead_policy_note_v_ego()") == 1
 
 
 def test_native_lead_gate_wired_into_lead_selection():

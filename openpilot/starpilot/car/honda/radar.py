@@ -2067,6 +2067,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
       self._update_honda_bosch_a_preferred_staleness(index, leads[index], radar.lead_prob_filters[index].x)
       self.camera_ranges[index].append(float(leads[index].x[0]) if leads[index].prob >= CAMERA_PROB_MIN else math.nan)
     lead_candidates = self._lead_policy_candidates(leads, model_v_ego)
+    self._lead_policy_note_v_ego()
     output = [
       get_lead(
         self.v_ego,
