@@ -11,6 +11,8 @@ import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
+import android.opengl.GLES20;
+import android.opengl.GLSurfaceView;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -20,16 +22,18 @@ import android.widget.FrameLayout;
 import java.io.DataInputStream;
 import java.io.File;
 import java.nio.ByteBuffer;
-import java.nio.ShortBuffer;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
 
-// H.264 (OMX.google.h264.decoder -> ByteBuffer YUV420 -> fast 2-thread LUT RGB565 Bitmap) + legacy JPEG
-// cluster overlay inside externaldisplay. Uses software H.264 decode to ByteBuffer so it never contends
-// with Android Auto's Tegra 3 hardware VDE decoder (OMX.Nvidia.h264.decode) and avoids Tegra 3's
-// Android 4.2.2 SurfaceView YUV420P stride/tiling bug on the external cluster display.
+// H.264 (OMX.google.h264.decoder -> ByteBuffer YUV420 -> Tegra 3 OpenGL ES 2.0 GPU YUV shader)
+// + legacy JPEG cluster overlay inside externaldisplay.
+// Uses software H.264 decode to ByteBuffer so it never contends with Android Auto's Tegra 3
+// hardware VDE decoder (OMX.Nvidia.h264.decode), then uploads Y/U/V planes directly to GLES 2.0
+// textures (0% CPU color conversion, zero Bitmap/Canvas copies, avoids Tegra 3 SurfaceView
+// gralloc YUV stride tiling bug).
 // Stays GONE when idle (zero overhead); shows automatically when frames arrive on @"aaroad.cstream"
 // and hides 4 s after idle. All MediaCodec calls run strictly on a single HandlerThread.
 final class ClusterStreamView extends FrameLayout {
@@ -39,44 +43,11 @@ final class ClusterStreamView extends FrameLayout {
   private static final int TOP_PAD = 24;
   private static final int MAX_PENDING_PACKETS = 4;
 
-  // Precomputed zero-multiply, zero-branch YUV -> RGB565 lookup tables (BT.601 studio range).
-  // Offset bias of 512 keeps all indices safely in [0..1023].
-  private static final int LUT_BIAS = 512;
-  private static final int[] Y_LUT = new int[256];
-  private static final int[] V_R = new int[256];
-  private static final int[] U_G = new int[256];
-  private static final int[] V_G = new int[256];
-  private static final int[] U_B = new int[256];
-  private static final short[] R5_LUT = new short[1024];
-  private static final short[] G6_LUT = new short[1024];
-  private static final short[] B5_LUT = new short[1024];
-
-  static {
-    for (int i = 0; i < 256; i++) {
-      int yv = i - 16;
-      if (yv < 0) yv = 0;
-      Y_LUT[i] = ((298 * yv + 128) >> 8) + LUT_BIAS;
-      int d = i - 128;
-      V_R[i] = (409 * d) >> 8;
-      U_G[i] = (-100 * d) >> 8;
-      V_G[i] = (-208 * d) >> 8;
-      U_B[i] = (516 * d) >> 8;
-    }
-    for (int i = 0; i < 1024; i++) {
-      int v = i - LUT_BIAS;
-      if (v < 0) v = 0;
-      else if (v > 255) v = 255;
-      R5_LUT[i] = (short) ((v & 0xF8) << 8);
-      G6_LUT[i] = (short) ((v & 0xFC) << 3);
-      B5_LUT[i] = (short) (v >> 3);
-    }
-  }
-
   private final Handler ui = new Handler(Looper.getMainLooper());
   private final HandlerThread codecThread;
   private final Handler codecHandler;
-  private final ExecutorService yuvWorker;
-  private final FrameLayer frameLayer;
+  private final YuvGlView glView;
+  private final FrameLayer jpegLayer;
   private final AtomicInteger pendingPackets = new AtomicInteger(0);
 
   // Owned exclusively by codecThread (no cross-thread MediaCodec access).
@@ -90,13 +61,7 @@ final class ClusterStreamView extends FrameLayout {
   private int outSliceH = VIDEO_H;
   private int outColorFmt = 19; // COLOR_FormatYUV420Planar (I420)
   private byte[] yuvTmp;
-  private short[] rgb565Shorts;
-  private ShortBuffer rgb565Buf;
-  private Bitmap h264Bitmap;
   private long renderedFrames;
-  private long statsWindowStartMs;
-  private long statsWindowFrames;
-  private long statsYuvNs;
   private int idleDrainTicks;
   private byte[] cachedSps;
   private byte[] cachedPps;
@@ -129,7 +94,9 @@ final class ClusterStreamView extends FrameLayout {
     public void run() {
       if (getVisibility() != View.GONE) {
         setVisibility(View.GONE);
-        frameLayer.clearJpeg();
+        glView.setVisibility(View.GONE);
+        jpegLayer.setVisibility(View.GONE);
+        jpegLayer.clearJpeg();
         postReleaseDecoder();
         Xlog.log("aaroad: cstream idle -> hidden");
       }
@@ -146,12 +113,17 @@ final class ClusterStreamView extends FrameLayout {
     codecThread.start();
     codecHandler = new Handler(codecThread.getLooper());
 
-    yuvWorker = Executors.newSingleThreadExecutor();
-
-    frameLayer = new FrameLayer(ctx);
     LayoutParams flp = new LayoutParams(VIDEO_W, VIDEO_H, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
     flp.topMargin = TOP_PAD;
-    addView(frameLayer, flp);
+
+    glView = new YuvGlView(ctx);
+    glView.setZOrderMediaOverlay(true);
+    glView.setVisibility(View.GONE);
+    addView(glView, flp);
+
+    jpegLayer = new FrameLayer(ctx);
+    jpegLayer.setVisibility(View.GONE);
+    addView(jpegLayer, flp);
 
     startReader();
   }
@@ -161,11 +133,18 @@ final class ClusterStreamView extends FrameLayout {
     codecHandler.post(releaseTask);
   }
 
-  private void touchVisible() {
+  private void touchVisible(final boolean isH264) {
     ui.post(new Runnable() {
       @Override
       public void run() {
         if (getVisibility() != View.VISIBLE) setVisibility(View.VISIBLE);
+        if (isH264) {
+          if (glView.getVisibility() != View.VISIBLE) glView.setVisibility(View.VISIBLE);
+          if (jpegLayer.getVisibility() != View.GONE) jpegLayer.setVisibility(View.GONE);
+        } else {
+          if (jpegLayer.getVisibility() != View.VISIBLE) jpegLayer.setVisibility(View.VISIBLE);
+          if (glView.getVisibility() != View.GONE) glView.setVisibility(View.GONE);
+        }
         ui.removeCallbacks(hideTask);
         ui.postDelayed(hideTask, IDLE_HIDE_MS);
       }
@@ -202,11 +181,11 @@ final class ClusterStreamView extends FrameLayout {
                 if (bmp != null) {
                   frames++;
                   if (frames == 1) Xlog.log("aaroad: cstream JPEG first frame " + bmp.getWidth() + "x" + bmp.getHeight());
-                  frameLayer.postJpegBitmap(bmp);
-                  touchVisible();
+                  jpegLayer.postJpegBitmap(bmp);
+                  touchVisible(false);
                 }
               } else if (len >= 5 && isAnnexB(buf, len)) {
-                touchVisible();
+                touchVisible(true);
                 enqueueH264Packet(buf, len);
                 frames++;
                 if (frames == 1) Xlog.log("aaroad: cstream H264 first packet (" + len + " B)");
@@ -397,11 +376,8 @@ final class ClusterStreamView extends FrameLayout {
     outSliceH = VIDEO_H;
     outColorFmt = 19;
     renderedFrames = 0;
-    statsWindowStartMs = System.currentTimeMillis();
-    statsWindowFrames = 0;
-    statsYuvNs = 0;
     idleDrainTicks = 0;
-    Xlog.log("aaroad: cstream H264 fast-LUT SW decoder started (" + name + " " + VIDEO_W + "x" + VIDEO_H + ")");
+    Xlog.log("aaroad: cstream H264 GLES2 GPU renderer started (" + name + " " + VIDEO_W + "x" + VIDEO_H + ")");
     return true;
   }
 
@@ -425,141 +401,38 @@ final class ClusterStreamView extends FrameLayout {
     Xlog.log("aaroad: cstream H264 format " + outW + "x" + outH + " stride=" + outStride + " sliceH=" + outSliceH + " fmt=" + outColorFmt);
   }
 
-  // Convert rows [yStart, yEnd) (both even) in 2x2 blocks using precomputed LUTs (0 multiplies, 0 branches).
-  private static void convertBand(
-      byte[] yuv, short[] out, int w, int stride, int uvStride,
-      int uBase, int vBase, boolean semiPlanar, int yStart, int yEnd) {
-    final int[] yLut = Y_LUT;
-    final int[] vR = V_R;
-    final int[] uG = U_G;
-    final int[] vG = V_G;
-    final int[] uB = U_B;
-    final short[] r5 = R5_LUT;
-    final short[] g6 = G6_LUT;
-    final short[] b5 = B5_LUT;
-
-    int wEven = w & ~1;
-    for (int y = yStart; y < yEnd; y += 2) {
-      int yRow0 = y * stride;
-      int yRow1 = yRow0 + stride;
-      int uvRow = (y >> 1) * uvStride;
-      int dst0 = y * w;
-      int dst1 = dst0 + w;
-      if (semiPlanar) {
-        int uvPos = uBase + uvRow;
-        for (int x = 0; x < wEven; x += 2) {
-          int u = yuv[uvPos] & 0xFF;
-          int v = yuv[uvPos + 1] & 0xFF;
-          uvPos += 2;
-          int rv = vR[v];
-          int guv = uG[u] + vG[v];
-          int bu = uB[u];
-
-          int y00 = yLut[yuv[yRow0 + x] & 0xFF];
-          out[dst0 + x] = (short) (r5[y00 + rv] | g6[y00 + guv] | b5[y00 + bu]);
-          int y01 = yLut[yuv[yRow0 + x + 1] & 0xFF];
-          out[dst0 + x + 1] = (short) (r5[y01 + rv] | g6[y01 + guv] | b5[y01 + bu]);
-          int y10 = yLut[yuv[yRow1 + x] & 0xFF];
-          out[dst1 + x] = (short) (r5[y10 + rv] | g6[y10 + guv] | b5[y10 + bu]);
-          int y11 = yLut[yuv[yRow1 + x + 1] & 0xFF];
-          out[dst1 + x + 1] = (short) (r5[y11 + rv] | g6[y11 + guv] | b5[y11 + bu]);
-        }
-      } else {
-        int uPos = uBase + uvRow;
-        int vPos = vBase + uvRow;
-        for (int x = 0; x < wEven; x += 2) {
-          int u = yuv[uPos++] & 0xFF;
-          int v = yuv[vPos++] & 0xFF;
-          int rv = vR[v];
-          int guv = uG[u] + vG[v];
-          int bu = uB[u];
-
-          int y00 = yLut[yuv[yRow0 + x] & 0xFF];
-          out[dst0 + x] = (short) (r5[y00 + rv] | g6[y00 + guv] | b5[y00 + bu]);
-          int y01 = yLut[yuv[yRow0 + x + 1] & 0xFF];
-          out[dst0 + x + 1] = (short) (r5[y01 + rv] | g6[y01 + guv] | b5[y01 + bu]);
-          int y10 = yLut[yuv[yRow1 + x] & 0xFF];
-          out[dst1 + x] = (short) (r5[y10 + rv] | g6[y10 + guv] | b5[y10 + bu]);
-          int y11 = yLut[yuv[yRow1 + x + 1] & 0xFF];
-          out[dst1 + x + 1] = (short) (r5[y11 + rv] | g6[y11 + guv] | b5[y11 + bu]);
-        }
-      }
-    }
-  }
-
-  private void renderYuvBuffer(ByteBuffer buf, int offset, int size) {
-    final int w = outW, h = outH;
+  private void submitYuvToGpu(ByteBuffer buf, int offset, int size) {
+    int w = outW, h = outH;
     if (w <= 0 || h <= 0 || size <= 0) return;
-    long t0 = System.nanoTime();
 
     if (yuvTmp == null || yuvTmp.length < size) yuvTmp = new byte[size];
     buf.position(offset);
     buf.limit(offset + size);
     buf.get(yuvTmp, 0, size);
 
-    int needPixels = w * h;
-    if (rgb565Shorts == null || rgb565Shorts.length != needPixels) {
-      rgb565Shorts = new short[needPixels];
-      rgb565Buf = ShortBuffer.wrap(rgb565Shorts);
-    }
-
-    final int stride = outStride;
+    int stride = outStride;
     int sliceH = outSliceH;
+    boolean semiPlanar = (outColorFmt == 21 || outColorFmt == 2141391872 || outColorFmt == 0x7F000100);
+    int uvW = stride >> 1;
+    int uvH = h >> 1;
     int yPlaneSize = stride * sliceH;
-    final boolean semiPlanar = (outColorFmt == 21 || outColorFmt == 2141391872 || outColorFmt == 0x7F000100);
-    final int uvStride = semiPlanar ? stride : (stride >> 1);
-    int uPlaneSize = uvStride * (sliceH >> 1);
+    int uPlaneSize = (semiPlanar ? stride : uvW) * (sliceH >> 1);
     if (yPlaneSize + (semiPlanar ? (stride * (sliceH >> 1)) : (uPlaneSize * 2)) > size) {
       sliceH = h;
       yPlaneSize = stride * sliceH;
-      uPlaneSize = uvStride * (sliceH >> 1);
+      uPlaneSize = (semiPlanar ? stride : uvW) * (sliceH >> 1);
     }
-    final int uBase = yPlaneSize;
-    final int vBase = yPlaneSize + uPlaneSize;
-    if (vBase + (semiPlanar ? 0 : uPlaneSize) > size) return;
-
-    final byte[] yuv = yuvTmp;
-    final short[] out = rgb565Shorts;
-    final int hEven = h & ~1;
-    final int mid = (hEven >> 1) & ~1;
-
-    // Split top & bottom halves across 2 Tegra 3 cores.
-    final CountDownLatch latch = new CountDownLatch(1);
-    yuvWorker.execute(new Runnable() {
-      @Override
-      public void run() {
-        try {
-          convertBand(yuv, out, w, stride, uvStride, uBase, vBase, semiPlanar, 0, mid);
-        } finally {
-          latch.countDown();
-        }
-      }
-    });
-    convertBand(yuv, out, w, stride, uvStride, uBase, vBase, semiPlanar, mid, hEven);
-    try { latch.await(); } catch (InterruptedException ignored) {}
-
-    synchronized (frameLayer.bitmapLock) {
-      if (h264Bitmap == null || h264Bitmap.getWidth() != w || h264Bitmap.getHeight() != h) {
-        if (h264Bitmap != null) h264Bitmap.recycle();
-        h264Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
-      }
-      rgb565Buf.position(0);
-      h264Bitmap.copyPixelsFromBuffer(rgb565Buf);
-      frameLayer.setSharedBitmap(h264Bitmap);
+    int yBytes = stride * h;
+    int uBase = yPlaneSize;
+    int vBase = yPlaneSize + uPlaneSize;
+    int uvBytes = (semiPlanar ? stride : uvW) * uvH;
+    if (semiPlanar) {
+      if (uBase + uvBytes > size) return;
+    } else {
+      if (vBase + uvBytes > size) return;
     }
-    frameLayer.postInvalidate();
 
-    statsYuvNs += (System.nanoTime() - t0);
-    statsWindowFrames++;
-    long nowMs = System.currentTimeMillis();
-    if (nowMs - statsWindowStartMs >= 5000 && statsWindowFrames > 0) {
-      float fps = statsWindowFrames * 1000f / (nowMs - statsWindowStartMs);
-      float avgMs = (statsYuvNs / 1e6f) / statsWindowFrames;
-      Xlog.log(String.format("aaroad: cstream H264 %.1f fps (yuv %.1f ms/frame)", fps, avgMs));
-      statsWindowStartMs = nowMs;
-      statsWindowFrames = 0;
-      statsYuvNs = 0;
-    }
+    glView.updateYuv(yuvTmp, w, h, stride, semiPlanar, yBytes, uBase, vBase, uvBytes);
   }
 
   private int drainOutputsOnCodecThread() {
@@ -570,7 +443,6 @@ final class ClusterStreamView extends FrameLayout {
     int latestOffset = 0;
     int latestSize = 0;
     try {
-      // Drain all ready outputs; if multiple frames queued, skip older ones and convert only the latest.
       while (decoder == c) {
         int outIdx = c.dequeueOutputBuffer(drainInfo, 0);
         if (outIdx >= 0) {
@@ -591,9 +463,9 @@ final class ClusterStreamView extends FrameLayout {
       }
       if (latestIdx >= 0) {
         if (latestSize > 0 && outputBuffers != null && latestIdx < outputBuffers.length) {
-          renderYuvBuffer(outputBuffers[latestIdx], latestOffset, latestSize);
+          submitYuvToGpu(outputBuffers[latestIdx], latestOffset, latestSize);
           renderedFrames++;
-          if (renderedFrames == 1) Xlog.log("aaroad: cstream H264 fast-LUT RGB565 first frame rendered!");
+          if (renderedFrames == 1) Xlog.log("aaroad: cstream H264 GLES2 first frame submitted to GPU!");
         }
         c.releaseOutputBuffer(latestIdx, false);
       }
@@ -622,21 +494,285 @@ final class ClusterStreamView extends FrameLayout {
     try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
   }
 
+  // OpenGL ES 2.0 YUV420P (I420) / NV12 hardware GPU renderer (strict GLSL ES 1.00 mediump for Tegra 3).
+  private static final class YuvGlView extends GLSurfaceView implements GLSurfaceView.Renderer {
+    private static final String VS =
+        "precision mediump float;\n" +
+        "attribute vec2 aPos;\n" +
+        "attribute vec2 aTex;\n" +
+        "uniform float uScaleX;\n" +
+        "varying vec2 vTex;\n" +
+        "void main() {\n" +
+        "  gl_Position = vec4(aPos, 0.0, 1.0);\n" +
+        "  vTex = vec2(aTex.x * uScaleX, aTex.y);\n" +
+        "}\n";
+
+    private static final String FS =
+        "precision mediump float;\n" +
+        "uniform sampler2D sY;\n" +
+        "uniform sampler2D sU;\n" +
+        "uniform sampler2D sV;\n" +
+        "uniform float uSemiPlanar;\n" +
+        "varying vec2 vTex;\n" +
+        "void main() {\n" +
+        "  float y = (texture2D(sY, vTex).r - 0.062745) * 1.16438;\n" +
+        "  vec2 uv;\n" +
+        "  if (uSemiPlanar > 0.5) {\n" +
+        "    vec4 c = texture2D(sU, vTex);\n" +
+        "    uv = vec2(c.r, c.a) - 0.5;\n" +
+        "  } else {\n" +
+        "    uv = vec2(texture2D(sU, vTex).r, texture2D(sV, vTex).r) - 0.5;\n" +
+        "  }\n" +
+        "  float r = y + 1.59603 * uv.y;\n" +
+        "  float g = y - 0.39176 * uv.x - 0.81297 * uv.y;\n" +
+        "  float b = y + 2.01723 * uv.x;\n" +
+        "  gl_FragColor = vec4(clamp(vec3(r, g, b), 0.0, 1.0), 1.0);\n" +
+        "}\n";
+
+    private static final float[] QUAD = {
+        -1f,  1f, 0f, 0f,
+        -1f, -1f, 0f, 1f,
+         1f,  1f, 1f, 0f,
+         1f, -1f, 1f, 1f,
+    };
+
+    private final Object frameLock = new Object();
+    private final FloatBuffer quadBuf;
+    private ByteBuffer yBuf, uBuf, vBuf;
+    private int frameW, frameH, frameStride;
+    private boolean frameSemiPlanar;
+    private boolean frameDirty;
+
+    private int prog;
+    private int aPosLoc, aTexLoc, uScaleXLoc, uSemiLoc, sYLoc, sULoc, sVLoc;
+    private final int[] texIds = new int[3];
+    private int texStride, texH;
+    private boolean texSemiPlanar;
+
+    private long glWindowStartMs;
+    private long glWindowFrames;
+    private long glDrawNs;
+
+    YuvGlView(Context ctx) {
+      super(ctx);
+      quadBuf = ByteBuffer.allocateDirect(QUAD.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+      quadBuf.put(QUAD).position(0);
+      setEGLContextClientVersion(2);
+      setRenderer(this);
+      setRenderMode(RENDERMODE_WHEN_DIRTY);
+    }
+
+    void updateYuv(byte[] src, int w, int h, int stride, boolean semiPlanar,
+                   int yBytes, int uBase, int vBase, int uvBytes) {
+      synchronized (frameLock) {
+        if (yBuf == null || yBuf.capacity() < yBytes) {
+          yBuf = ByteBuffer.allocateDirect(yBytes);
+        }
+        yBuf.clear();
+        yBuf.put(src, 0, yBytes);
+        yBuf.flip();
+
+        if (uBuf == null || uBuf.capacity() < uvBytes) {
+          uBuf = ByteBuffer.allocateDirect(uvBytes);
+        }
+        uBuf.clear();
+        uBuf.put(src, uBase, uvBytes);
+        uBuf.flip();
+
+        if (!semiPlanar) {
+          if (vBuf == null || vBuf.capacity() < uvBytes) {
+            vBuf = ByteBuffer.allocateDirect(uvBytes);
+          }
+          vBuf.clear();
+          vBuf.put(src, vBase, uvBytes);
+          vBuf.flip();
+        }
+
+        frameW = w;
+        frameH = h;
+        frameStride = stride;
+        frameSemiPlanar = semiPlanar;
+        frameDirty = true;
+      }
+      requestRender();
+    }
+
+    @Override
+    public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+      GLES20.glClearColor(0f, 0f, 0f, 1f);
+      GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1);
+
+      int vs = compileShader(GLES20.GL_VERTEX_SHADER, VS);
+      int fs = compileShader(GLES20.GL_FRAGMENT_SHADER, FS);
+      prog = GLES20.glCreateProgram();
+      GLES20.glAttachShader(prog, vs);
+      GLES20.glAttachShader(prog, fs);
+      GLES20.glLinkProgram(prog);
+      int[] linkStatus = new int[1];
+      GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, linkStatus, 0);
+      if (linkStatus[0] == 0) {
+        Xlog.log("aaroad: cstream GLES link FAILED: " + GLES20.glGetProgramInfoLog(prog));
+        GLES20.glDeleteProgram(prog);
+        prog = 0;
+        return;
+      }
+      GLES20.glDeleteShader(vs);
+      GLES20.glDeleteShader(fs);
+
+      aPosLoc = GLES20.glGetAttribLocation(prog, "aPos");
+      aTexLoc = GLES20.glGetAttribLocation(prog, "aTex");
+      uScaleXLoc = GLES20.glGetUniformLocation(prog, "uScaleX");
+      uSemiLoc = GLES20.glGetUniformLocation(prog, "uSemiPlanar");
+      sYLoc = GLES20.glGetUniformLocation(prog, "sY");
+      sULoc = GLES20.glGetUniformLocation(prog, "sU");
+      sVLoc = GLES20.glGetUniformLocation(prog, "sV");
+
+      GLES20.glGenTextures(3, texIds, 0);
+      for (int i = 0; i < 3; i++) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[i]);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+      }
+      texStride = 0;
+      texH = 0;
+      glWindowStartMs = System.currentTimeMillis();
+      glWindowFrames = 0;
+      glDrawNs = 0;
+      Xlog.log("aaroad: cstream GLES2 YUV shader linked OK (" + GLES20.glGetString(GLES20.GL_RENDERER) + ")");
+    }
+
+    @Override
+    public void onSurfaceChanged(GL10 gl, int width, int height) {
+      GLES20.glViewport(0, 0, width, height);
+    }
+
+    @Override
+    public void onDrawFrame(GL10 gl) {
+      if (prog == 0) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        return;
+      }
+      long t0 = System.nanoTime();
+      int w, h, stride;
+      boolean semi;
+      synchronized (frameLock) {
+        if (yBuf == null || frameW <= 0 || frameH <= 0) {
+          GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+          return;
+        }
+        w = frameW;
+        h = frameH;
+        stride = frameStride;
+        semi = frameSemiPlanar;
+        if (frameDirty) {
+          boolean realloc = (stride != texStride || h != texH || semi != texSemiPlanar);
+          int uvW = stride >> 1;
+          int uvH = h >> 1;
+
+          GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+          GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0]);
+          yBuf.position(0);
+          if (realloc) {
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, stride, h, 0,
+                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, yBuf);
+          } else {
+            GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, stride, h,
+                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, yBuf);
+          }
+
+          GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+          GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[1]);
+          uBuf.position(0);
+          int uFmt = semi ? GLES20.GL_LUMINANCE_ALPHA : GLES20.GL_LUMINANCE;
+          if (realloc) {
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, uFmt, uvW, uvH, 0,
+                uFmt, GLES20.GL_UNSIGNED_BYTE, uBuf);
+          } else {
+            GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, uvW, uvH,
+                uFmt, GLES20.GL_UNSIGNED_BYTE, uBuf);
+          }
+
+          if (!semi && vBuf != null) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[2]);
+            vBuf.position(0);
+            if (realloc) {
+              GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, uvW, uvH, 0,
+                  GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, vBuf);
+            } else {
+              GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, uvW, uvH,
+                  GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, vBuf);
+            }
+          }
+
+          texStride = stride;
+          texH = h;
+          texSemiPlanar = semi;
+          frameDirty = false;
+        }
+      }
+
+      GLES20.glUseProgram(prog);
+      GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0]);
+      GLES20.glUniform1i(sYLoc, 0);
+      GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[1]);
+      GLES20.glUniform1i(sULoc, 1);
+      GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[2]);
+      GLES20.glUniform1i(sVLoc, 2);
+
+      GLES20.glUniform1f(uScaleXLoc, (float) w / (float) stride);
+      GLES20.glUniform1f(uSemiLoc, semi ? 1.0f : 0.0f);
+
+      quadBuf.position(0);
+      GLES20.glEnableVertexAttribArray(aPosLoc);
+      GLES20.glVertexAttribPointer(aPosLoc, 2, GLES20.GL_FLOAT, false, 16, quadBuf);
+      quadBuf.position(2);
+      GLES20.glEnableVertexAttribArray(aTexLoc);
+      GLES20.glVertexAttribPointer(aTexLoc, 2, GLES20.GL_FLOAT, false, 16, quadBuf);
+
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+      GLES20.glDisableVertexAttribArray(aPosLoc);
+      GLES20.glDisableVertexAttribArray(aTexLoc);
+
+      glDrawNs += (System.nanoTime() - t0);
+      glWindowFrames++;
+      long nowMs = System.currentTimeMillis();
+      if (nowMs - glWindowStartMs >= 5000 && glWindowFrames > 0) {
+        float fps = glWindowFrames * 1000f / (nowMs - glWindowStartMs);
+        float avgMs = (glDrawNs / 1e6f) / glWindowFrames;
+        Xlog.log(String.format("aaroad: cstream GLES2 %.1f fps (gl %.1f ms/frame)", fps, avgMs));
+        glWindowStartMs = nowMs;
+        glWindowFrames = 0;
+        glDrawNs = 0;
+      }
+    }
+
+    private static int compileShader(int type, String src) {
+      int s = GLES20.glCreateShader(type);
+      GLES20.glShaderSource(s, src);
+      GLES20.glCompileShader(s);
+      int[] ok = new int[1];
+      GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0);
+      if (ok[0] == 0) {
+        Xlog.log("aaroad: cstream GLES shader compile FAILED: " + GLES20.glGetShaderInfoLog(s));
+      }
+      return s;
+    }
+  }
+
   private static final class FrameLayer extends View {
-    final Object bitmapLock = new Object();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Rect srcRect = new Rect();
     private final Rect dstRect = new Rect();
-    private Bitmap sharedH264;
     private volatile Bitmap jpegBmp;
 
     FrameLayer(Context ctx) { super(ctx); }
-
-    void setSharedBitmap(Bitmap bmp) {
-      sharedH264 = bmp;
-      jpegBmp = null;
-    }
 
     void postJpegBitmap(final Bitmap bmp) {
       ui.post(new Runnable() {
@@ -661,23 +797,14 @@ final class ClusterStreamView extends FrameLayout {
       canvas.drawColor(Color.BLACK);
       Bitmap j = jpegBmp;
       if (j != null && !j.isRecycled()) {
-        drawScaled(canvas, j);
-        return;
-      }
-      synchronized (bitmapLock) {
-        if (sharedH264 != null && !sharedH264.isRecycled()) {
-          drawScaled(canvas, sharedH264);
+        int vw = getWidth(), vh = getHeight();
+        int bw = j.getWidth(), bh = j.getHeight();
+        if (vw > 0 && vh > 0 && bw > 0 && bh > 0) {
+          srcRect.set(0, 0, bw, bh);
+          dstRect.set(0, 0, vw, vh);
+          canvas.drawBitmap(j, srcRect, dstRect, paint);
         }
       }
-    }
-
-    private void drawScaled(Canvas canvas, Bitmap bmp) {
-      int vw = getWidth(), vh = getHeight();
-      int bw = bmp.getWidth(), bh = bmp.getHeight();
-      if (vw <= 0 || vh <= 0 || bw <= 0 || bh <= 0) return;
-      srcRect.set(0, 0, bw, bh);
-      dstRect.set(0, 0, vw, vh);
-      canvas.drawBitmap(bmp, srcRect, dstRect, paint);
     }
   }
 }
