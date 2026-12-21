@@ -5,7 +5,9 @@ if ! javac -version >/dev/null 2>&1 && [ -x /opt/homebrew/opt/openjdk@17/bin/jav
   export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
   export PATH="/opt/homebrew/opt/openjdk@17/bin:$PATH"
 fi
-SDK=${SDK:-$HOME/Library/Android/sdk}; BT=$SDK/build-tools/34.0.0; AJ=$SDK/platforms/android-17/android.jar
+SDK=${SDK:-$HOME/Library/Android/sdk}
+BT="${BT:-$( (ls -d "$SDK"/build-tools/34.0.0 "$SDK"/build-tools/* 2>/dev/null || true) | head -n 1)}"
+AJ="${AJ:-$( (ls -d "$SDK"/platforms/android-17/android.jar "$SDK"/platforms/android-*/android.jar 2>/dev/null || true) | head -n 1)}"
 export PATH="$BT:$PATH"
 rm -rf out; mkdir -p out/classes out/dex
 javac -source 8 -target 8 -bootclasspath "$AJ" -d out/classes $(find src -name '*.java') > out/javac.log 2>&1 \

@@ -39,7 +39,21 @@ public class SwitchActivity extends Activity {
   private Button phoneBtn;
   private Button starBtn;
   private final Handler ui = new Handler(Looper.getMainLooper());
-  private final AtomicBoolean busy = new AtomicBoolean();
+  private static final AtomicBoolean busy = new AtomicBoolean();
+
+  interface StatusSink {
+    void onStatus(String msg);
+  }
+
+  static final class SwitchResult {
+    final int httpCode;
+    final String message;
+
+    SwitchResult(int httpCode, String message) {
+      this.httpCode = httpCode;
+      this.message = message;
+    }
+  }
 
   private static final String PREF_COMMA = "comma_bt";
 
@@ -83,9 +97,50 @@ public class SwitchActivity extends Activity {
     }
   }
 
-  private String phoneAddr() {
-    String a = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_PHONE, "");
+  private static String phoneAddr(Context c) {
+    String a = c.getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_PHONE, "");
     return a.length() == 17 ? a : null;
+  }
+
+  static String statusText(Context c) {
+    String phone = phoneAddr(c);
+    String commaIp = WaaService.commaIpOnAp();
+    return "ok=1\n"
+        + "kill=" + (new File(KILL_FILE).exists() ? "1" : "0") + "\n"
+        + "phone=" + (phone != null ? WaaService.maskMac(phone) : "none") + "\n"
+        + "comma_ip=" + (commaIp != null ? commaIp : "none") + "\n"
+        + "busy=" + (busy.get() ? "1" : "0") + "\n";
+  }
+
+  static SwitchResult runSwitch(Context c, boolean toPhone, StatusSink sink) {
+    if (new File(KILL_FILE).exists()) {
+      String msg = "Switching is switched off (waa_no_switch file present).";
+      emit(sink, msg);
+      return new SwitchResult(503, msg);
+    }
+    String phone = phoneAddr(c);
+    if (toPhone && phone == null) {
+      String msg = "Connect your phone once from the HU menu first.";
+      emit(sink, msg);
+      return new SwitchResult(412, msg);
+    }
+    if (!busy.compareAndSet(false, true)) {
+      return new SwitchResult(409, "Switch already in progress.");
+    }
+    try {
+      return toPhone ? toPhone(phone, sink) : toStarPort(phone, sink);
+    } catch (Throwable t) {
+      String msg = "Failed: " + t;
+      emit(sink, msg);
+      return new SwitchResult(500, msg);
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  private static void emit(StatusSink sink, String s) {
+    WaaService.logI("waa: switch: " + s);
+    if (sink != null) sink.onStatus(s);
   }
 
   @Override
@@ -124,7 +179,7 @@ public class SwitchActivity extends Activity {
     phoneBtn.setEnabled(!off);
     starBtn.setEnabled(!off);
     if (off) status.setText("Switching is switched off (waa_no_switch file present).");
-    else if (phoneAddr() == null) status.setText("Connect your phone once from the HU menu first.");
+    else if (phoneAddr(this) == null) status.setText("Connect your phone once from the HU menu first.");
     else status.setText("Pick a source.");
   }
 
@@ -135,28 +190,22 @@ public class SwitchActivity extends Activity {
     return x;
   }
 
-  private void say(final String s) {
-    ui.post(new Runnable() {
-      @Override public void run() { status.setText(s); }
-    });
-    WaaService.logI("waa: switch: " + s);
-  }
-
   private void start(final boolean toPhone) {
-    if (new File(KILL_FILE).exists()) { say("Switching is switched off (waa_no_switch file present)."); return; }
-    final String phone = phoneAddr();
-    if (toPhone && phone == null) { say("Connect your phone once from the HU menu first."); return; }
-    if (!busy.compareAndSet(false, true)) return;
+    if (busy.get()) return;
     phoneBtn.setEnabled(false);
     starBtn.setEnabled(false);
+    final StatusSink sink = new StatusSink() {
+      @Override public void onStatus(final String s) {
+        ui.post(new Runnable() {
+          @Override public void run() { status.setText(s); }
+        });
+      }
+    };
     new Thread(new Runnable() {
       @Override public void run() {
         try {
-          if (toPhone) toPhone(phone); else toStarPort(phone);
-        } catch (Throwable t) {
-          say("Failed: " + t);
+          runSwitch(SwitchActivity.this, toPhone, sink);
         } finally {
-          busy.set(false);
           ui.post(new Runnable() {
             @Override public void run() {
               boolean off = new File(KILL_FILE).exists();
@@ -169,42 +218,71 @@ public class SwitchActivity extends Activity {
     }, "waa-switch").start();
   }
 
-  private void toPhone(String phone) throws Exception {
+  private static SwitchResult toPhone(String phone, StatusSink sink) throws Exception {
     String hu = BluetoothAdapter.getDefaultAdapter() != null
         ? BluetoothAdapter.getDefaultAdapter().getAddress() : null;
-    if (hu == null) { say("Phone: this unit's Bluetooth address is unavailable."); return; }
+    if (hu == null) {
+      String msg = "Phone: this unit's Bluetooth address is unavailable.";
+      emit(sink, msg);
+      return new SwitchResult(500, msg);
+    }
     String ip = WaaService.commaIpOnAp();
     if (ip == null) {
-      say("Phone: comma not found on the hotspot; skipping its disconnect.");
+      emit(sink, "Phone: comma not found on the hotspot; skipping its disconnect.");
     } else {
-      say("Phone: asking the comma to let go of Bluetooth...");
+      emit(sink, "Phone: asking the comma to let go of Bluetooth...");
       String cookie = session(ip);
-      if (cookie == null) { say("Phone: comma session failed."); return; }
+      if (cookie == null) {
+        String msg = "Phone: comma session failed.";
+        emit(sink, msg);
+        return new SwitchResult(502, msg);
+      }
       String[] r = post(ip, "/api/bluetooth/action", cookie,
           "{\"operation\":\"disconnect\",\"address\":\"" + hu.toUpperCase(java.util.Locale.US) + "\"}");
-      if (!"200".equals(r[0])) { say("Phone: comma refused (" + r[0] + "): " + r[1]); return; }
-      say("Phone: comma disconnected. Waiting 3 s...");
+      if (!"200".equals(r[0])) {
+        String msg = "Phone: comma refused (" + r[0] + "): " + r[1];
+        emit(sink, msg);
+        return new SwitchResult(502, msg);
+      }
+      emit(sink, "Phone: comma disconnected. Waiting 3 s...");
       Thread.sleep(3000);
     }
-    say("Phone: connecting your phone...");
-    say("Phone: " + switchCmd("CONNECT " + phone));
+    emit(sink, "Phone: connecting your phone...");
+    String res = switchCmd("CONNECT " + phone);
+    String msg = "Phone: " + res;
+    emit(sink, msg);
+    return new SwitchResult(res.startsWith("ok") ? 200 : 502, msg);
   }
 
-  private void toStarPort(String phone) throws Exception {
+  private static SwitchResult toStarPort(String phone, StatusSink sink) throws Exception {
     if (phone == null) {
-      say("StarPort: no phone remembered, skipping the phone drop.");
+      emit(sink, "StarPort: no phone remembered, skipping the phone drop.");
     } else {
-      say("StarPort: dropping the phone's Bluetooth...");
-      say("StarPort: " + switchCmd("DROP " + phone));
+      emit(sink, "StarPort: dropping the phone's Bluetooth...");
+      emit(sink, "StarPort: " + switchCmd("DROP " + phone));
       Thread.sleep(2000);
     }
     String ip = WaaService.commaIpOnAp();
-    if (ip == null) { say("StarPort: comma not found on the hotspot."); return; }
+    if (ip == null) {
+      String msg = "StarPort: comma not found on the hotspot.";
+      emit(sink, msg);
+      return new SwitchResult(502, msg);
+    }
     String cookie = session(ip);
-    if (cookie == null) { say("StarPort: comma session failed."); return; }
+    if (cookie == null) {
+      String msg = "StarPort: comma session failed.";
+      emit(sink, msg);
+      return new SwitchResult(502, msg);
+    }
     String[] r = post(ip, "/api/starport/control", cookie, "{\"action\":\"start\"}");
-    if ("200".equals(r[0])) say("StarPort: started.");
-    else say("StarPort: comma refused (" + r[0] + "): " + r[1]);
+    if ("200".equals(r[0])) {
+      String msg = "StarPort: started.";
+      emit(sink, msg);
+      return new SwitchResult(200, msg);
+    }
+    String msg = "StarPort: comma refused (" + r[0] + "): " + r[1];
+    emit(sink, msg);
+    return new SwitchResult(502, msg);
   }
 
   // One command to aaroad inside the AA app; the reply is a single line.

@@ -14,17 +14,17 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.util.Locale;
 
 /**
  * Projection Source switcher between Phone (Android Auto) and comma (StarPort).
- * Uses the exact same comma Galaxy HTTP API (:8082) contract as waa_bridge SwitchActivity:
- *   GET  /api/auth/session      -> galaxy_session cookie
- *   POST /api/starport/control  -> {"action":"start"}
- *   POST /api/bluetooth/action  -> {"operation":"disconnect","address":"<HU_BT_MAC>"}
+ * Talks to waa_bridge's HU HTTP switch endpoint (default 192.168.77.1:5289) so
+ * both the Civic HU Bluetooth HFP/A2DP handoff and the comma Galaxy API (:8082)
+ * run in one atomic sequence on the head unit:
+ *   GET  /switch              -> status (kill, phone, comma_ip, busy)
+ *   POST /switch?to=phone     -> comma BT disconnect + HU HFP connect
+ *   POST /switch?to=starport  -> HU BT drop + comma StarPort start
  */
 final class SourceTab {
   interface Listener {
@@ -32,9 +32,8 @@ final class SourceTab {
   }
 
   private static final String PREFS = "clustercast";
-  private static final int GALAXY_PORT = 8082;
-  private static final String DEFAULT_TAILSCALE = "100.112.167.48";
-  private static final String DEFAULT_HOTSPOT = "192.168.77.2";
+  private static final String DEFAULT_HU_SWITCH = "192.168.77.1:5289";
+  private static final String DHU_SWITCH = "10.0.2.2:5289";
 
   private final Activity act;
   private final Listener listener;
@@ -43,7 +42,7 @@ final class SourceTab {
   private boolean starPortMode;
   private LinearLayout aaCard, spCard;
   private TextView aaStateTv, spStateTv, aaTitleTv, spTitleTv;
-  private EditText commaIpEt, huBtEt;
+  private EditText huSwitchEt;
   private TextView statusTv, pingBadge;
   private Button switchBtn;
 
@@ -55,8 +54,7 @@ final class SourceTab {
   View build() {
     SharedPreferences sp = act.getSharedPreferences(PREFS, Activity.MODE_PRIVATE);
     starPortMode = sp.getBoolean("source_starport", false);
-    String savedIp = sp.getString("comma_ip", DEFAULT_TAILSCALE);
-    String savedHuBt = sp.getString("hu_bt_mac", "");
+    String savedEndpoint = sp.getString("hu_switch_endpoint", DEFAULT_HU_SWITCH);
 
     LinearLayout root = new LinearLayout(act);
     root.setOrientation(LinearLayout.VERTICAL);
@@ -68,7 +66,7 @@ final class SourceTab {
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     pairLp.setMargins(0, 0, 0, UiKit.dp(act, 12));
 
-    aaCard = makeModeCard("Android Auto", "Wireless Phone · Cielo", false);
+    aaCard = makeModeCard("Android Auto", "Wireless Phone · Cielo");
     aaTitleTv = (TextView) aaCard.getChildAt(0);
     aaStateTv = (TextView) aaCard.getChildAt(2);
     aaCard.setOnClickListener(new View.OnClickListener() {
@@ -76,7 +74,7 @@ final class SourceTab {
     });
     pair.addView(aaCard, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-    spCard = makeModeCard("StarPort", "comma Projection · HUD", true);
+    spCard = makeModeCard("StarPort", "comma Projection · HUD");
     spTitleTv = (TextView) spCard.getChildAt(0);
     spStateTv = (TextView) spCard.getChildAt(2);
     spCard.setOnClickListener(new View.OnClickListener() {
@@ -97,31 +95,31 @@ final class SourceTab {
     sbLp.setMargins(0, 0, 0, UiKit.dp(act, 12));
     root.addView(switchBtn, sbLp);
 
-    // Comma endpoint card
+    // Civic HU waa_bridge endpoint card
     LinearLayout cfg = UiKit.makeCard(act, 24, UiKit.CARD_BG, UiKit.HAIRLINE);
     LinearLayout cfgHead = new LinearLayout(act);
     cfgHead.setOrientation(LinearLayout.HORIZONTAL);
     cfgHead.setGravity(Gravity.CENTER_VERTICAL);
-    cfgHead.addView(UiKit.makeText(act, "comma Galaxy API (:8082)", 15, UiKit.TEXT_MAIN, true),
+    cfgHead.addView(UiKit.makeText(act, "Civic HU Switch Bridge (:5289)", 15, UiKit.TEXT_MAIN, true),
         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     pingBadge = UiKit.makeBadge(act, "Unchecked", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MUTED);
     cfgHead.addView(pingBadge);
     cfg.addView(cfgHead);
 
-    TextView ipLbl = UiKit.makeText(act, "comma IP Address", 12, UiKit.TEXT_MUTED, false);
-    ipLbl.setPadding(0, UiKit.dp(act, 10), 0, UiKit.dp(act, 5));
-    cfg.addView(ipLbl);
+    TextView epLbl = UiKit.makeText(act, "Head Unit Switch Endpoint (host:port)", 12, UiKit.TEXT_MUTED, false);
+    epLbl.setPadding(0, UiKit.dp(act, 10), 0, UiKit.dp(act, 5));
+    cfg.addView(epLbl);
 
     LinearLayout ipRow = new LinearLayout(act);
     ipRow.setOrientation(LinearLayout.HORIZONTAL);
     ipRow.setGravity(Gravity.CENTER_VERTICAL);
-    commaIpEt = UiKit.makeField(act, savedIp, DEFAULT_TAILSCALE);
-    ipRow.addView(commaIpEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    huSwitchEt = UiKit.makeField(act, savedEndpoint, DEFAULT_HU_SWITCH);
+    ipRow.addView(huSwitchEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
     Button pingBtn = UiKit.makeButton(act, "Check", UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK, 18);
     pingBtn.setPadding(UiKit.dp(act, 16), UiKit.dp(act, 11), UiKit.dp(act, 16), UiKit.dp(act, 11));
     pingBtn.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { checkComma(); }
+      @Override public void onClick(View v) { checkBridge(); }
     });
     LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -132,34 +130,28 @@ final class SourceTab {
     LinearLayout quickRow = new LinearLayout(act);
     quickRow.setOrientation(LinearLayout.HORIZONTAL);
     quickRow.setPadding(0, UiKit.dp(act, 8), 0, 0);
-    TextView qTail = UiKit.makeChip(act, "Tailscale · " + DEFAULT_TAILSCALE);
-    qTail.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { commaIpEt.setText(DEFAULT_TAILSCALE); savePrefs(); }
+    TextView qHu = UiKit.makeChip(act, "Civic HU · " + DEFAULT_HU_SWITCH);
+    qHu.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { huSwitchEt.setText(DEFAULT_HU_SWITCH); savePrefs(); }
     });
-    quickRow.addView(qTail);
+    quickRow.addView(qHu);
 
-    TextView qHot = UiKit.makeChip(act, "Hotspot · " + DEFAULT_HOTSPOT);
-    qHot.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { commaIpEt.setText(DEFAULT_HOTSPOT); savePrefs(); }
+    TextView qDhu = UiKit.makeChip(act, "Mac DHU · " + DHU_SWITCH);
+    qDhu.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { huSwitchEt.setText(DHU_SWITCH); savePrefs(); }
     });
     LinearLayout.LayoutParams qhLp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     qhLp.setMargins(UiKit.dp(act, 8), 0, 0, 0);
-    quickRow.addView(qHot, qhLp);
+    quickRow.addView(qDhu, qhLp);
     cfg.addView(quickRow);
-
-    TextView btLbl = UiKit.makeText(act, "Civic HU Bluetooth MAC (optional, for AA handoff)", 12, UiKit.TEXT_MUTED, false);
-    btLbl.setPadding(0, UiKit.dp(act, 12), 0, UiKit.dp(act, 5));
-    cfg.addView(btLbl);
-    huBtEt = UiKit.makeField(act, savedHuBt, "AA:BB:CC:DD:EE:FF");
-    cfg.addView(huBtEt);
 
     root.addView(cfg);
 
     // Status card
     LinearLayout stCard = UiKit.makeCard(act, 20, UiKit.CARD_ELEV, UiKit.HAIRLINE);
     statusTv = UiKit.makeText(act,
-        "Pick Android Auto or StarPort, then tap the switch button above. HFP reconnect runs locally on the Civic HU via AA Source.",
+        "One-tap full handoff: waa_bridge runs both the Civic HU Bluetooth HFP/A2DP switch and the comma StarPort API.",
         12, UiKit.TEXT_MUTED, false);
     stCard.addView(statusTv);
     root.addView(stCard);
@@ -181,7 +173,6 @@ final class SourceTab {
     act.getSharedPreferences(PREFS, Activity.MODE_PRIVATE).edit()
         .putBoolean("source_starport", starPort).apply();
 
-    // Update AA card
     boolean aaOn = !starPort;
     aaCard.setBackground(UiKit.rippleRect(
         aaOn ? UiKit.AA_TONAL : UiKit.CARD_BG,
@@ -191,7 +182,6 @@ final class SourceTab {
     aaStateTv.setText(aaOn ? "SELECTED" : "TAP TO PICK");
     aaStateTv.setTextColor(aaOn ? UiKit.AA_FILL : UiKit.TEXT_MUTED);
 
-    // Update StarPort card
     spCard.setBackground(UiKit.rippleRect(
         starPort ? UiKit.SP_TONAL : UiKit.CARD_BG,
         starPort ? UiKit.SP_FILL : UiKit.HAIRLINE,
@@ -200,7 +190,6 @@ final class SourceTab {
     spStateTv.setText(starPort ? "SELECTED" : "TAP TO PICK");
     spStateTv.setTextColor(starPort ? UiKit.SP_FILL : UiKit.TEXT_MUTED);
 
-    // Update CTA button
     int fill = UiKit.accentFill(starPort);
     int onFill = UiKit.accentOnFill(starPort);
     int stroke = UiKit.accentStroke(starPort);
@@ -211,7 +200,7 @@ final class SourceTab {
     if (notify && listener != null) listener.onModeChanged(starPort);
   }
 
-  private LinearLayout makeModeCard(String title, String sub, boolean isSp) {
+  private LinearLayout makeModeCard(String title, String sub) {
     LinearLayout c = new LinearLayout(act);
     c.setOrientation(LinearLayout.VERTICAL);
     c.setPadding(UiKit.dp(act, 14), UiKit.dp(act, 16), UiKit.dp(act, 14), UiKit.dp(act, 14));
@@ -228,78 +217,59 @@ final class SourceTab {
 
   private void savePrefs() {
     act.getSharedPreferences(PREFS, Activity.MODE_PRIVATE).edit()
-        .putString("comma_ip", commaIpEt.getText().toString().trim())
-        .putString("hu_bt_mac", huBtEt.getText().toString().trim())
+        .putString("hu_switch_endpoint", huSwitchEt.getText().toString().trim())
         .apply();
   }
 
-  private void checkComma() {
+  private String endpointUrl(String path) {
+    String ep = huSwitchEt.getText().toString().trim();
+    if (ep.isEmpty()) ep = DEFAULT_HU_SWITCH;
+    if (!ep.startsWith("http://") && !ep.startsWith("https://")) ep = "http://" + ep;
+    return ep + path;
+  }
+
+  private void checkBridge() {
     savePrefs();
-    final String ip = commaIpEt.getText().toString().trim();
-    if (ip.isEmpty()) { setStatus("Enter comma IP first.", true); return; }
-    setStatus("Checking comma at " + ip + ":" + GALAXY_PORT + "...", false);
+    final String url = endpointUrl("/switch");
+    setStatus("Checking Civic HU bridge at " + url + "...", false);
     new Thread(new Runnable() {
       @Override public void run() {
-        final String cookie = session(ip);
+        final String[] r = request("GET", url, 4000);
         ui.post(new Runnable() {
           @Override public void run() {
-            if (cookie != null) {
+            if ("200".equals(r[0])) {
               pingBadge.setText("ONLINE");
               pingBadge.setBackground(UiKit.strokedRect(UiKit.AA_TONAL, UiKit.AA_STROKE, UiKit.dp(act, 1), UiKit.dp(act, 999)));
               pingBadge.setTextColor(UiKit.AA_FILL);
-              setStatus("comma reachable on port " + GALAXY_PORT + " (session ok).", false);
+              String summary = r[1].replace('\n', ' ').trim();
+              setStatus("HU bridge online (" + summary + ").", false);
             } else {
               pingBadge.setText("OFFLINE");
               pingBadge.setBackground(UiKit.strokedRect(UiKit.DANGER_TONAL, 0, 0, UiKit.dp(act, 999)));
               pingBadge.setTextColor(UiKit.DANGER_INK);
-              setStatus("comma not reachable at " + ip + ":" + GALAXY_PORT + ".", true);
+              setStatus("HU bridge unreachable (" + r[0] + "): " + r[1], true);
             }
           }
         });
       }
-    }, "cc-comma-ping").start();
+    }, "cc-switch-ping").start();
   }
 
   private void executeSwitch(final boolean toStarPort) {
     savePrefs();
-    final String ip = commaIpEt.getText().toString().trim();
-    final String huMac = huBtEt.getText().toString().trim().toUpperCase(Locale.US);
-    if (ip.isEmpty()) { setStatus("Enter comma IP first.", true); return; }
+    final String target = toStarPort ? "starport" : "phone";
+    final String url = endpointUrl("/switch?to=" + target);
     switchBtn.setEnabled(false);
     setStatus(toStarPort
-        ? "Asking comma to start StarPort..."
-        : "Asking comma to release Bluetooth for Android Auto...", false);
+        ? "Switching HU to StarPort (dropping phone BT + starting comma)..."
+        : "Switching HU to Android Auto (releasing comma BT + connecting phone)...", false);
 
     new Thread(new Runnable() {
       @Override public void run() {
         try {
-          String cookie = session(ip);
-          if (cookie == null) {
-            postStatus("comma session failed (" + ip + ":" + GALAXY_PORT + ").", true);
-            return;
-          }
-          if (toStarPort) {
-            String[] r = post(ip, "/api/starport/control", cookie, "{\"action\":\"start\"}");
-            if ("200".equals(r[0])) {
-              postStatus("StarPort started on comma. If your phone still holds BT, drop it from AA Source on the HU.", false);
-            } else {
-              postStatus("comma refused StarPort (" + r[0] + "): " + r[1], true);
-            }
-          } else {
-            if (!huMac.matches("[0-9A-F]{2}(:[0-9A-F]{2}){5}")) {
-              postStatus("Enter Civic HU BT MAC (AA:BB:CC:DD:EE:FF) so comma can release BT, or switch from AA Source on the HU.", true);
-              return;
-            }
-            String[] r = post(ip, "/api/bluetooth/action", cookie,
-                "{\"operation\":\"disconnect\",\"address\":\"" + huMac + "\"}");
-            if ("200".equals(r[0])) {
-              postStatus("comma disconnected BT from HU. Phone Android Auto can connect now.", false);
-            } else {
-              postStatus("comma refused disconnect (" + r[0] + "): " + r[1], true);
-            }
-          }
-        } catch (Throwable t) {
-          postStatus("Switch failed: " + t.getMessage(), true);
+          String[] r = request("POST", url, 45000);
+          boolean ok = "200".equals(r[0]);
+          postStatus(ok ? r[1] : ("Switch failed (" + r[0] + "): " + r[1]), !ok);
         } finally {
           ui.post(new Runnable() {
             @Override public void run() { switchBtn.setEnabled(true); }
@@ -320,56 +290,26 @@ final class SourceTab {
     statusTv.setTextColor(err ? UiKit.DANGER_INK : UiKit.accentFill(starPortMode));
   }
 
-  private static String session(String ip) {
+  private static String[] request(String method, String urlStr, int readTimeoutMs) {
     HttpURLConnection c = null;
     try {
-      c = open(ip, "/api/auth/session");
-      c.setRequestMethod("GET");
-      if (c.getResponseCode() != 200) return null;
-      for (int i = 0; ; i++) {
-        String k = c.getHeaderFieldKey(i);
-        String v = c.getHeaderField(i);
-        if (k == null && v == null) return null;
-        if (k != null && k.equalsIgnoreCase("Set-Cookie") && v.startsWith("galaxy_session=")) {
-          int e = v.indexOf(';');
-          return e < 0 ? v : v.substring(0, e);
-        }
+      c = (HttpURLConnection) new URL(urlStr).openConnection();
+      c.setRequestMethod(method);
+      c.setConnectTimeout(4000);
+      c.setReadTimeout(readTimeoutMs);
+      if ("POST".equals(method)) {
+        c.setDoOutput(true);
+        c.setFixedLengthStreamingMode(0);
+        c.getOutputStream().close();
       }
-    } catch (Throwable t) {
-      return null;
-    } finally {
-      if (c != null) c.disconnect();
-    }
-  }
-
-  private static String[] post(String ip, String path, String cookie, String json) {
-    HttpURLConnection c = null;
-    try {
-      c = open(ip, path);
-      c.setRequestMethod("POST");
-      c.setRequestProperty("Cookie", cookie);
-      c.setRequestProperty("Content-Type", "application/json");
-      c.setDoOutput(true);
-      byte[] body = json.getBytes("UTF-8");
-      c.setFixedLengthStreamingMode(body.length);
-      OutputStream o = c.getOutputStream();
-      o.write(body);
-      o.close();
       int code = c.getResponseCode();
       InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
       return new String[] {String.valueOf(code), readAll(in)};
     } catch (Throwable t) {
-      return new String[] {"error", String.valueOf(t)};
+      return new String[] {"error", String.valueOf(t.getMessage() != null ? t.getMessage() : t)};
     } finally {
       if (c != null) c.disconnect();
     }
-  }
-
-  private static HttpURLConnection open(String ip, String path) throws Exception {
-    HttpURLConnection c = (HttpURLConnection) new URL("http://" + ip + ":" + GALAXY_PORT + path).openConnection();
-    c.setConnectTimeout(4000);
-    c.setReadTimeout(12000);
-    return c;
   }
 
   private static String readAll(InputStream in) throws Exception {

@@ -49,6 +49,7 @@ public class WaaService extends Service {
   private static final UUID RFCOMM_UUID =
       UUID.fromString("4de17a00-52cb-11e6-bdf4-0800200c9a66");
   private static final int DEFAULT_PORT = 5288;
+  private static final int SWITCH_HTTP_PORT = 5289;
   private static final int PUMP_BUF_BYTES = 64 * 1024;
   private static final String BLUETOOTHD_CMDLINE_PREFIX = "/system/bin/bluetoothd";
   private static final long WATCHDOG_INTERVAL_MS = 2000L;
@@ -98,6 +99,7 @@ public class WaaService extends Service {
   private volatile boolean running;
   private boolean started;
   private volatile ServerSocket tcpServer;
+  private volatile ServerSocket switchHttpServer;
   private volatile String pendingBt;
 
   private final Object rfcommLock = new Object();
@@ -173,6 +175,7 @@ public class WaaService extends Service {
     }
     logI("waa: service destroyed");
     closeQuietly(tcpServer);
+    closeQuietly(switchHttpServer);
     super.onDestroy();
   }
 
@@ -345,6 +348,7 @@ public class WaaService extends Service {
       }
       if (ss == null) return;
       tcpServer = ss;
+      startSwitchHttpServer(cfg.ip);
       logI("waa: TCP listening on " + cfg.ip + ":" + cfg.port);
       while (running) {
         final Socket tcp = ss.accept();
@@ -374,6 +378,123 @@ public class WaaService extends Service {
       closeQuietly(tcpServer);
       tcpServer = null;
     }
+  }
+
+  // ---- remote source-switch HTTP endpoint (bound to HU AP IP :5289) ----
+  // GET  /switch              -> status key=value lines
+  // POST /switch?to=phone     -> full comma BT disconnect + HU HFP connect
+  // POST /switch?to=starport  -> full HU BT drop + comma StarPort start
+  private void startSwitchHttpServer(final String bindIp) {
+    Thread t = new Thread(new Runnable() {
+      @Override
+      public void run() {
+        ServerSocket ss = null;
+        try {
+          ss = new ServerSocket();
+          ss.setReuseAddress(true);
+          ss.bind(new InetSocketAddress(InetAddress.getByName(bindIp), SWITCH_HTTP_PORT));
+          switchHttpServer = ss;
+          logI("waa: switch HTTP listening on " + bindIp + ":" + SWITCH_HTTP_PORT);
+          while (running) {
+            final Socket client = ss.accept();
+            Thread h = new Thread(new Runnable() {
+              @Override
+              public void run() {
+                handleSwitchHttpClient(client);
+              }
+            }, "waa-switch-http-req");
+            h.setDaemon(true);
+            h.start();
+          }
+        } catch (IOException e) {
+          if (running) logW("waa: switch HTTP server error: " + e);
+        } finally {
+          closeQuietly(ss);
+          if (switchHttpServer == ss) switchHttpServer = null;
+        }
+      }
+    }, "waa-switch-http");
+    t.setDaemon(true);
+    t.start();
+  }
+
+  private void handleSwitchHttpClient(Socket sock) {
+    try {
+      sock.setSoTimeout(5000);
+      BufferedReader in = new BufferedReader(new InputStreamReader(sock.getInputStream(), "UTF-8"));
+      String reqLine = in.readLine();
+      if (reqLine == null) return;
+      String line;
+      while ((line = in.readLine()) != null && line.length() > 0) {
+        // drain headers
+      }
+      String[] parts = reqLine.split(" ");
+      String method = parts.length > 0 ? parts[0] : "GET";
+      String target = parts.length > 1 ? parts[1] : "/";
+      String path = target;
+      String query = "";
+      int q = target.indexOf('?');
+      if (q >= 0) {
+        path = target.substring(0, q);
+        query = target.substring(q + 1);
+      }
+      if (!"/switch".equals(path)) {
+        writeHttpResponse(sock, 404, "not found\n");
+        return;
+      }
+      if ("GET".equalsIgnoreCase(method)) {
+        writeHttpResponse(sock, 200, SwitchActivity.statusText(this));
+        return;
+      }
+      if ("POST".equalsIgnoreCase(method)) {
+        String to = queryParam(query, "to");
+        if (!"phone".equals(to) && !"starport".equals(to)) {
+          writeHttpResponse(sock, 400, "usage: POST /switch?to=phone|starport\n");
+          return;
+        }
+        SwitchActivity.SwitchResult res = SwitchActivity.runSwitch(this, "phone".equals(to), null);
+        writeHttpResponse(sock, res.httpCode, res.message + "\n");
+        return;
+      }
+      writeHttpResponse(sock, 405, "method not allowed\n");
+    } catch (Throwable t) {
+      logW("waa: switch HTTP request failed: " + t);
+    } finally {
+      closeQuietly(sock);
+    }
+  }
+
+  private static String queryParam(String query, String key) {
+    if (query == null || query.length() == 0) return null;
+    String[] pairs = query.split("&");
+    for (int i = 0; i < pairs.length; i++) {
+      int eq = pairs[i].indexOf('=');
+      if (eq > 0 && key.equals(pairs[i].substring(0, eq))) {
+        return pairs[i].substring(eq + 1).trim();
+      }
+    }
+    return null;
+  }
+
+  private static void writeHttpResponse(Socket sock, int code, String body) throws IOException {
+    String reason = code == 200 ? "OK"
+        : code == 400 ? "Bad Request"
+        : code == 404 ? "Not Found"
+        : code == 405 ? "Method Not Allowed"
+        : code == 409 ? "Conflict"
+        : code == 412 ? "Precondition Failed"
+        : code == 502 ? "Bad Gateway"
+        : code == 503 ? "Service Unavailable"
+        : "Error";
+    byte[] data = body.getBytes("UTF-8");
+    String hdr = "HTTP/1.1 " + code + " " + reason + "\r\n"
+        + "Content-Type: text/plain; charset=utf-8\r\n"
+        + "Content-Length: " + data.length + "\r\n"
+        + "Connection: close\r\n\r\n";
+    OutputStream out = sock.getOutputStream();
+    out.write(hdr.getBytes("UTF-8"));
+    out.write(data);
+    out.flush();
   }
 
   private void handleTcpClient(final Socket tcp) {
