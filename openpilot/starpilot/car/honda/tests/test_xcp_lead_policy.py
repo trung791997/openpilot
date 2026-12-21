@@ -1696,7 +1696,10 @@ def test_t1b_model_witnessed_low_side_gate_accepts_up_to_10_lower_only_with_mode
   assert q(model=((58.0, -1.5),)) is False              # model lead does not read more closing than the camera
   assert q(model=((58.0, -3.0),)) is False              # XCP reads 5.5 more closing than the model: contradicts it
   assert q(vx=-11.5, model=((58.0, -11.0),)) is False   # 10.5 m/s below the list point: past the new limit
-  assert q(d=75.0, x=76.0, model=((73.0, -8.0),)) is False  # outside 70 m: stock gate
+  assert q(d=75.0, x=76.0, model=((73.0, -8.0),)) is True   # outside 70 m: T1c (on by default) extends T1b past 70 m
+  monkeypatch.setattr(radar_mod, "XCP_LOW_SIDE_MODEL_FAR", False)
+  assert q(d=75.0, x=76.0, model=((73.0, -8.0),)) is False  # outside 70 m with T1c off: stock gate
+  monkeypatch.setattr(radar_mod, "XCP_LOW_SIDE_MODEL_FAR", True)
   assert q(vx=-5.5, model=None) is True                 # inside the old T1 limit nothing changed
 
 
@@ -1801,6 +1804,7 @@ def test_snapshot_drops_emptied_slot():
 
 
 def test_t1c_low_side_model_far_allows_witnessed_beyond_70m(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)  # _stock_rules switches the tweaks off; T1c/T1d live inside them
   # Beyond 70 m, unwitnessed low-side dv=5 m/s stays rejected, while model-witnessed dv=7 m/s is accepted under T1c.
   pt = _make_point(22, 85.0, 0.1, -1.0, measured=True)
   tgt_unwitnessed = _target(x=85.0, y=0.1, vx=-6.0)
@@ -1813,6 +1817,7 @@ def test_t1c_low_side_model_far_allows_witnessed_beyond_70m(monkeypatch):
 
 
 def test_t1d_high_side_newborn_requires_young_non_urgent_and_model_witness(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)  # _stock_rules switches the tweaks off; T1c/T1d live inside them
   # Newborn non-urgent track (d=45 m, pv=-2.0 -> TTC=22.5 s) with XCP +4.5 m/s faster and model agreeing.
   pt = _make_point(22, 45.0, 0.1, -2.0, measured=True)
   tgt = _target(x=45.0, y=0.1, vx=2.5)
