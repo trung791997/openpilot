@@ -9,6 +9,7 @@ from openpilot.starpilot.car.honda.xcp_radar_logger import (
   REC0,
   STRIDE,
   XCP_BUS,
+  XCP_CTO,
   XCP_DTO,
   XcpRadarLogger,
 )
@@ -103,18 +104,21 @@ def test_fast_assist_publishes_xcp_radar_mid_epoch_without_shm_or_duplicate_clou
   _write_slot(ram, 5, {"x": 30.0, "vx": -1.5, "ax": -1.0, "y": 0.1, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0400, "age": 35, "qual": 25, "cls": 85})
 
   pm = _RecordingPM()
-  ctos: list[bytes] = []
 
-  class _CtoSender:
-    def send(self, addr, dat, bus):
-      ctos.append(bytes(dat))
-      return True
+  def _sent_ctos() -> list[bytes]:
+    # the logger sends its XCP requests (CTOs) through pm on the sendcan topic
+    out: list[bytes] = []
+    for topic, dat in pm.sent:
+      if topic != "sendcan":
+        continue
+      with log.Event.from_bytes(dat) as evt:
+        out.extend(bytes(c.dat) for c in evt.sendcan if c.address == XCP_CTO)
+    return out
 
   cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
   logger = XcpRadarLogger(
     cp,
     pm=pm,
-    sender=_CtoSender(),
     radar_topic="xcpRadar",
     use_io_thread=False,
     sender_lock_path=None,
@@ -136,7 +140,7 @@ def test_fast_assist_publishes_xcp_radar_mid_epoch_without_shm_or_duplicate_clou
   for _ in range(15):
     logger.observe_radar_tracks(rd, t)
     logger.step_io(pending_can, t)
-    new_sends = ctos[seen_sends:]
+    new_sends = _sent_ctos()[seen_sends:]
     seen_sends += len(new_sends)
     pending_can = []
     for pkt in new_sends:
