@@ -6,12 +6,16 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 
 // Android Auto Cielo (Material 3 Expressive) Cluster HUD for the 584x215 Civic instrument cluster.
-// Renders floating rounded tonal pills (Turn-by-Turn Nav card + ETA pill + synced Climate pill)
-// below the 24px speedometer band, adapting seamlessly between Cielo Dark and Cielo Light themes.
+// Borrows Tarmac's asphalt-dark / pale-concrete look, smooth Dark/Light crossfade, album-art ambient
+// accent tinting, and a read-only Vehicle Data status strip (live Civic speed / openpilot state).
+// Clears the 24px speedometer band at the top.
 final class CieloClusterCard extends View {
+  private final Handler ui = new Handler(Looper.getMainLooper());
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Typeface tfBold = Typeface.create("sans-serif", Typeface.BOLD);
@@ -20,12 +24,33 @@ final class CieloClusterCard extends View {
   private final Path tmpPath = new Path();
 
   private boolean lightMode = false;
+  private float themeBlend = 0f;
+  private float themeStart = 0f;
+  private long themeAnimStartMs = 0L;
+  private static final long THEME_ANIM_MS = 260L;
+  private int accentRgb = 0xFF4C8DF6;
+
   private String distanceText = "0.4 mi";
   private String roadText = "US-75 N · Central Expy";
   private String etaText = "12:38 PM";
   private String remText = "14 min · 9.2 mi";
   private float progress = 0.68f;
+  private String vehicleText = "OP READY";
+  private boolean opActive = true;
   private CieloClimateBar.State climate = new CieloClimateBar.State();
+
+  private final Runnable themeTick = new Runnable() {
+    @Override
+    public void run() {
+      float target = lightMode ? 1f : 0f;
+      long elapsed = System.currentTimeMillis() - themeAnimStartMs;
+      float t = Math.min(1f, Math.max(0f, elapsed / (float) THEME_ANIM_MS));
+      float e = 1f - (1f - t) * (1f - t) * (1f - t);
+      themeBlend = themeStart + (target - themeStart) * e;
+      invalidate();
+      if (t < 1f) ui.postDelayed(this, 16L);
+    }
+  };
 
   CieloClusterCard(Context ctx) {
     super(ctx);
@@ -39,10 +64,33 @@ final class CieloClusterCard extends View {
   }
 
   void setLightMode(boolean light) {
+    setLightMode(light, true);
+  }
+
+  void setLightMode(boolean light, boolean animate) {
     if (this.lightMode != light) {
       this.lightMode = light;
-      postInvalidate();
+      if (animate) {
+        themeStart = themeBlend;
+        themeAnimStartMs = System.currentTimeMillis();
+        ui.removeCallbacks(themeTick);
+        ui.post(themeTick);
+      } else {
+        themeBlend = light ? 1f : 0f;
+        postInvalidate();
+      }
     }
+  }
+
+  void setAccentColor(int argb) {
+    this.accentRgb = argb | 0xFF000000;
+    postInvalidate();
+  }
+
+  void setVehicleStatus(String text, boolean engaged) {
+    this.vehicleText = text;
+    this.opActive = engaged;
+    postInvalidate();
   }
 
   void setClimateState(CieloClimateBar.State s) {
@@ -67,19 +115,22 @@ final class CieloClusterCard extends View {
     int h = getHeight();
     if (w <= 0 || h <= 0) return;
 
-    boolean light = lightMode;
-    int cardBg = light ? 0xF2F4F7FD : 0xEC161B25;
-    int cardStroke = light ? 0xFFD0D9E8 : 0xFF2D3648;
-    int badgeBg = light ? 0xFF0B57D0 : 0xFF1D4E89;
+    float tb = themeBlend;
+    int cardBg = CieloClimateBar.blendColor(0xEC141821, 0xF5F5F7FC, tb);
+    int baseStroke = CieloClimateBar.blendColor(0xFF2D3648, 0xFFD0D9E8, tb);
+    int cardStroke = CieloClimateBar.blendColor(baseStroke, accentRgb, 0.25f);
+    int badgeBg = CieloClimateBar.blendColor(CieloClimateBar.blendColor(0xFF1D4E89, accentRgb, 0.28f), 0xFF0B57D0, tb);
     int badgeFg = 0xFFFFFFFF;
-    int fgPrimary = light ? 0xFF121722 : 0xFFF2F5FB;
-    int fgMuted = light ? 0xFF5A657A : 0xFF9AA6BC;
-    int etaBg = light ? 0xFFD3E3FD : 0xFF1A3A5C;
-    int etaFg = light ? 0xFF0842A0 : 0xFFA8C7FA;
-    int trackBg = light ? 0xFFD8E0EE : 0xFF2B3345;
-    int trackFg = light ? 0xFF0B57D0 : 0xFF8AB4F8;
-    int warmBg = light ? 0xFFFFDAD4 : 0xFF5B251F;
-    int warmFg = light ? 0xFFB3261E : 0xFFFFB4A9;
+    int fgPrimary = CieloClimateBar.blendColor(0xFFF2F5FB, 0xFF121722, tb);
+    int fgMuted = CieloClimateBar.blendColor(0xFF9AA6BC, 0xFF5A657A, tb);
+    int etaBg = CieloClimateBar.blendColor(0xFF1A3A5C, 0xFFD3E3FD, tb);
+    int etaFg = CieloClimateBar.blendColor(CieloClimateBar.blendColor(0xFFA8C7FA, accentRgb, 0.30f), 0xFF0842A0, tb);
+    int trackBg = CieloClimateBar.blendColor(0xFF2B3345, 0xFFD8E0EE, tb);
+    int trackFg = CieloClimateBar.blendColor(CieloClimateBar.blendColor(0xFF8AB4F8, accentRgb, 0.35f), 0xFF0B57D0, tb);
+    int warmBg = CieloClimateBar.blendColor(0xFF5B251F, 0xFFFFDAD4, tb);
+    int warmFg = CieloClimateBar.blendColor(0xFFFFB4A9, 0xFFB3261E, tb);
+    int opBg = CieloClimateBar.blendColor(0xFF15382B, 0xFFD4F4E4, tb);
+    int opFg = CieloClimateBar.blendColor(0xFF69F0AE, 0xFF0F6B43, tb);
 
     float padX = 12f;
     float topPad = Math.max(26f, h * 0.14f); // clear Civic speedometer digits
@@ -113,16 +164,36 @@ final class CieloClusterCard extends View {
     paint.setColor(fgMuted);
     c.drawText(roadText, tx, badge.top + badgeS * 0.94f, paint);
 
-    // Expressive lane guidance pills (3 lanes, right lane highlighted)
+    // Expressive lane guidance pills (3 lanes, right lane highlighted) + Civic/openpilot Vehicle pill
     float laneY = badge.bottom + 14f;
     float laneH = 26f;
     float laneW = 28f;
+    float lastLaneR = navCard.left + 14f;
     for (int i = 0; i < 3; i++) {
       float lx = navCard.left + 14f + i * (laneW + 8f);
       tmpRect.set(lx, laneY, lx + laneW, laneY + laneH);
       boolean active = (i == 2);
       drawPill(c, tmpRect, 10f, active ? etaBg : trackBg, 0, 0);
       drawMiniLaneArrow(c, tmpRect.centerX(), tmpRect.centerY(), 7f, active, active ? etaFg : fgMuted);
+      lastLaneR = tmpRect.right;
+    }
+
+    // Tarmac-inspired Vehicle Data pill (live Civic / openpilot state)
+    if (vehicleText != null && !vehicleText.isEmpty()) {
+      float vx = lastLaneR + 14f;
+      float vr = navCard.right - 14f;
+      if (vr - vx >= 90f) {
+        tmpRect.set(vx, laneY, vr, laneY + laneH);
+        drawPill(c, tmpRect, 13f, opActive ? opBg : trackBg, 0, 0);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(opActive ? opFg : fgMuted);
+        c.drawCircle(vx + 13f, tmpRect.centerY(), 4f, paint);
+        paint.setTypeface(tfBold);
+        paint.setTextSize(11.5f);
+        paint.setTextAlign(Paint.Align.LEFT);
+        Paint.FontMetrics fm = paint.getFontMetrics();
+        c.drawText(vehicleText, vx + 23f, tmpRect.centerY() - (fm.ascent + fm.descent) * 0.5f, paint);
+      }
     }
 
     // Thin rounded route progress bar along bottom of nav card

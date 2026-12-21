@@ -85,6 +85,11 @@ final class CieloClimateBar extends View {
 
   private final State state = new State();
   private volatile boolean lightMode = false;
+  private float themeBlend = 0f; // 0 = dark, 1 = light (smooth crossfade, Tarmac-inspired)
+  private float themeStart = 0f;
+  private long themeAnimStartMs = 0L;
+  private static final long THEME_ANIM_MS = 260L;
+  private int accentRgb = 0xFF4C8DF6; // album-art ambient accent tint
   private volatile boolean collapsed = false;
   private volatile boolean demoMode = false;
   private volatile boolean running = false;
@@ -93,6 +98,20 @@ final class CieloClimateBar extends View {
   private ThemeListener themeListener;
   private CollapseListener collapseListener;
   private Thread poller;
+
+  private final Runnable themeTick = new Runnable() {
+    @Override
+    public void run() {
+      float target = lightMode ? 1f : 0f;
+      long elapsed = System.currentTimeMillis() - themeAnimStartMs;
+      float t = Math.min(1f, Math.max(0f, elapsed / (float) THEME_ANIM_MS));
+      // Smooth ease-out cubic
+      float e = 1f - (1f - t) * (1f - t) * (1f - t);
+      themeBlend = themeStart + (target - themeStart) * e;
+      invalidate();
+      if (t < 1f) ui.postDelayed(this, 16L);
+    }
+  };
 
   CieloClimateBar(Context ctx) {
     super(ctx);
@@ -117,11 +136,41 @@ final class CieloClimateBar extends View {
   }
 
   void setLightMode(boolean light) {
+    setLightMode(light, true);
+  }
+
+  void setLightMode(boolean light, boolean animate) {
     if (this.lightMode != light) {
       this.lightMode = light;
-      postInvalidate();
+      if (animate) {
+        themeStart = themeBlend;
+        themeAnimStartMs = System.currentTimeMillis();
+        ui.removeCallbacks(themeTick);
+        ui.post(themeTick);
+      } else {
+        themeBlend = light ? 1f : 0f;
+        postInvalidate();
+      }
       if (themeListener != null) themeListener.onThemeChanged(light);
     }
+  }
+
+  // Softly tints active fan bars and floating tray hairline using album art / media palette.
+  void setAccentColor(int argb) {
+    this.accentRgb = argb | 0xFF000000;
+    postInvalidate();
+  }
+
+  static int blendColor(int a, int b, float t) {
+    if (t <= 0f) return a;
+    if (t >= 1f) return b;
+    int aa = (a >>> 24) & 0xFF, ar = (a >>> 16) & 0xFF, ag = (a >>> 8) & 0xFF, ab = a & 0xFF;
+    int ba = (b >>> 24) & 0xFF, br = (b >>> 16) & 0xFF, bg = (b >>> 8) & 0xFF, bb = b & 0xFF;
+    int oa = aa + Math.round((ba - aa) * t);
+    int or = ar + Math.round((br - ar) * t);
+    int og = ag + Math.round((bg - ag) * t);
+    int ob = ab + Math.round((bb - ab) * t);
+    return (oa << 24) | (or << 16) | (og << 8) | ob;
   }
 
   boolean isLightMode() { return lightMode; }
@@ -381,24 +430,27 @@ final class CieloClimateBar extends View {
     if (w <= 0 || h <= 0) return;
 
     State s = snapshotState();
-    boolean light = lightMode;
+    float tb = themeBlend;
+    boolean light = (tb >= 0.5f);
 
-    // Cielo Material 3 Expressive palette
-    int trayBg = light ? 0xF5F3F6FC : 0xF0151922;
-    int trayStroke = light ? 0xFFD2DAE8 : 0xFF2B3242;
-    int chipBg = light ? 0xFFE6ECF7 : 0xFF222836;
-    int chipPressed = light ? 0xFFD0DCF0 : 0xFF333D52;
-    int fgPrimary = light ? 0xFF131823 : 0xFFF1F4FA;
-    int fgMuted = light ? 0xFF5D687D : 0xFF9AA5BA;
+    // Tarmac-inspired asphalt-dark / pale-concrete Cielo Material 3 Expressive palette
+    // Smoothly crossfaded via themeBlend (0.0 = dark, 1.0 = light) + subtle album-art accent tint
+    int trayBg = blendColor(0xF0141821, 0xF7F5F7FC, tb);
+    int baseStroke = blendColor(0xFF2B3242, 0xFFD2DAE8, tb);
+    int trayStroke = blendColor(baseStroke, accentRgb, 0.24f);
+    int chipBg = blendColor(0xFF212735, 0xFFE6ECF7, tb);
+    int chipPressed = blendColor(0xFF333D52, 0xFFD0DCF0, tb);
+    int fgPrimary = blendColor(0xFFF1F4FA, 0xFF131823, tb);
+    int fgMuted = blendColor(0xFF9AA5BA, 0xFF5D687D, tb);
 
     // Expressive active containers
-    int coolBg = light ? 0xFFD3E3FD : 0xFF1A3A63;
-    int coolFg = light ? 0xFF0842A0 : 0xFFA8C7FA;
-    int autoBg = light ? 0xFFE0E0FF : 0xFF2B3263;
-    int autoFg = light ? 0xFF343D99 : 0xFFC5CCFF;
-    int warmBg = light ? 0xFFFFDAD4 : 0xFF5B251F;
-    int warmFg = light ? 0xFFB3261E : 0xFFFFB4A9;
-    int powerOffBg = light ? 0xFFECEFF4 : 0xFF1D222D;
+    int coolBg = blendColor(0xFF1A3A63, 0xFFD3E3FD, tb);
+    int coolFg = blendColor(blendColor(0xFFA8C7FA, accentRgb, 0.35f), 0xFF0842A0, tb);
+    int autoBg = blendColor(0xFF2B3263, 0xFFE0E0FF, tb);
+    int autoFg = blendColor(0xFFC5CCFF, 0xFF343D99, tb);
+    int warmBg = blendColor(0xFF5B251F, 0xFFFFDAD4, tb);
+    int warmFg = blendColor(0xFFFFB4A9, 0xFFB3261E, tb);
+    int powerOffBg = blendColor(0xFF1D222D, 0xFFECEFF4, tb);
 
     float padX = Math.max(6f, h * 0.12f);
     float padY = Math.max(4f, h * 0.09f);

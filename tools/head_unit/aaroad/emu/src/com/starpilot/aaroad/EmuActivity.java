@@ -182,7 +182,8 @@ public class EmuActivity extends Activity {
 
     final CieloClimateBar climateBar = new CieloClimateBar(this);
     climateBar.setDemoMode(true);
-    climateBar.setLightMode(initialLight);
+    climateBar.setAccentColor(0xFF4FD1C5); // M83 Midnight City ambient album-art teal tint
+    climateBar.setLightMode(initialLight, false);
     mainFrame.addView(climateBar, new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, 84, android.view.Gravity.BOTTOM));
 
@@ -196,7 +197,7 @@ public class EmuActivity extends Activity {
     rightCol.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
 
     final android.widget.TextView title = new android.widget.TextView(this);
-    title.setText("2019 Civic Cluster (584×215 · Cielo Ultra)");
+    title.setText("2019 Civic Cluster (584×215 · Cielo Ultra + Tarmac)");
     title.setTextSize(15f);
     title.setTextColor(initialLight ? 0xFF334055 : 0xFF9AA6BC);
     title.setPadding(0, 0, 0, 12);
@@ -205,7 +206,9 @@ public class EmuActivity extends Activity {
     final FrameLayout clusterFrame = new FrameLayout(this);
     clusterFrame.setBackgroundColor(initialLight ? 0xFFE9EEF7 : 0xFF0E121A);
     final CieloClusterCard clusterCard = new CieloClusterCard(this);
-    clusterCard.setLightMode(initialLight);
+    clusterCard.setAccentColor(0xFF4FD1C5);
+    clusterCard.setVehicleStatus("OP · 68 MPH · 14.1V", true);
+    clusterCard.setLightMode(initialLight, false);
     clusterCard.setClimateState(climateBar.snapshotState());
     clusterFrame.addView(clusterCard, new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
