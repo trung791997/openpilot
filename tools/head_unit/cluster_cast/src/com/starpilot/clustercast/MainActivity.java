@@ -5,12 +5,18 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.media.projection.MediaProjectionManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -31,10 +37,24 @@ public final class MainActivity extends Activity {
   private static final String PREFS = "clustercast";
   private static final Pattern URL_PAT = Pattern.compile("(https?://\\S+|stremio://\\S+|vnd\\.youtube:\\S+|magnet:\\?\\S+)");
 
+  // Android Auto Cielo (18.3) Material 3 Expressive palette
+  private static final int BG_CANVAS = 0xFF161719;
+  private static final int CARD_BG = 0xFF1F2124;
+  private static final int FIELD_BG = 0xFF2A2D31;
+  private static final int TEAL_FILL = 0xFF8CE0D0;
+  private static final int TEAL_ON_FILL = 0xFF0D2421;
+  private static final int TEAL_TONAL = 0xFF1E3A37;
+  private static final int STONE_TONAL = 0xFF3E3B34;
+  private static final int STONE_INK = 0xFFF5EFE6;
+  private static final int DANGER_TONAL = 0xFF472A27;
+  private static final int DANGER_INK = 0xFFFFB4AB;
+  private static final int TEXT_MAIN = 0xFFF5F3EF;
+  private static final int TEXT_MUTED = 0xFFA8A59E;
+
   private EditText hostEt, portEt, fpsEt, qualEt, urlEt;
   private SeekBar cropSeek;
   private Spinner appSpin;
-  private TextView statusTv, cropLabel;
+  private TextView statusTv, statusBadge, cropValueTv;
   private final List<String> appLabels = new ArrayList<String>();
   private final List<String> appComponents = new ArrayList<String>();
   private final Handler ui = new Handler(Looper.getMainLooper());
@@ -45,9 +65,9 @@ public final class MainActivity extends Activity {
       if (ShizukuBridge.isRunning()) {
         int id = ShizukuBridge.readActiveDisplayId();
         String dStr = id > 0 ? " (display #" + id + ", screen-off safe)" : "";
-        statusTv.setText("Shizuku VirtualDisplay active" + dStr + " -> " + hostEt.getText() + ":" + portEt.getText());
+        setStatus("Shizuku VirtualDisplay active" + dStr + " -> " + hostEt.getText() + ":" + portEt.getText(), true);
       } else if (!"Idle".equals(StreamService.statusLine)) {
-        statusTv.setText(StreamService.statusLine);
+        setStatus(StreamService.statusLine, true);
       }
       ui.postDelayed(this, 1000);
     }
@@ -59,39 +79,76 @@ public final class MainActivity extends Activity {
     SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
 
     ScrollView sv = new ScrollView(this);
-    sv.setBackgroundColor(0xFF111318);
+    sv.setBackgroundColor(BG_CANVAS);
+    sv.setFitsSystemWindows(true);
+
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
-    root.setPadding(36, 48, 36, 48);
+    root.setPadding(dp(18), dp(46), dp(18), dp(36));
     sv.addView(root);
 
-    TextView title = new TextView(this);
-    title.setText("ClusterCast H.264 (576x192)");
-    title.setTextSize(24);
-    title.setTextColor(Color.WHITE);
-    root.addView(title);
+    // Expressive Header
+    LinearLayout header = new LinearLayout(this);
+    header.setOrientation(LinearLayout.HORIZONTAL);
+    header.setGravity(Gravity.CENTER_VERTICAL);
 
-    statusTv = new TextView(this);
-    statusTv.setText("Idle");
-    statusTv.setTextSize(15);
-    statusTv.setTextColor(0xFF66D9EF);
-    statusTv.setPadding(0, 12, 0, 24);
+    LinearLayout titleCol = new LinearLayout(this);
+    titleCol.setOrientation(LinearLayout.VERTICAL);
+    titleCol.addView(makeText("ClusterCast", 28, TEXT_MAIN, true));
+    titleCol.addView(makeText("576×192 H.264 · Civic Cluster", 13, TEXT_MUTED, false));
+    header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+    statusBadge = makeBadge("Idle", false);
+    header.addView(statusBadge);
+    root.addView(header);
+
+    statusTv = makeText("Ready to stream to your 2019 Civic cluster", 12, TEAL_FILL, false);
+    statusTv.setPadding(0, dp(8), 0, dp(16));
     root.addView(statusTv);
 
-    hostEt = labeledInput(root, "HU IP (auto-failover HUTEST5 / Tailscale)", p.getString("host", "192.168.77.1"));
-    portEt = labeledInput(root, "Port", String.valueOf(p.getInt("port", 5290)));
-    fpsEt = labeledInput(root, "FPS (1-60)", String.valueOf(p.getInt("fps", 60)));
-    qualEt = labeledInput(root, "H.264 Quality (30-95, 60=2Mbps)", String.valueOf(p.getInt("quality", 60)));
+    // Card 1: Head Unit Endpoint & Encoder (compact 2-column rows)
+    LinearLayout netCard = makeCard();
+    netCard.addView(makeSectionTitle("Head Unit Target"));
 
-    TextView appLbl = new TextView(this);
-    appLbl.setText("App for Shizuku Virtual Display");
-    appLbl.setTextColor(0xFFAAAAAA);
-    appLbl.setPadding(0, 16, 0, 6);
-    root.addView(appLbl);
+    LinearLayout r1 = new LinearLayout(this);
+    r1.setOrientation(LinearLayout.HORIZONTAL);
+    LinearLayout hostBox = makeColumn(r1, 2.3f, 0);
+    hostEt = labeledInput(hostBox, "HU IP / Tailscale", p.getString("host", "192.168.77.1"));
+    LinearLayout portBox = makeColumn(r1, 1f, dp(10));
+    portEt = labeledInput(portBox, "Port", String.valueOf(p.getInt("port", 5290)));
+    netCard.addView(r1);
+
+    LinearLayout r2 = new LinearLayout(this);
+    r2.setOrientation(LinearLayout.HORIZONTAL);
+    LinearLayout fpsBox = makeColumn(r2, 1f, 0);
+    fpsEt = labeledInput(fpsBox, "FPS (1–60)", String.valueOf(p.getInt("fps", 60)));
+    LinearLayout qualBox = makeColumn(r2, 1f, dp(10));
+    qualEt = labeledInput(qualBox, "Quality (30–95)", String.valueOf(p.getInt("quality", 60)));
+    netCard.addView(r2);
+    root.addView(netCard);
+
+    // Card 2: Screen-Off Shizuku Cast
+    LinearLayout shizukuCard = makeCard();
+    shizukuCard.addView(makeSectionTitle("Screen-Off Cast · Shizuku"));
+
+    TextView appLbl = makeText("Virtual Display App", 12, TEXT_MUTED, false);
+    appLbl.setPadding(0, dp(8), 0, dp(6));
+    shizukuCard.addView(appLbl);
 
     loadApps();
     appSpin = new Spinner(this);
-    ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, appLabels);
+    appSpin.setBackground(roundRect(FIELD_BG, dp(16)));
+    appSpin.setPadding(dp(10), dp(4), dp(10), dp(4));
+    ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, appLabels) {
+      @Override
+      public View getView(int position, View convertView, ViewGroup parent) {
+        TextView tv = (TextView) super.getView(position, convertView, parent);
+        tv.setTextColor(TEXT_MAIN);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tv.setSingleLine(true);
+        return tv;
+      }
+    };
     appSpin.setAdapter(ad);
     String savedComp = p.getString("comp", "");
     int defIdx = 0;
@@ -102,51 +159,70 @@ public final class MainActivity extends Activity {
       }
     }
     if (!appComponents.isEmpty()) appSpin.setSelection(defIdx);
-    root.addView(appSpin);
+    shizukuCard.addView(appSpin, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
 
-    urlEt = labeledInput(root, "Video URL (or use Share -> Cast to Cluster)", p.getString("last_url", ""));
+    urlEt = labeledInput(shizukuCard, "Video URL (or Share → Cast to Cluster)", p.getString("last_url", ""));
 
-    Button castUrlBtn = actionButton(root, "Cast URL to Cluster (Screen-Off Safe)", 0xFF00897B);
+    Button castUrlBtn = pillButton(shizukuCard, "Cast URL (Screen-Off Safe)", TEAL_FILL, TEAL_ON_FILL, dp(14));
     castUrlBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { castUrl(urlEt.getText().toString().trim()); }
     });
 
-    Button shizukuBtn = actionButton(root, "Start Shizuku Virtual Display", 0xFF1E88E5);
+    Button shizukuBtn = pillButton(shizukuCard, "Start Virtual Display App", TEAL_TONAL, TEAL_FILL, dp(10));
     shizukuBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { startShizuku(); }
     });
+    root.addView(shizukuCard);
 
+    // Card 3: MediaProjection Mirror
+    LinearLayout mirrorCard = makeCard();
+    LinearLayout cropHeader = new LinearLayout(this);
+    cropHeader.setOrientation(LinearLayout.HORIZONTAL);
+    cropHeader.setGravity(Gravity.CENTER_VERTICAL);
+    cropHeader.addView(makeSectionTitle("Mirror / Single-App Cast"),
+        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     int savedCrop = p.getInt("crop_y", 50);
-    cropLabel = new TextView(this);
-    cropLabel.setText("MediaProjection vertical crop: " + savedCrop + "%");
-    cropLabel.setTextColor(0xFFAAAAAA);
-    cropLabel.setPadding(0, 20, 0, 4);
-    root.addView(cropLabel);
+    cropValueTv = makeText("Crop " + savedCrop + "%", 12, TEAL_FILL, true);
+    cropHeader.addView(cropValueTv);
+    mirrorCard.addView(cropHeader);
 
     cropSeek = new SeekBar(this);
     cropSeek.setMax(100);
     cropSeek.setProgress(savedCrop);
+    cropSeek.setPadding(dp(2), dp(14), dp(2), dp(10));
+    cropSeek.setProgressTintList(ColorStateList.valueOf(TEAL_FILL));
+    cropSeek.setThumbTintList(ColorStateList.valueOf(TEAL_FILL));
     cropSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
       @Override public void onProgressChanged(SeekBar s, int pr, boolean u) {
-        cropLabel.setText("MediaProjection vertical crop: " + pr + "%");
+        cropValueTv.setText("Crop " + pr + "%");
       }
       @Override public void onStartTrackingTouch(SeekBar s) {}
       @Override public void onStopTrackingTouch(SeekBar s) {}
     });
-    root.addView(cropSeek);
+    mirrorCard.addView(cropSeek);
 
-    Button projBtn = actionButton(root, "Start Screen / Single-App Cast", 0xFF2E7D32);
+    Button projBtn = pillButton(mirrorCard, "Start Screen / Single-App Cast", STONE_TONAL, STONE_INK, dp(8));
     projBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { startProjection(); }
     });
+    root.addView(mirrorCard);
 
-    Button stopBtn = actionButton(root, "Stop Streaming", 0xFFC62828);
+    // Stop button
+    Button stopBtn = pillButton(root, "Stop Streaming", DANGER_TONAL, DANGER_INK, dp(4));
     stopBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { stopAll(); }
     });
 
     setContentView(sv);
     handleIncomingIntent(getIntent());
+  }
+
+  private void setStatus(String msg, boolean active) {
+    statusTv.setText(msg);
+    statusBadge.setText(active ? "LIVE" : "Idle");
+    statusBadge.setBackground(roundRect(active ? TEAL_TONAL : FIELD_BG, dp(16)));
+    statusBadge.setTextColor(active ? TEAL_FILL : TEXT_MUTED);
   }
 
   @Override
@@ -166,7 +242,7 @@ public final class MainActivity extends Activity {
           urlEt.setText(url);
           castUrl(url);
         } else {
-          statusTv.setText("No URL found in shared text");
+          setStatus("No URL found in shared text", false);
         }
       }
     }
@@ -180,7 +256,6 @@ public final class MainActivity extends Activity {
   private String pickPackageForUrl(String url) {
     String lower = url.toLowerCase();
     if (lower.contains("youtube.com") || lower.contains("youtu.be") || lower.startsWith("vnd.youtube:")) {
-      // Prefer ReVanced / Morphe if installed (no lock-screen playback nag), else stock YouTube
       String[] ytPkgs = new String[] {
           "app.rvx.android.youtube",
           "app.morphe.android.youtube",
@@ -205,7 +280,7 @@ public final class MainActivity extends Activity {
 
   private void castUrl(final String url) {
     if (url == null || url.isEmpty()) {
-      statusTv.setText("Enter or share a video URL first");
+      setStatus("Enter or share a video URL first", false);
       return;
     }
     savePrefs();
@@ -216,13 +291,13 @@ public final class MainActivity extends Activity {
     final int fps = parseInt(fpsEt, 60);
     final int qual = parseInt(qualEt, 60);
     final String pkg = pickPackageForUrl(url);
-    statusTv.setText("Casting URL -> " + (pkg != null ? pkg : "default") + "...");
+    setStatus("Casting URL -> " + (pkg != null ? pkg : "default") + "...", true);
     new Thread(new Runnable() {
       @Override public void run() {
         final String res = ShizukuBridge.castUrl(MainActivity.this, host, port, fps, qual, url, pkg);
         ui.post(new Runnable() {
           @Override public void run() {
-            statusTv.setText("ok".equals(res) ? "Casting URL (screen-off safe): " + url : res);
+            setStatus("ok".equals(res) ? "Casting URL (screen-off safe): " + url : res, "ok".equals(res));
           }
         });
       }
@@ -280,13 +355,13 @@ public final class MainActivity extends Activity {
     final int port = parseInt(portEt, 5290);
     final int fps = parseInt(fpsEt, 60);
     final int qual = parseInt(qualEt, 60);
-    statusTv.setText("Starting Shizuku VirtualDisplay...");
+    setStatus("Starting Shizuku VirtualDisplay...", true);
     new Thread(new Runnable() {
       @Override public void run() {
         final String res = ShizukuBridge.startVirtualDisplay(MainActivity.this, host, port, fps, qual, comp);
         ui.post(new Runnable() {
           @Override public void run() {
-            statusTv.setText("ok".equals(res) ? "Started Shizuku VirtualDisplay (" + comp + ")" : res);
+            setStatus("ok".equals(res) ? "Started Shizuku VirtualDisplay (" + comp + ")" : res, "ok".equals(res));
           }
         });
       }
@@ -305,7 +380,7 @@ public final class MainActivity extends Activity {
     Intent stop = new Intent(this, StreamService.class);
     stop.setAction(StreamService.ACTION_STOP);
     startService(stop);
-    statusTv.setText("Stopped");
+    setStatus("Stopped", false);
   }
 
   @Override
@@ -324,31 +399,88 @@ public final class MainActivity extends Activity {
     }
   }
 
+  private LinearLayout makeCard() {
+    LinearLayout card = new LinearLayout(this);
+    card.setOrientation(LinearLayout.VERTICAL);
+    card.setPadding(dp(16), dp(14), dp(16), dp(16));
+    card.setBackground(roundRect(CARD_BG, dp(24)));
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    lp.setMargins(0, 0, 0, dp(12));
+    card.setLayoutParams(lp);
+    return card;
+  }
+
+  private LinearLayout makeColumn(LinearLayout row, float weight, int leftMarginPx) {
+    LinearLayout col = new LinearLayout(this);
+    col.setOrientation(LinearLayout.VERTICAL);
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
+    lp.setMargins(leftMarginPx, 0, 0, 0);
+    row.addView(col, lp);
+    return col;
+  }
+
+  private TextView makeSectionTitle(String text) {
+    return makeText(text, 15, TEXT_MAIN, true);
+  }
+
+  private TextView makeBadge(String text, boolean active) {
+    TextView tv = makeText(text, 11, active ? TEAL_FILL : TEXT_MUTED, true);
+    tv.setPadding(dp(12), dp(6), dp(12), dp(6));
+    tv.setBackground(roundRect(active ? TEAL_TONAL : FIELD_BG, dp(16)));
+    return tv;
+  }
+
   private EditText labeledInput(LinearLayout parent, String label, String def) {
-    TextView tv = new TextView(this);
-    tv.setText(label);
-    tv.setTextColor(0xFFAAAAAA);
-    tv.setPadding(0, 12, 0, 4);
+    TextView tv = makeText(label, 12, TEXT_MUTED, false);
+    tv.setPadding(0, dp(10), 0, dp(5));
     parent.addView(tv);
     EditText et = new EditText(this);
     et.setText(def);
-    et.setTextColor(Color.WHITE);
-    et.setBackgroundColor(0xFF1E222B);
-    et.setPadding(20, 16, 20, 16);
+    et.setSingleLine(true);
+    et.setTextColor(TEXT_MAIN);
+    et.setHintTextColor(TEXT_MUTED);
+    et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+    et.setBackground(roundRect(FIELD_BG, dp(16)));
+    et.setPadding(dp(14), dp(11), dp(14), dp(11));
     parent.addView(et);
     return et;
   }
 
-  private Button actionButton(LinearLayout parent, String text, int color) {
+  private Button pillButton(LinearLayout parent, String text, int bg, int fg, int topMarginPx) {
     Button b = new Button(this);
     b.setText(text);
-    b.setTextColor(Color.WHITE);
-    b.setBackgroundColor(color);
+    b.setAllCaps(false);
+    b.setTextColor(fg);
+    b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+    b.setTypeface(Typeface.DEFAULT_BOLD);
+    b.setBackground(roundRect(bg, dp(24)));
+    b.setPadding(dp(16), dp(13), dp(16), dp(13));
     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-    lp.setMargins(0, 20, 0, 0);
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    lp.setMargins(0, topMarginPx, 0, 0);
     parent.addView(b, lp);
     return b;
+  }
+
+  private TextView makeText(String s, float sp, int color, boolean bold) {
+    TextView tv = new TextView(this);
+    tv.setText(s);
+    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+    tv.setTextColor(color);
+    if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+    return tv;
+  }
+
+  private GradientDrawable roundRect(int color, float radiusPx) {
+    GradientDrawable gd = new GradientDrawable();
+    gd.setColor(color);
+    gd.setCornerRadius(radiusPx);
+    return gd;
+  }
+
+  private int dp(int v) {
+    return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
   }
 
   private static int parseInt(EditText et, int def) {

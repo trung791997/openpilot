@@ -15,7 +15,7 @@ javac -source 8 -target 8 -bootclasspath "$AJ" -d out/classes $(find src -name '
 grep -v "bootstrap\|^warning\|^1 warning" out/javac.log || true
 
 "$BT/d8" --min-api 26 --lib "$AJ" --output out/dex $(find out/classes -name '*.class')
-aapt package -f -M AndroidManifest.xml -I "$AJ" -F out/unsigned.apk
+aapt package -f -M AndroidManifest.xml -S res -I "$AJ" -F out/unsigned.apk
 (cd out/dex && aapt add ../unsigned.apk classes.dex >/dev/null)
 zipalign -f 4 out/unsigned.apk out/aligned.apk
 [ -f debug.keystore ] || keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias waatunephone -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=WaaTunePhone" >/dev/null 2>&1

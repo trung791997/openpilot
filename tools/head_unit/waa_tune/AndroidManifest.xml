@@ -13,6 +13,7 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="WAA Tune"
         android:theme="@android:style/Theme.Holo.NoActionBar">
         <activity
