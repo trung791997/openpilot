@@ -8,9 +8,11 @@ import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.media.projection.MediaProjectionManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -26,7 +28,9 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -35,14 +39,20 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   private static final String PREFS = "clustercast";
   private static final Pattern URL_PAT = Pattern.compile("(https?://\\S+|stremio://\\S+|vnd\\.youtube:\\S+|magnet:\\?\\S+)");
 
+  private static final int MODE_NONE = 0;
+  private static final int MODE_SCREEN = 1;
+  private static final int MODE_URL = 2;
+  private static final int MODE_SHIZUKU_APP = 3;
+
   private EditText hostEt, portEt, fpsEt, qualEt, urlEt;
   private SeekBar cropSeek;
   private Spinner appSpin;
   private TextView statusTv, statusBadge, cropValueTv, modePillAa, modePillSp;
   private TextView tabCastBtn, tabTuneBtn, tabSourceBtn;
-  private Button castUrlBtn, shizukuBtn;
+  private TextView netSummaryBadge, shizukuBadge, shizukuStatusTv;
+  private Button projBtn, castUrlBtn, shizukuBtn;
   private UiKit.ClusterStripView clusterPreview;
-  private LinearLayout castPane;
+  private LinearLayout castPane, netFieldsBox;
   private View tunePane, sourcePane;
   private TuneTab tuneTab;
   private SourceTab sourceTab;
@@ -50,6 +60,11 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   private int activeTab = 0;
   private boolean starPortMode = false;
   private boolean isLive = false;
+  private boolean netExpanded = false;
+  private int activeCastMode = MODE_NONE;
+  private int shizukuProbeState = -1; // -1 unknown, 0 off, 1 no-perm, 2 ready
+  private String shizukuNotice = null;
+  private boolean shizukuNoticeErr = false;
 
   private final List<String> appLabels = new ArrayList<String>();
   private final List<String> appComponents = new ArrayList<String>();
@@ -58,13 +73,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   private final Runnable statusTick = new Runnable() {
     @Override
     public void run() {
-      if (ShizukuBridge.isRunning()) {
-        int id = ShizukuBridge.readActiveDisplayId();
-        String dStr = id > 0 ? " (display #" + id + ", screen-off safe)" : "";
-        setStatus("Shizuku VirtualDisplay active" + dStr + " -> " + hostEt.getText() + ":" + portEt.getText(), true);
-      } else if (!"Idle".equals(StreamService.statusLine)) {
-        setStatus(StreamService.statusLine, true);
-      }
+      syncLiveState();
       ui.postDelayed(this, 1000);
     }
   };
@@ -72,8 +81,14 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   @Override
   protected void onCreate(Bundle b) {
     super.onCreate(b);
+    if (Build.VERSION.SDK_INT >= 21) {
+      getWindow().setStatusBarColor(UiKit.BG_CANVAS);
+      getWindow().setNavigationBarColor(UiKit.BG_CANVAS);
+    }
+
     SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
     starPortMode = p.getBoolean("source_starport", false);
+    activeCastMode = p.getInt("active_cast_mode", MODE_NONE);
 
     ScrollView sv = new ScrollView(this);
     sv.setBackgroundColor(UiKit.BG_CANVAS);
@@ -82,19 +97,20 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
 
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
-    // Extra bottom padding (64dp) so 3-button nav bar never clips footer status
-    root.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 44), UiKit.dp(this, 16), UiKit.dp(this, 64));
+    root.setFocusableInTouchMode(true);
+    root.requestFocus();
+    root.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 40), UiKit.dp(this, 16), UiKit.dp(this, 56));
     sv.addView(root);
 
-    // Expressive Civic Cockpit Hero Header
-    LinearLayout hero = UiKit.makeCard(this, 28, UiKit.CARD_BG, UiKit.HAIRLINE);
+    // Expressive Civic Cockpit Hero Header (AMOLED True Black)
+    LinearLayout hero = UiKit.makeCard(this, 26, UiKit.CARD_BG, UiKit.HAIRLINE);
     LinearLayout topRow = new LinearLayout(this);
     topRow.setOrientation(LinearLayout.HORIZONTAL);
     topRow.setGravity(Gravity.CENTER_VERTICAL);
 
     LinearLayout titleCol = new LinearLayout(this);
     titleCol.setOrientation(LinearLayout.VERTICAL);
-    titleCol.addView(UiKit.makeText(this, "ClusterCast", 26, UiKit.TEXT_MAIN, true));
+    titleCol.addView(UiKit.makeText(this, "ClusterCast", 25, UiKit.TEXT_MAIN, true));
     titleCol.addView(UiKit.makeText(this, "2019 Civic · Cockpit Control", 12, UiKit.TEXT_MUTED, false));
     topRow.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -109,13 +125,18 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     modeBar.setBackground(UiKit.strokedRect(UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 999)));
     LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    mbLp.setMargins(0, UiKit.dp(this, 12), 0, UiKit.dp(this, 8));
+    mbLp.setMargins(0, UiKit.dp(this, 11), 0, UiKit.dp(this, 8));
 
     modePillAa = UiKit.makeText(this, "Android Auto", 12, UiKit.AA_ON_FILL, true);
     modePillAa.setGravity(Gravity.CENTER);
     modePillAa.setPadding(0, UiKit.dp(this, 7), 0, UiKit.dp(this, 7));
     modePillAa.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { onModeChanged(false); sourceTab.setModeExternal(false); selectTab(2); }
+      @Override public void onClick(View v) {
+        boolean changed = starPortMode;
+        onModeChanged(false);
+        sourceTab.setModeExternal(false);
+        if (changed) selectTab(2);
+      }
     });
     modeBar.addView(modePillAa, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -123,12 +144,17 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     modePillSp.setGravity(Gravity.CENTER);
     modePillSp.setPadding(0, UiKit.dp(this, 7), 0, UiKit.dp(this, 7));
     modePillSp.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { onModeChanged(true); sourceTab.setModeExternal(true); selectTab(2); }
+      @Override public void onClick(View v) {
+        boolean changed = !starPortMode;
+        onModeChanged(true);
+        sourceTab.setModeExternal(true);
+        if (changed) selectTab(2);
+      }
     });
     modeBar.addView(modePillSp, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     hero.addView(modeBar, mbLp);
 
-    statusTv = UiKit.makeText(this, "Ready · tap Source to switch AA / StarPort", 12, UiKit.AA_FILL, false);
+    statusTv = UiKit.makeText(this, "Idle · ready to cast", 12, UiKit.TEXT_MUTED, false);
     hero.addView(statusTv);
     root.addView(hero);
 
@@ -154,8 +180,8 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     castPane.setOrientation(LinearLayout.VERTICAL);
     root.addView(castPane);
 
-    // Live 576x192 Cluster Bezel Preview + Mirror Card
-    LinearLayout mirrorCard = UiKit.makeCard(this, 28, UiKit.CARD_BG, UiKit.HAIRLINE);
+    // Live 576x192 Cluster Bezel Preview + Dynamic Screen/Single-App Cast Card
+    LinearLayout mirrorCard = UiKit.makeCard(this, 26, UiKit.CARD_BG, UiKit.HAIRLINE);
     LinearLayout cropHeader = new LinearLayout(this);
     cropHeader.setOrientation(LinearLayout.HORIZONTAL);
     cropHeader.setGravity(Gravity.CENTER_VERTICAL);
@@ -168,65 +194,107 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
 
     clusterPreview = new UiKit.ClusterStripView(this);
     LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 76));
-    cpLp.setMargins(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 6));
+        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 72));
+    cpLp.setMargins(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 4));
     mirrorCard.addView(clusterPreview, cpLp);
 
     cropSeek = new SeekBar(this);
     cropSeek.setMax(100);
     cropSeek.setProgress(savedCrop);
-    cropSeek.setPadding(UiKit.dp(this, 2), UiKit.dp(this, 8), UiKit.dp(this, 2), UiKit.dp(this, 10));
+    cropSeek.setPadding(UiKit.dp(this, 2), UiKit.dp(this, 6), UiKit.dp(this, 2), UiKit.dp(this, 10));
     cropSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
       @Override public void onProgressChanged(SeekBar s, int pr, boolean u) {
         cropValueTv.setText("Crop " + pr + "%");
         clusterPreview.setState(pr, UiKit.accentFill(starPortMode), isLive);
       }
       @Override public void onStartTrackingTouch(SeekBar s) {}
-      @Override public void onStopTrackingTouch(SeekBar s) {}
+      @Override public void onStopTrackingTouch(SeekBar s) { savePrefs(); }
     });
     mirrorCard.addView(cropSeek);
 
-    Button projBtn = UiKit.makeButton(this, "Start Screen / Single-App Cast",
+    projBtn = UiKit.makeButton(this, "Start Screen / Single-App Cast",
         UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK, 24);
     projBtn.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { startProjection(); }
+      @Override public void onClick(View v) {
+        if (activeCastMode == MODE_SCREEN && (StreamService.running || isLive)) {
+          stopAll();
+        } else {
+          startProjection();
+        }
+      }
     });
     mirrorCard.addView(projBtn);
     castPane.addView(mirrorCard);
 
-    // Head Unit Target (compact 2-column card)
-    LinearLayout netCard = UiKit.makeCard(this, 24, UiKit.CARD_BG, UiKit.HAIRLINE);
-    netCard.addView(UiKit.makeText(this, "Head Unit Target", 15, UiKit.TEXT_MAIN, true));
+    // Collapsible Head Unit Target (collapsed by default so Shizuku sits right above the fold)
+    LinearLayout netCard = UiKit.makeCard(this, 22, UiKit.CARD_BG, UiKit.HAIRLINE);
+    netCard.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 13), UiKit.dp(this, 16), UiKit.dp(this, 13));
+    LinearLayout netHeader = new LinearLayout(this);
+    netHeader.setOrientation(LinearLayout.HORIZONTAL);
+    netHeader.setGravity(Gravity.CENTER_VERTICAL);
+    netHeader.addView(UiKit.makeText(this, "Head Unit Target", 14, UiKit.TEXT_MAIN, true),
+        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    netSummaryBadge = UiKit.makeBadge(this, "", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MUTED);
+    netHeader.addView(netSummaryBadge);
+    netHeader.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) {
+        netExpanded = !netExpanded;
+        netFieldsBox.setVisibility(netExpanded ? View.VISIBLE : View.GONE);
+        if (!netExpanded) savePrefs();
+        updateNetSummary();
+      }
+    });
+    netCard.addView(netHeader);
+
+    netFieldsBox = new LinearLayout(this);
+    netFieldsBox.setOrientation(LinearLayout.VERTICAL);
+    netFieldsBox.setVisibility(View.GONE);
 
     LinearLayout r1 = new LinearLayout(this);
     r1.setOrientation(LinearLayout.HORIZONTAL);
     LinearLayout hostBox = makeColumn(r1, 2.3f, 0);
-    hostEt = labeledInput(hostBox, "HU IP / Tailscale", p.getString("host", "192.168.77.1"));
+    hostEt = labeledInput(hostBox, "HU IP / Tailscale", p.getString("host", "192.168.77.1"),
+        "192.168.77.1", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
     LinearLayout portBox = makeColumn(r1, 1f, UiKit.dp(this, 10));
-    portEt = labeledInput(portBox, "Port", String.valueOf(p.getInt("port", 5290)));
-    netCard.addView(r1);
+    portEt = labeledInput(portBox, "Port", String.valueOf(p.getInt("port", 5290)),
+        "5290", InputType.TYPE_CLASS_NUMBER);
+    netFieldsBox.addView(r1);
 
     LinearLayout r2 = new LinearLayout(this);
     r2.setOrientation(LinearLayout.HORIZONTAL);
     LinearLayout fpsBox = makeColumn(r2, 1f, 0);
-    fpsEt = labeledInput(fpsBox, "FPS (1–60)", String.valueOf(p.getInt("fps", 60)));
+    fpsEt = labeledInput(fpsBox, "FPS (1–60)", String.valueOf(p.getInt("fps", 60)),
+        "60", InputType.TYPE_CLASS_NUMBER);
     LinearLayout qualBox = makeColumn(r2, 1f, UiKit.dp(this, 10));
-    qualEt = labeledInput(qualBox, "Quality (30–95)", String.valueOf(p.getInt("quality", 60)));
-    netCard.addView(r2);
+    qualEt = labeledInput(qualBox, "Quality (30–95)", String.valueOf(p.getInt("quality", 60)),
+        "60", InputType.TYPE_CLASS_NUMBER);
+    netFieldsBox.addView(r2);
+    netCard.addView(netFieldsBox);
     castPane.addView(netCard);
+    updateNetSummary();
 
-    // Screen-Off Shizuku Cast (explicitly tagged Optional)
-    LinearLayout shizukuCard = UiKit.makeCard(this, 24, UiKit.CARD_BG, UiKit.HAIRLINE);
+    // Screen-Off Shizuku Cast Card (with live Shizuku VirtualDisplay status baked right in)
+    LinearLayout shizukuCard = UiKit.makeCard(this, 26, UiKit.CARD_BG, UiKit.HAIRLINE);
     LinearLayout shHead = new LinearLayout(this);
     shHead.setOrientation(LinearLayout.HORIZONTAL);
     shHead.setGravity(Gravity.CENTER_VERTICAL);
     shHead.addView(UiKit.makeText(this, "Screen-Off Cast · Shizuku", 15, UiKit.TEXT_MAIN, true),
         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-    shHead.addView(UiKit.makeBadge(this, "Optional", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MUTED));
+    shizukuBadge = UiKit.makeBadge(this, "CHECKING", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MUTED);
+    shHead.addView(shizukuBadge);
     shizukuCard.addView(shHead);
 
+    // Dedicated Shizuku VirtualDisplay status strip right inside the Shizuku card
+    shizukuStatusTv = UiKit.makeText(this, "Checking Shizuku service...", 12, UiKit.TEXT_MUTED, false);
+    shizukuStatusTv.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8));
+    shizukuStatusTv.setBackground(UiKit.strokedRect(UiKit.CARD_ELEV, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 14)));
+    LinearLayout.LayoutParams shStLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    shStLp.setMargins(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 2));
+    shizukuCard.addView(shizukuStatusTv, shStLp);
+
     TextView appLbl = UiKit.makeText(this, "Virtual Display App", 12, UiKit.TEXT_MUTED, false);
-    appLbl.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 5));
+    appLbl.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 5));
     shizukuCard.addView(appLbl);
 
     loadApps();
@@ -256,12 +324,42 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     shizukuCard.addView(appSpin, new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 46)));
 
-    urlEt = labeledInput(shizukuCard, "Video URL (or Share → Cast to Cluster)", p.getString("last_url", ""));
+    TextView urlLbl = UiKit.makeText(this, "Video URL (or Share → Cast to Cluster)", 12, UiKit.TEXT_MUTED, false);
+    urlLbl.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 5));
+    shizukuCard.addView(urlLbl);
+
+    LinearLayout urlRow = new LinearLayout(this);
+    urlRow.setOrientation(LinearLayout.HORIZONTAL);
+    urlRow.setGravity(Gravity.CENTER_VERTICAL);
+    urlEt = UiKit.makeField(this, p.getString("last_url", ""), "https://youtu.be/... or Share → Cast");
+    urlEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+    urlRow.addView(urlEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+    TextView clearUrlBtn = UiKit.makeChip(this, "×");
+    clearUrlBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+    clearUrlBtn.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 9), UiKit.dp(this, 14), UiKit.dp(this, 9));
+    clearUrlBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) {
+        urlEt.setText("");
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("last_url").apply();
+      }
+    });
+    LinearLayout.LayoutParams clrLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    clrLp.setMargins(UiKit.dp(this, 8), 0, 0, 0);
+    urlRow.addView(clearUrlBtn, clrLp);
+    shizukuCard.addView(urlRow);
 
     castUrlBtn = UiKit.makeButton(this, "Cast URL (Screen-Off Safe)",
         UiKit.AA_FILL, UiKit.AA_STROKE, UiKit.AA_ON_FILL, 24);
     castUrlBtn.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { castUrl(urlEt.getText().toString().trim()); }
+      @Override public void onClick(View v) {
+        if (activeCastMode == MODE_URL && ShizukuBridge.isRunning()) {
+          stopAll();
+        } else {
+          castUrl(urlEt.getText().toString().trim());
+        }
+      }
     });
     LinearLayout.LayoutParams cuLp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -271,23 +369,19 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     shizukuBtn = UiKit.makeButton(this, "Start Virtual Display App",
         UiKit.AA_TONAL, UiKit.AA_STROKE, UiKit.AA_FILL, 24);
     shizukuBtn.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { startShizuku(); }
+      @Override public void onClick(View v) {
+        if (activeCastMode == MODE_SHIZUKU_APP && ShizukuBridge.isRunning()) {
+          stopAll();
+        } else {
+          startShizuku();
+        }
+      }
     });
     LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     sbLp.setMargins(0, UiKit.dp(this, 8), 0, 0);
     shizukuCard.addView(shizukuBtn, sbLp);
     castPane.addView(shizukuCard);
-
-    Button stopBtn = UiKit.makeButton(this, "Stop Streaming",
-        UiKit.DANGER_TONAL, 0, UiKit.DANGER_INK, 24);
-    stopBtn.setOnClickListener(new View.OnClickListener() {
-      @Override public void onClick(View v) { stopAll(); }
-    });
-    LinearLayout.LayoutParams stpLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    stpLp.setMargins(0, UiKit.dp(this, 2), 0, 0);
-    castPane.addView(stopBtn, stpLp);
 
     // --- TAB 1: AA DPI ---
     tuneTab = new TuneTab(this);
@@ -299,7 +393,6 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     sourcePane = sourceTab.build();
     root.addView(sourcePane);
 
-    // Honor intent tab shortcut
     String extraTab = getIntent() != null ? getIntent().getStringExtra("tab") : null;
     int startTab = "dpi".equals(extraTab) ? 1 : ("source".equals(extraTab) ? 2 : 0);
     applyAccentTheme();
@@ -317,30 +410,179 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
 
   private void applyAccentTheme() {
     int fill = UiKit.accentFill(starPortMode);
-    int onFill = UiKit.accentOnFill(starPortMode);
     int tonal = UiKit.accentTonal(starPortMode);
     int stroke = UiKit.accentStroke(starPortMode);
 
-    // Hero mode switcher pills
     modePillAa.setBackground(!starPortMode ? UiKit.roundRect(UiKit.AA_FILL, UiKit.dp(this, 999)) : null);
     modePillAa.setTextColor(!starPortMode ? UiKit.AA_ON_FILL : UiKit.TEXT_MUTED);
     modePillSp.setBackground(starPortMode ? UiKit.roundRect(UiKit.SP_FILL, UiKit.dp(this, 999)) : null);
     modePillSp.setTextColor(starPortMode ? UiKit.SP_ON_FILL : UiKit.TEXT_MUTED);
 
-    statusTv.setTextColor(fill);
+    statusTv.setTextColor(isLive ? fill : UiKit.TEXT_MUTED);
     cropValueTv.setBackground(UiKit.strokedRect(tonal, stroke, UiKit.dp(this, 1), UiKit.dp(this, 999)));
     cropValueTv.setTextColor(fill);
     cropSeek.setProgressTintList(ColorStateList.valueOf(fill));
     cropSeek.setThumbTintList(ColorStateList.valueOf(fill));
     clusterPreview.setState(cropSeek.getProgress(), fill, isLive);
 
-    castUrlBtn.setBackground(UiKit.rippleRect(fill, stroke, UiKit.dp(this, 1), UiKit.dp(this, 24), 0x33000000));
-    castUrlBtn.setTextColor(onFill);
-    shizukuBtn.setBackground(UiKit.rippleRect(tonal, stroke, UiKit.dp(this, 1), UiKit.dp(this, 24), 0x33FFFFFF));
-    shizukuBtn.setTextColor(fill);
-
+    updateCastButtons();
     if (tuneTab != null) tuneTab.setAccentMode(starPortMode);
     updateTabStyles();
+  }
+
+  private void updateCastButtons() {
+    int fill = UiKit.accentFill(starPortMode);
+    int onFill = UiKit.accentOnFill(starPortMode);
+    int tonal = UiKit.accentTonal(starPortMode);
+    int stroke = UiKit.accentStroke(starPortMode);
+    boolean shRunning = ShizukuBridge.isRunning();
+    boolean screenLive = (activeCastMode == MODE_SCREEN) && (StreamService.running || isLive);
+    boolean urlLive = (activeCastMode == MODE_URL) && shRunning;
+    boolean appLive = (activeCastMode == MODE_SHIZUKU_APP) && shRunning;
+
+    if (screenLive) {
+      projBtn.setText("Stop Screen / Single-App Cast");
+      projBtn.setBackground(UiKit.rippleRect(UiKit.DANGER_TONAL, UiKit.DANGER_STROKE, UiKit.dp(this, 1), UiKit.dp(this, 24), 0x33FFFFFF));
+      projBtn.setTextColor(UiKit.DANGER_INK);
+    } else {
+      projBtn.setText("Start Screen / Single-App Cast");
+      projBtn.setBackground(UiKit.rippleRect(UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 24), 0x33FFFFFF));
+      projBtn.setTextColor(UiKit.STONE_INK);
+    }
+
+    if (urlLive) {
+      castUrlBtn.setText("Stop URL Cast");
+      castUrlBtn.setBackground(UiKit.rippleRect(UiKit.DANGER_TONAL, UiKit.DANGER_STROKE, UiKit.dp(this, 1), UiKit.dp(this, 24), 0x33FFFFFF));
+      castUrlBtn.setTextColor(UiKit.DANGER_INK);
+    } else {
+      castUrlBtn.setText("Cast URL (Screen-Off Safe)");
+      castUrlBtn.setBackground(UiKit.rippleRect(fill, stroke, UiKit.dp(this, 1), UiKit.dp(this, 24), 0x33000000));
+      castUrlBtn.setTextColor(onFill);
+    }
+
+    if (appLive) {
+      shizukuBtn.setText("Stop Virtual Display App");
+      shizukuBtn.setBackground(UiKit.rippleRect(UiKit.DANGER_TONAL, UiKit.DANGER_STROKE, UiKit.dp(this, 1), UiKit.dp(this, 24), 0x33FFFFFF));
+      shizukuBtn.setTextColor(UiKit.DANGER_INK);
+    } else {
+      shizukuBtn.setText("Start Virtual Display App");
+      shizukuBtn.setBackground(UiKit.rippleRect(tonal, stroke, UiKit.dp(this, 1), UiKit.dp(this, 24), 0x33FFFFFF));
+      shizukuBtn.setTextColor(fill);
+    }
+  }
+
+  private void syncLiveState() {
+    int fill = UiKit.accentFill(starPortMode);
+    int tonal = UiKit.accentTonal(starPortMode);
+    int stroke = UiKit.accentStroke(starPortMode);
+
+    if (ShizukuBridge.isRunning()) {
+      shizukuNotice = null;
+      shizukuNoticeErr = false;
+      if (activeCastMode != MODE_URL && activeCastMode != MODE_SHIZUKU_APP) {
+        setActiveCastMode(MODE_SHIZUKU_APP);
+      }
+      int id = ShizukuBridge.readActiveDisplayId();
+      String dLabel = id > 0 ? ("DISPLAY #" + id + " LIVE") : "VIRTUAL DISPLAY LIVE";
+      shizukuBadge.setText(dLabel);
+      shizukuBadge.setBackground(UiKit.strokedRect(tonal, stroke, UiKit.dp(this, 1), UiKit.dp(this, 999)));
+      shizukuBadge.setTextColor(fill);
+
+      String dText = id > 0 ? (" #" + id) : "";
+      shizukuStatusTv.setText("VirtualDisplay" + dText + " active (screen-off safe) → " + targetSummary());
+      shizukuStatusTv.setTextColor(fill);
+      shizukuStatusTv.setBackground(UiKit.strokedRect(tonal, stroke, UiKit.dp(this, 1), UiKit.dp(this, 14)));
+
+      setHeroStatus("Streaming · VirtualDisplay" + dText, true);
+    } else if (StreamService.running || !"Idle".equals(StreamService.statusLine)) {
+      if (activeCastMode != MODE_SCREEN) setActiveCastMode(MODE_SCREEN);
+      setHeroStatus(StreamService.statusLine, true);
+      renderIdleShizukuCard();
+    } else {
+      if (activeCastMode != MODE_NONE) setActiveCastMode(MODE_NONE);
+      setHeroStatus("Idle · " + targetSummary(), false);
+      renderIdleShizukuCard();
+    }
+    updateCastButtons();
+  }
+
+  private void renderIdleShizukuCard() {
+    int fill = UiKit.accentFill(starPortMode);
+    int tonal = UiKit.accentTonal(starPortMode);
+    int stroke = UiKit.accentStroke(starPortMode);
+
+    if (shizukuProbeState == ShizukuBridge.STATE_READY) {
+      shizukuBadge.setText("SHIZUKU READY");
+      shizukuBadge.setBackground(UiKit.strokedRect(tonal, stroke, UiKit.dp(this, 1), UiKit.dp(this, 999)));
+      shizukuBadge.setTextColor(fill);
+    } else if (shizukuProbeState == ShizukuBridge.STATE_NO_PERM) {
+      shizukuBadge.setText("NEEDS PERM");
+      shizukuBadge.setBackground(UiKit.strokedRect(UiKit.SP_TONAL, UiKit.SP_STROKE, UiKit.dp(this, 1), UiKit.dp(this, 999)));
+      shizukuBadge.setTextColor(UiKit.SP_FILL);
+    } else if (shizukuProbeState == ShizukuBridge.STATE_OFF) {
+      shizukuBadge.setText("SHIZUKU OFF");
+      shizukuBadge.setBackground(UiKit.strokedRect(UiKit.DANGER_TONAL, UiKit.DANGER_STROKE, UiKit.dp(this, 1), UiKit.dp(this, 999)));
+      shizukuBadge.setTextColor(UiKit.DANGER_INK);
+    } else {
+      shizukuBadge.setText("CHECKING");
+      shizukuBadge.setBackground(UiKit.strokedRect(UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 999)));
+      shizukuBadge.setTextColor(UiKit.TEXT_MUTED);
+    }
+
+    if (shizukuNotice != null) {
+      shizukuStatusTv.setText(shizukuNotice);
+      shizukuStatusTv.setTextColor(shizukuNoticeErr ? UiKit.DANGER_INK : fill);
+      shizukuStatusTv.setBackground(UiKit.strokedRect(
+          shizukuNoticeErr ? UiKit.DANGER_TONAL : UiKit.CARD_ELEV,
+          shizukuNoticeErr ? UiKit.DANGER_STROKE : UiKit.HAIRLINE,
+          UiKit.dp(this, 1), UiKit.dp(this, 14)));
+      return;
+    }
+
+    shizukuStatusTv.setBackground(UiKit.strokedRect(UiKit.CARD_ELEV, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 14)));
+    if (shizukuProbeState == ShizukuBridge.STATE_READY) {
+      shizukuStatusTv.setText("Shizuku ready · cast a URL or app with phone screen off");
+      shizukuStatusTv.setTextColor(UiKit.TEXT_MUTED);
+    } else if (shizukuProbeState == ShizukuBridge.STATE_NO_PERM) {
+      shizukuStatusTv.setText("Shizuku running · tap Cast below to approve permission");
+      shizukuStatusTv.setTextColor(UiKit.SP_FILL);
+    } else if (shizukuProbeState == ShizukuBridge.STATE_OFF) {
+      shizukuStatusTv.setText("Shizuku not running · start Shizuku for screen-off casting");
+      shizukuStatusTv.setTextColor(UiKit.TEXT_MUTED);
+    } else {
+      shizukuStatusTv.setText("Checking Shizuku service...");
+      shizukuStatusTv.setTextColor(UiKit.TEXT_MUTED);
+    }
+  }
+
+  private void probeShizukuAsync() {
+    new Thread(new Runnable() {
+      @Override public void run() {
+        final int st = ShizukuBridge.probeState(MainActivity.this);
+        ui.post(new Runnable() {
+          @Override public void run() {
+            shizukuProbeState = st;
+            syncLiveState();
+          }
+        });
+      }
+    }, "cc-shizuku-probe").start();
+  }
+
+  private void setActiveCastMode(int mode) {
+    this.activeCastMode = mode;
+    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("active_cast_mode", mode).apply();
+  }
+
+  private String targetSummary() {
+    String host = hostEt.getText().toString().trim();
+    if (host.isEmpty()) host = "192.168.77.1";
+    return host + ":" + parseInt(portEt, 5290);
+  }
+
+  private void updateNetSummary() {
+    String arrow = netExpanded ? " ▲" : " ▾";
+    netSummaryBadge.setText(targetSummary() + " · " + parseInt(fpsEt, 60) + "fps · Q" + parseInt(qualEt, 60) + arrow);
   }
 
   private TextView makeTabButton(String label, final int idx) {
@@ -359,6 +601,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     tunePane.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
     sourcePane.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
     updateTabStyles();
+    if (idx == 2 && sourceTab != null) sourceTab.onTabSelected();
   }
 
   private void updateTabStyles() {
@@ -374,12 +617,13 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     tv.setTextColor(active ? onFill : UiKit.TEXT_MUTED);
   }
 
-  private void setStatus(String msg, boolean active) {
+  private void setHeroStatus(String msg, boolean active) {
     this.isLive = active;
     int fill = UiKit.accentFill(starPortMode);
     int tonal = UiKit.accentTonal(starPortMode);
     int stroke = UiKit.accentStroke(starPortMode);
     statusTv.setText(msg);
+    statusTv.setTextColor(active ? fill : UiKit.TEXT_MUTED);
     statusBadge.setText(active ? "LIVE" : "IDLE");
     statusBadge.setBackground(UiKit.strokedRect(active ? tonal : UiKit.FIELD_BG,
         active ? stroke : UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 999)));
@@ -409,7 +653,9 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
           selectTab(0);
           castUrl(url);
         } else {
-          setStatus("No URL found in shared text", false);
+          shizukuNotice = "No URL found in shared text";
+          shizukuNoticeErr = true;
+          syncLiveState();
         }
       }
     }
@@ -442,7 +688,9 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
 
   private void castUrl(final String url) {
     if (url == null || url.isEmpty()) {
-      setStatus("Enter or share a video URL first", false);
+      shizukuNotice = "Enter or share a video URL first";
+      shizukuNoticeErr = true;
+      syncLiveState();
       return;
     }
     savePrefs();
@@ -453,21 +701,43 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     final int fps = parseInt(fpsEt, 60);
     final int qual = parseInt(qualEt, 60);
     final String pkg = pickPackageForUrl(url);
-    setStatus("Casting URL -> " + (pkg != null ? pkg : "default") + "...", true);
+    shizukuNotice = "Starting URL cast → " + (pkg != null ? pkg : "default") + "...";
+    shizukuNoticeErr = false;
+    setActiveCastMode(MODE_URL);
+    syncLiveState();
     new Thread(new Runnable() {
       @Override public void run() {
         final String res = ShizukuBridge.castUrl(MainActivity.this, host, port, fps, qual, url, pkg);
         ui.post(new Runnable() {
           @Override public void run() {
-            setStatus("ok".equals(res) ? "Casting URL (screen-off safe): " + url : res, "ok".equals(res));
+            if ("ok".equals(res)) {
+              shizukuNotice = null;
+              shizukuNoticeErr = false;
+              setActiveCastMode(MODE_URL);
+            } else {
+              shizukuNotice = res;
+              shizukuNoticeErr = true;
+              setActiveCastMode(MODE_NONE);
+            }
+            probeShizukuAsync();
           }
         });
       }
     }, "cc-shizuku-url").start();
   }
 
-  @Override protected void onResume() { super.onResume(); ui.post(statusTick); }
-  @Override protected void onPause() { ui.removeCallbacks(statusTick); super.onPause(); }
+  @Override
+  protected void onResume() {
+    super.onResume();
+    probeShizukuAsync();
+    ui.post(statusTick);
+  }
+
+  @Override
+  protected void onPause() {
+    ui.removeCallbacks(statusTick);
+    super.onPause();
+  }
 
   private void loadApps() {
     PackageManager pm = getPackageManager();
@@ -479,8 +749,16 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
         return a.loadLabel(pm).toString().compareToIgnoreCase(b.loadLabel(pm).toString());
       }
     });
+    Map<String, Integer> counts = new HashMap<String, Integer>();
     for (ResolveInfo ri : list) {
-      appLabels.add(ri.loadLabel(pm).toString() + " (" + ri.activityInfo.packageName + ")");
+      String lbl = ri.loadLabel(pm).toString();
+      Integer c = counts.get(lbl);
+      counts.put(lbl, c == null ? 1 : c + 1);
+    }
+    for (ResolveInfo ri : list) {
+      String lbl = ri.loadLabel(pm).toString();
+      Integer c = counts.get(lbl);
+      appLabels.add(c != null && c > 1 ? (lbl + " (" + ri.activityInfo.packageName + ")") : lbl);
       appComponents.add(ri.activityInfo.packageName + "/" + ri.activityInfo.name);
     }
   }
@@ -495,6 +773,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     int idx = appSpin.getSelectedItemPosition();
     if (idx >= 0 && idx < appComponents.size()) e.putString("comp", appComponents.get(idx));
     e.apply();
+    updateNetSummary();
   }
 
   private void startShizuku() {
@@ -506,13 +785,25 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     final int port = parseInt(portEt, 5290);
     final int fps = parseInt(fpsEt, 60);
     final int qual = parseInt(qualEt, 60);
-    setStatus("Starting Shizuku VirtualDisplay...", true);
+    shizukuNotice = "Starting Shizuku VirtualDisplay...";
+    shizukuNoticeErr = false;
+    setActiveCastMode(MODE_SHIZUKU_APP);
+    syncLiveState();
     new Thread(new Runnable() {
       @Override public void run() {
         final String res = ShizukuBridge.startVirtualDisplay(MainActivity.this, host, port, fps, qual, comp);
         ui.post(new Runnable() {
           @Override public void run() {
-            setStatus("ok".equals(res) ? "Started Shizuku VirtualDisplay (" + comp + ")" : res, "ok".equals(res));
+            if ("ok".equals(res)) {
+              shizukuNotice = null;
+              shizukuNoticeErr = false;
+              setActiveCastMode(MODE_SHIZUKU_APP);
+            } else {
+              shizukuNotice = res;
+              shizukuNoticeErr = true;
+              setActiveCastMode(MODE_NONE);
+            }
+            probeShizukuAsync();
           }
         });
       }
@@ -522,6 +813,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   private void startProjection() {
     savePrefs();
     ShizukuBridge.stopVirtualDisplay();
+    setActiveCastMode(MODE_NONE);
     MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
     startActivityForResult(mpm.createScreenCaptureIntent(), REQ_PROJ);
   }
@@ -531,13 +823,19 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     Intent stop = new Intent(this, StreamService.class);
     stop.setAction(StreamService.ACTION_STOP);
     startService(stop);
-    setStatus("Stopped", false);
+    shizukuNotice = null;
+    shizukuNoticeErr = false;
+    setActiveCastMode(MODE_NONE);
+    setHeroStatus("Stopped · " + targetSummary(), false);
+    renderIdleShizukuCard();
+    updateCastButtons();
   }
 
   @Override
   protected void onActivityResult(int req, int res, Intent data) {
     super.onActivityResult(req, res, data);
     if (req == REQ_PROJ && res == RESULT_OK && data != null) {
+      setActiveCastMode(MODE_SCREEN);
       Intent svc = new Intent(this, StreamService.class);
       svc.putExtra(StreamService.EXTRA_CODE, res);
       svc.putExtra(StreamService.EXTRA_DATA, data);
@@ -547,6 +845,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
       svc.putExtra(StreamService.EXTRA_QUALITY, parseInt(qualEt, 60));
       svc.putExtra(StreamService.EXTRA_CROP_Y, cropSeek.getProgress());
       startForegroundService(svc);
+      syncLiveState();
     }
   }
 
@@ -559,11 +858,12 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     return col;
   }
 
-  private EditText labeledInput(LinearLayout parent, String label, String def) {
+  private EditText labeledInput(LinearLayout parent, String label, String def, String hint, int inputType) {
     TextView tv = UiKit.makeText(this, label, 12, UiKit.TEXT_MUTED, false);
     tv.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 5));
     parent.addView(tv);
-    EditText et = UiKit.makeField(this, def, null);
+    EditText et = UiKit.makeField(this, def, hint);
+    et.setInputType(inputType);
     parent.addView(et);
     return et;
   }

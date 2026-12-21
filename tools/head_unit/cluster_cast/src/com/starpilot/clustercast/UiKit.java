@@ -24,29 +24,30 @@ import android.widget.TextView;
  * and custom Canvas cockpit previews for ClusterCast.
  */
 final class UiKit {
-  // Surfaces & neutrals
-  static final int BG_CANVAS = 0xFF111315;
-  static final int CARD_BG = 0xFF191C20;
-  static final int CARD_ELEV = 0xFF202429;
-  static final int FIELD_BG = 0xFF24282E;
-  static final int HAIRLINE = 0xFF2A2E35;
-  static final int TEXT_MAIN = 0xFFF4F2EE;
-  static final int TEXT_MUTED = 0xFF9B9CA0;
-  static final int STONE_TONAL = 0xFF33312B;
+  // AMOLED True-Black surfaces & neutrals
+  static final int BG_CANVAS = 0xFF000000;
+  static final int CARD_BG = 0xFF090B0E;
+  static final int CARD_ELEV = 0xFF101318;
+  static final int FIELD_BG = 0xFF13171D;
+  static final int HAIRLINE = 0xFF20252D;
+  static final int TEXT_MAIN = 0xFFF5F4F0;
+  static final int TEXT_MUTED = 0xFF8E939C;
+  static final int STONE_TONAL = 0xFF191C21;
   static final int STONE_INK = 0xFFF2ECE2;
-  static final int DANGER_TONAL = 0xFF422523;
-  static final int DANGER_INK = 0xFFFFB4AB;
+  static final int DANGER_TONAL = 0xFF2E1215;
+  static final int DANGER_STROKE = 0xFF6E272D;
+  static final int DANGER_INK = 0xFFFFA8A1;
 
   // Mode accents: Android Auto (Cielo Teal) vs StarPort (Cockpit Amber-Gold)
   static final int AA_FILL = 0xFF8CE0D0;
-  static final int AA_ON_FILL = 0xFF0D2421;
-  static final int AA_TONAL = 0xFF1A3330;
-  static final int AA_STROKE = 0xFF2F5954;
+  static final int AA_ON_FILL = 0xFF071A17;
+  static final int AA_TONAL = 0xFF0E2421;
+  static final int AA_STROKE = 0xFF234D47;
 
   static final int SP_FILL = 0xFFF4BE72;
-  static final int SP_ON_FILL = 0xFF2A1A04;
-  static final int SP_TONAL = 0xFF352817;
-  static final int SP_STROKE = 0xFF5E4627;
+  static final int SP_ON_FILL = 0xFF241502;
+  static final int SP_TONAL = 0xFF261C0D;
+  static final int SP_STROKE = 0xFF543D1E;
 
   static int accentFill(boolean starPort) { return starPort ? SP_FILL : AA_FILL; }
   static int accentOnFill(boolean starPort) { return starPort ? SP_ON_FILL : AA_ON_FILL; }
@@ -177,18 +178,18 @@ final class UiKit {
       // Outer cluster bezel
       r.set(pad, pad, w - pad, h - pad);
       p.setStyle(Paint.Style.FILL);
-      p.setColor(0xFF0D0F12);
+      p.setColor(0xFF030405);
       canvas.drawRoundRect(r, rad, rad, p);
 
       p.setStyle(Paint.Style.STROKE);
       p.setStrokeWidth(dp(getContext(), 1));
-      p.setColor(live ? accent : 0xFF343942);
+      p.setColor(live ? accent : 0xFF252B33);
       canvas.drawRoundRect(r, rad, rad, p);
 
       // Subtle Civic arch ticks left/right
       float archW = h * 0.42f;
       p.setStrokeWidth(dp(getContext(), 2));
-      p.setColor(0xFF282D34);
+      p.setColor(0xFF1E232A);
       canvas.drawArc(pad + dp(getContext(), 10), pad + dp(getContext(), 8),
           pad + dp(getContext(), 10) + archW, h - pad - dp(getContext(), 8),
           115, 130, false, p);
@@ -203,7 +204,7 @@ final class UiKit {
       float sy2 = h * 0.82f;
       r.set(sx1, sy1, sx2, sy2);
       p.setStyle(Paint.Style.FILL);
-      p.setColor(0xFF171B20);
+      p.setColor(0xFF0D1014);
       canvas.drawRoundRect(r, dp(getContext(), 10), dp(getContext(), 10), p);
 
       // Crop Y movable band inside the strip
@@ -258,11 +259,11 @@ final class UiKit {
       // Outer HU screen bezel
       r.set(pad, pad, w - pad, h - pad);
       p.setStyle(Paint.Style.FILL);
-      p.setColor(0xFF0E1013);
+      p.setColor(0xFF040507);
       canvas.drawRoundRect(r, rad, rad, p);
       p.setStyle(Paint.Style.STROKE);
       p.setStrokeWidth(d);
-      p.setColor(0xFF343942);
+      p.setColor(0xFF252B33);
       canvas.drawRoundRect(r, rad, rad, p);
 
       float ix = pad + 5f * d;

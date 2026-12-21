@@ -138,6 +138,7 @@ final class TuneTab {
     hostRow.setPadding(0, UiKit.dp(act, 10), 0, 0);
 
     endpointEt = UiKit.makeField(act, savedEndpoint, "192.168.77.1:5289");
+    endpointEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
     hostRow.addView(endpointEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
     Button pullBtn = UiKit.makeButton(act, "Pull", UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK, 18);

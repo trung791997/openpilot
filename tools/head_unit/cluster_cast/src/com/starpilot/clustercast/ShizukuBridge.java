@@ -171,6 +171,16 @@ public final class ShizukuBridge {
     }
   }
 
+  public static final int STATE_OFF = 0;
+  public static final int STATE_NO_PERM = 1;
+  public static final int STATE_READY = 2;
+
+  public static int probeState(Context ctx) {
+    IBinder svc = getBinder(ctx);
+    if (svc == null) return STATE_OFF;
+    return hasPermission(svc) ? STATE_READY : STATE_NO_PERM;
+  }
+
   public static int readActiveDisplayId() {
     File f = new File(DISPLAY_ID_FILE);
     if (!f.exists()) return -1;

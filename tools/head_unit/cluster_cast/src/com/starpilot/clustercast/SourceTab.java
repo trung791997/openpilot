@@ -40,6 +40,7 @@ final class SourceTab {
   private final Handler ui = new Handler(Looper.getMainLooper());
 
   private boolean starPortMode;
+  private boolean checkedOnce = false;
   private LinearLayout aaCard, spCard;
   private TextView aaStateTv, spStateTv, aaTitleTv, spTitleTv;
   private EditText huSwitchEt;
@@ -114,6 +115,7 @@ final class SourceTab {
     ipRow.setOrientation(LinearLayout.HORIZONTAL);
     ipRow.setGravity(Gravity.CENTER_VERTICAL);
     huSwitchEt = UiKit.makeField(act, savedEndpoint, DEFAULT_HU_SWITCH);
+    huSwitchEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
     ipRow.addView(huSwitchEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
     Button pingBtn = UiKit.makeButton(act, "Check", UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK, 18);
@@ -158,6 +160,13 @@ final class SourceTab {
 
     selectMode(starPortMode, false);
     return root;
+  }
+
+  void onTabSelected() {
+    if (!checkedOnce) {
+      checkedOnce = true;
+      checkBridge();
+    }
   }
 
   void setModeExternal(boolean starPort) {
