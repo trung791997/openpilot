@@ -59,6 +59,15 @@ final class TuneTab {
     if (dpiHeroTv != null) refresh();
   }
 
+  void syncEndpointFromPrefs() {
+    if (endpointEt == null) return;
+    SharedPreferences sp = act.getSharedPreferences(PREFS, Activity.MODE_PRIVATE);
+    String saved = sp.getString("hu_switch_endpoint", sp.getString("tune_endpoint", "192.168.77.1:5289"));
+    if (saved != null && saved.trim().length() > 0 && !saved.equals(endpointEt.getText().toString().trim())) {
+      endpointEt.setText(saved.trim());
+    }
+  }
+
   View build(String defaultHost) {
     SharedPreferences sp = act.getSharedPreferences(PREFS, Activity.MODE_PRIVATE);
     String savedEndpoint = sp.getString("tune_endpoint", defaultHost + ":5289");
@@ -247,24 +256,28 @@ final class TuneTab {
   }
 
   private void sendRequest(final String method, final String query) {
-    final String endpoint = endpointEt.getText().toString().trim();
-    if (endpoint.isEmpty()) {
+    final String rawEp = endpointEt.getText().toString().trim();
+    if (rawEp.isEmpty()) {
       setStatus("Enter endpoint host:port first", true);
       return;
     }
+    final String base = (rawEp.startsWith("http://") || rawEp.startsWith("https://"))
+        ? rawEp : ("http://" + rawEp);
+    final String cleanEp = rawEp.replaceFirst("^https?://", "");
     act.getSharedPreferences(PREFS, Activity.MODE_PRIVATE).edit()
-        .putString("tune_endpoint", endpoint)
+        .putString("tune_endpoint", cleanEp)
+        .putString("hu_switch_endpoint", cleanEp)
         .putInt("tune_dpi", dpi)
         .putInt("tune_fps", fps)
         .putInt("tune_vtime", vtime)
         .apply();
-    setStatus("Connecting to " + endpoint + "...", false);
+    setStatus("Connecting to " + cleanEp + "...", false);
 
     new Thread(new Runnable() {
       @Override public void run() {
         HttpURLConnection conn = null;
         try {
-          URL url = new URL("http://" + endpoint + "/tune" + (query != null ? ("?" + query) : ""));
+          URL url = new URL(base + "/tune" + (query != null ? ("?" + query) : ""));
           conn = (HttpURLConnection) url.openConnection();
           conn.setRequestMethod(method);
           conn.setConnectTimeout(3000);

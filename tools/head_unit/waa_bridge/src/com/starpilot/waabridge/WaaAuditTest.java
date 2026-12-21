@@ -47,6 +47,21 @@ public final class WaaAuditTest {
     String ctext = WaaService.formatClusterProps(ccfg);
     check(ctext.contains("mode=stock\n") && ctext.contains("bar=off\n"), "format cluster props");
 
+    // unixSocketListed (non-destructive /proc/net/unix check)
+    String procUnix =
+        "Num       RefCount Protocol Flags    Type St Inode Path\n"
+        + "00000000: 00000002 00000000 00010000 0001 01 12345 @aaroad.cstream\n"
+        + "00000000: 00000002 00000000 00010000 0001 01 12346 @aaroad.climate\n"
+        + "00000000: 00000002 00000000 00010000 0001 01 12347 @aaroad.cstream2\n";
+    check(WaaService.unixSocketListed(procUnix, "aaroad.cstream"), "matches @aaroad.cstream");
+    check(WaaService.unixSocketListed(procUnix, "aaroad.climate"), "matches @aaroad.climate");
+    check(!WaaService.unixSocketListed(procUnix, "waa_gal"), "missing socket returns false");
+    check(!WaaService.unixSocketListed(
+        "00000000: 00000002 00000000 00010000 0001 01 12347 @aaroad.cstream2\n",
+        "aaroad.cstream"), "prefix does not false-match");
+    check(!WaaService.unixSocketListed(null, "aaroad.cstream"), "null proc text");
+    check(!WaaService.unixSocketListed("", "aaroad.cstream"), "empty proc text");
+
     System.out.println("WaaAuditTest: ALL PASSED");
   }
 }

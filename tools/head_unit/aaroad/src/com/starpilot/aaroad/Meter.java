@@ -28,6 +28,7 @@ final class Meter {
   private static final WeakHashMap<View, Boolean> mapped = new WeakHashMap<View, Boolean>();
   private static volatile CieloClusterCard activeCielo;
   private static volatile String lastMode = "map";
+  private static ClusterPageReader pageReader;
   private static final Handler modeUi = new Handler(Looper.getMainLooper());
   private static Runnable activeWatcher;
 
@@ -40,12 +41,12 @@ final class Meter {
       protected void afterHookedMethod(MethodHookParam param) {
         TextView v = (TextView) param.thisObject;
         try {
-          // Mirror live distance / street text into CieloClusterCard when active
+          // Mirror live distance / street text into CieloClusterCard as fallback when Feed nav is absent
           CieloClusterCard cc = activeCielo;
           if (cc != null && cc.getVisibility() == View.VISIBLE && param.args[0] != null) {
             String nm = name(v);
-            if ("seg_dist".equals(nm)) cc.setNav(param.args[0].toString().trim(), null, null, null, -1f);
-            else if ("next_road".equals(nm)) cc.setNav(null, param.args[0].toString().trim(), null, null, -1f);
+            if ("seg_dist".equals(nm)) cc.setExternalNav(param.args[0].toString().trim(), null);
+            else if ("next_road".equals(nm)) cc.setExternalNav(null, param.args[0].toString().trim());
           }
 
           ViewGroup navi = navi(v);
@@ -108,18 +109,40 @@ final class Meter {
       final CieloClusterCard cielo, final ClusterStreamView cstream) {
     if (activeWatcher != null) modeUi.removeCallbacks(activeWatcher);
     final long[] lastMtime = new long[] {-1L};
+    final boolean[] lastSuppressed = new boolean[] {false};
+    final ClusterPageReader reader = new ClusterPageReader(map.getContext(), new Runnable() {
+      @Override public void run() {
+        boolean sup = pageReader != null && pageReader.shouldSuppressOverlay();
+        if (sup != lastSuppressed[0]) {
+          lastSuppressed[0] = sup;
+          applyMode(lastMode, map, gl, cielo, cstream, sup);
+        }
+      }
+    });
+    pageReader = reader;
+    reader.start();
+
     final Runnable tick = new Runnable() {
       @Override public void run() {
         if (activeWatcher != this) return;
         File f = new File(CLUSTER_MODE_PATH);
         long mt = f.isFile() ? f.lastModified() : 0L;
+        boolean sup = reader.shouldSuppressOverlay();
+        boolean changed = false;
         if (mt != lastMtime[0]) {
           lastMtime[0] = mt;
           String mode = readMode(f);
           if (!mode.equals(lastMode) || mt == 0L) {
             lastMode = mode;
-            applyMode(mode, map, gl, cielo, cstream);
+            changed = true;
           }
+        }
+        if (sup != lastSuppressed[0]) {
+          lastSuppressed[0] = sup;
+          changed = true;
+        }
+        if (changed) {
+          applyMode(lastMode, map, gl, cielo, cstream, sup);
         }
         modeUi.postDelayed(this, 1000L);
       }
@@ -131,6 +154,8 @@ final class Meter {
         if (activeWatcher == tick) {
           modeUi.removeCallbacks(tick);
           activeWatcher = null;
+          reader.stop();
+          if (pageReader == reader) pageReader = null;
         }
       }
     });
@@ -154,10 +179,10 @@ final class Meter {
   }
 
   private static void applyMode(String mode, MapView map, GlRoads gl,
-      CieloClusterCard cielo, ClusterStreamView cstream) {
-    boolean showMap = "map".equals(mode);
-    boolean showCielo = "cielo".equals(mode);
-    boolean allowCast = "cast".equals(mode) || "map".equals(mode);
+      CieloClusterCard cielo, ClusterStreamView cstream, boolean pageSuppressed) {
+    boolean showMap = !pageSuppressed && "map".equals(mode);
+    boolean showCielo = !pageSuppressed && "cielo".equals(mode);
+    boolean allowCast = !pageSuppressed && ("cast".equals(mode) || "map".equals(mode));
 
     map.setModeSuppressed(!showMap);
     if (!showMap && gl != null) gl.setShown(false);
@@ -170,7 +195,7 @@ final class Meter {
     if (cstream != null) {
       cstream.setModeAllowed(allowCast);
     }
-    MapView.say("aaroad: cluster mode -> " + mode);
+    MapView.say("aaroad: cluster mode -> " + mode + (pageSuppressed ? " (yielded to HU interrupt/page)" : ""));
   }
 
   private static ViewGroup navi(View v) {

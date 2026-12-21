@@ -617,29 +617,100 @@ public class WaaService extends Service {
     int[] tcfg = loadTuneConfig();
     Socket tcp = activeTcpClient;
     boolean tcpUp = tcp != null && !tcp.isClosed();
-    boolean climateUp = probeLocalSocket("aaroad.climate");
-    boolean cstreamUp = probeLocalSocket("aaroad.cstream");
+    boolean tcpListening = tcpServer != null && !tcpServer.isClosed();
+    boolean waaGalUp = hasAbstractSocket(LOCAL_SOCKET_NAME);
+    boolean waaStateUp = hasAbstractSocket("waa_state");
+    boolean climateUp = hasAbstractSocket("aaroad.climate");
+    boolean climateConn = climateUp && probeClimateConn();
+    // Strictly inspect /proc/net/unix for aaroad.cstream — connecting would kick ClusterStreamView off!
+    boolean cstreamUp = hasAbstractSocket("aaroad.cstream");
     Config cfg = config;
     String apIp = (cfg != null && cfg.ip != null) ? cfg.ip : "192.168.77.1";
     boolean apUp = hasLocalIp(apIp);
+    BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+    String btAdapter = "none";
+    int bonded = -1;
+    if (a != null) {
+      btAdapter = adapterStateName(a.getState());
+      try {
+        Set<BluetoothDevice> b = a.getBondedDevices();
+        bonded = (b == null) ? 0 : b.size();
+      } catch (RuntimeException ignored) {
+      }
+    }
+    boolean rfUp;
+    synchronized (rfcommLock) {
+      rfUp = rfcommServer != null;
+    }
+    String commaIp = HotspotGuard.commaIpOnAp();
     String body = "ap_ip=" + apIp + "\n"
         + "ap_up=" + (apUp ? "1" : "0") + "\n"
+        + "bt_adapter=" + btAdapter + "\n"
+        + "bluetoothd_pid=" + findBluetoothdPid() + "\n"
+        + "rfcomm_registered=" + (rfUp ? "1" : "0") + "\n"
+        + "bonded_count=" + bonded + "\n"
+        + "aa_tcp_listening=" + (tcpListening ? "1" : "0") + "\n"
         + "aa_tcp_client=" + (tcpUp ? "1" : "0") + "\n"
+        + "waa_gal_sock=" + (waaGalUp ? "1" : "0") + "\n"
+        + "waa_state_sock=" + (waaStateUp ? "1" : "0") + "\n"
+        + "climate_sock=" + (climateUp ? "1" : "0") + "\n"
+        + "climate_conn=" + (climateConn ? "1" : "0") + "\n"
+        + "cstream_sock=" + (cstreamUp ? "1" : "0") + "\n"
         + "cluster_mode=" + ccfg[0] + "\n"
         + "bar_mode=" + ccfg[1] + "\n"
         + "fps=" + tcfg[0] + "\n"
         + "dpi=" + tcfg[1] + "\n"
         + "vtime=" + tcfg[2] + "\n"
-        + "climate_sock=" + (climateUp ? "1" : "0") + "\n"
-        + "cstream_sock=" + (cstreamUp ? "1" : "0") + "\n";
+        + "switch_kill=" + (new File(SwitchActivity.KILL_FILE).exists() ? "1" : "0") + "\n"
+        + "comma_ip=" + (commaIp != null ? commaIp : "none") + "\n";
     writeHttpResponse(sock, 200, body);
   }
 
-  private static boolean probeLocalSocket(String name) {
+  // Package-private pure parser for WaaAuditTest: exact whitespace token match against "@<name>".
+  static boolean unixSocketListed(String procNetUnix, String name) {
+    if (procNetUnix == null || name == null || name.length() == 0) return false;
+    String target = "@" + name;
+    int len = procNetUnix.length();
+    int i = 0;
+    while (i < len) {
+      while (i < len && procNetUnix.charAt(i) <= ' ') i++;
+      int start = i;
+      while (i < len && procNetUnix.charAt(i) > ' ') i++;
+      if (i - start == target.length() && procNetUnix.regionMatches(start, target, 0, target.length())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean hasAbstractSocket(String name) {
+    BufferedReader r = null;
+    try {
+      r = new BufferedReader(new InputStreamReader(new FileInputStream("/proc/net/unix"), "UTF-8"));
+      String line;
+      while ((line = r.readLine()) != null) {
+        if (unixSocketListed(line, name)) return true;
+      }
+    } catch (Throwable ignored) {
+    } finally {
+      if (r != null) {
+        try { r.close(); } catch (IOException ignored) {}
+      }
+    }
+    return false;
+  }
+
+  private static boolean probeClimateConn() {
     LocalSocket s = new LocalSocket();
     try {
-      s.connect(new LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT));
-      return true;
+      s.connect(new LocalSocketAddress("aaroad.climate", LocalSocketAddress.Namespace.ABSTRACT));
+      s.setSoTimeout(600);
+      OutputStream out = s.getOutputStream();
+      out.write("state\n".getBytes("UTF-8"));
+      out.flush();
+      BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
+      String resp = in.readLine();
+      return resp != null && resp.startsWith("ok ") && resp.contains("conn=1");
     } catch (Throwable ignored) {
       return false;
     } finally {

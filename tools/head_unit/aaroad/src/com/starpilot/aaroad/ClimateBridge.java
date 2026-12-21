@@ -25,7 +25,12 @@ final class ClimateBridge {
   static final String SVC = PKG + ".VehicleCoordinationService";
   static final String SOCKET = "aaroad.climate";
   private static final String AA_PKG = "com.mitsubishielectric.ada.app.androidauto";
+  private static final String EXT_PKG = "com.mitsubishielectric.ada.app.externaldisplay";
+  private static final String BRIDGE_PKG = "com.starpilot.waabridge";
   private static final String EMU_PKG = "com.starpilot.aaroad.emu";
+  private static final int ACCESS_NONE = 0;
+  private static final int ACCESS_READ_ONLY = 1;
+  private static final int ACCESS_READ_WRITE = 2;
 
   private static boolean installed;
   private static volatile Service svc;
@@ -70,11 +75,12 @@ final class ClimateBridge {
           LocalSocket c = null;
           try {
             c = server.accept();
-            if (!isAllowedPeer(c)) {
+            int access = peerAccess(c);
+            if (access == ACCESS_NONE) {
               c.close();
               continue;
             }
-            serve(c);
+            serve(c, access);
           } catch (Throwable ignored) {
           } finally {
             if (c != null) try { c.close(); } catch (Throwable ignored) {}
@@ -86,26 +92,29 @@ final class ClimateBridge {
     t.start();
   }
 
-  private static boolean isAllowedPeer(LocalSocket c) {
+  private static int peerAccess(LocalSocket c) {
     try {
       Credentials who = c.getPeerCredentials();
       int uid = who.getUid();
-      if (uid == 0 || uid == 2000) return true;
+      if (uid == 0 || uid == 2000) return ACCESS_READ_WRITE;
       Service s = svc;
-      if (s == null) return false;
+      if (s == null) return ACCESS_NONE;
       String[] pkgs = s.getPackageManager().getPackagesForUid(uid);
       if (pkgs != null) {
+        boolean readOnly = false;
         for (String p : pkgs) {
-          if (AA_PKG.equals(p) || EMU_PKG.equals(p)) return true;
+          if (AA_PKG.equals(p) || EMU_PKG.equals(p)) return ACCESS_READ_WRITE;
+          if (EXT_PKG.equals(p) || BRIDGE_PKG.equals(p)) readOnly = true;
         }
+        if (readOnly) return ACCESS_READ_ONLY;
       }
       Xlog.log("aaroad: climate refused uid=" + uid);
     } catch (Throwable ignored) {
     }
-    return false;
+    return ACCESS_NONE;
   }
 
-  private static void serve(LocalSocket c) throws Exception {
+  private static void serve(LocalSocket c, int access) throws Exception {
     c.setSoTimeout(5000);
     BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
     OutputStream out = c.getOutputStream();
@@ -113,7 +122,7 @@ final class ClimateBridge {
     while ((line = in.readLine()) != null) {
       String reply;
       try {
-        reply = handle(line.trim());
+        reply = handle(line.trim(), access);
       } catch (Throwable t) {
         reply = "err " + t;
       }
@@ -129,10 +138,11 @@ final class ClimateBridge {
         || (n >= 9 && n <= 12) || (n >= 15 && n <= 89) || n == 92;
   }
 
-  private static String handle(String line) throws Exception {
+  private static String handle(String line, int access) throws Exception {
     if (line.isEmpty()) return "err empty";
     String[] p = line.split(" +");
     if ("state".equals(p[0])) return "ok " + readState();
+    if (access < ACCESS_READ_WRITE) return "err read-only";
     if (p.length != 2) return "err usage";
     int n = Integer.parseInt(p[1]);
     if ("cmd".equals(p[0])) {

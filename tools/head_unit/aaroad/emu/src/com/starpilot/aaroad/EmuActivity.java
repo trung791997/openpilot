@@ -60,9 +60,12 @@ public class EmuActivity extends Activity {
       }
       Feed.start();
       ClusterStreamRelay.install(Relay.PKG, Relay.PKG);
+      CieloClusterCard cielo = new CieloClusterCard(root.getContext());
+      cielo.setVisibility(View.GONE);
+      root.addView(cielo, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
       ClusterStreamView cstream = new ClusterStreamView(root.getContext());
       root.addView(cstream, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-      MapView.say("aaroad: meter map + cstream added (emu host, gpu=" + gpu + ", " + w + "x" + h + ")");
+      MapView.say("aaroad: meter map + cielo + cstream added (emu host, gpu=" + gpu + ", " + w + "x" + h + ")");
     } catch (Throwable t) {
       MapView.say("aaroad: meter map failed: " + t);
       Log.e(TAG, "meter map failed", t);
@@ -173,34 +176,65 @@ public class EmuActivity extends Activity {
     root.setBackgroundColor(initialLight ? 0xFFE3E8F2 : 0xFF0B0E14);
     root.setPadding(24, 24, 24, 24);
 
-    // Main 800x480 HU frame (1200x720): AA viewport inset ABOVE reserved 64px (42px native) OEM climate bar
-    final android.widget.LinearLayout mainFrame = new android.widget.LinearLayout(this);
-    mainFrame.setOrientation(android.widget.LinearLayout.VERTICAL);
+    // Main 800x480 HU frame (1200x720):
+    //   bar_mode=bar     -> AA viewport inset ABOVE reserved 64px OEM climate bar
+    //   bar_mode=bubbles -> full-screen AA with transparent floating auto-fading bubbles overlaid
+    //   bar_mode=off     -> full-screen AA only
+    String barMode = getIntent().getStringExtra("bar_mode");
+    if (barMode == null || barMode.trim().length() == 0) barMode = "bar";
+    barMode = barMode.trim().toLowerCase();
+    boolean idle = getIntent().getBooleanExtra("idle", false);
+    boolean demoMedia = getIntent().getBooleanExtra("demo_media", false);
+    boolean demoVol = getIntent().getBooleanExtra("demo_vol", false);
+
+    final ViewGroup mainFrame;
     final CieloAaBackdropView backdrop = new CieloAaBackdropView(this);
     backdrop.setLightMode(initialLight);
     backdrop.setFullMapMode(getIntent().getBooleanExtra("fullmap", false));
-    mainFrame.addView(backdrop, new android.widget.LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
     final CieloClimateBar climateBar = new CieloClimateBar(this);
     climateBar.setDemoMode(true);
-    climateBar.setAccentColor(0xFFFFD8B5); // warm Cielo peach monet accent for cluster/media
+    climateBar.setAccentColor(0xFFFFD8B5);
     climateBar.setLightMode(initialLight, false);
-    mainFrame.addView(climateBar, new android.widget.LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, 64));
 
-    android.widget.LinearLayout.LayoutParams mainLp = new android.widget.LinearLayout.LayoutParams(1200, 720);
+    if ("bubbles".equals(barMode)) {
+      FrameLayout fl = new FrameLayout(this);
+      fl.addView(backdrop, new FrameLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+      climateBar.setBubbleMode(true);
+      fl.addView(climateBar, new FrameLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT, 64, android.view.Gravity.BOTTOM));
+      mainFrame = fl;
+    } else {
+      android.widget.LinearLayout ll = new android.widget.LinearLayout(this);
+      ll.setOrientation(android.widget.LinearLayout.VERTICAL);
+      ll.addView(backdrop, new android.widget.LinearLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+      if ("off".equals(barMode)) climateBar.setVisibility(View.GONE);
+      ll.addView(climateBar, new android.widget.LinearLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT, 64));
+      mainFrame = ll;
+    }
+
+    android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+    int availW = Math.max(800, dm.widthPixels - 96);
+    int mainW = Math.min(1200, Math.round(availW * 0.56f));
+    int mainH = Math.round(mainW * 480f / 800f);
+    int clusterW = Math.min(876, availW - mainW - 28);
+    int clusterH = Math.round(clusterW * 215f / 584f);
+
+    android.widget.LinearLayout.LayoutParams mainLp = new android.widget.LinearLayout.LayoutParams(mainW, mainH);
     mainLp.rightMargin = 28;
     root.addView(mainFrame, mainLp);
 
-    // Right column: Cluster 584x215 frame (876x322) + label
+    // Right column: Cluster 584x215 frame + label
     android.widget.LinearLayout rightCol = new android.widget.LinearLayout(this);
     rightCol.setOrientation(android.widget.LinearLayout.VERTICAL);
     rightCol.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
 
     final android.widget.TextView title = new android.widget.TextView(this);
-    title.setText("2019 Civic Cluster (584×215 · Cielo 18.x)");
-    title.setTextSize(15f);
+    title.setText("2019 Civic Cluster (584×215 · Cielo 18.x" + (idle ? " · Idle" : "") + ")");
+    title.setTextSize(14f);
     title.setTextColor(initialLight ? 0xFF334055 : 0xFF9AA6BC);
     title.setPadding(0, 0, 0, 12);
     rightCol.addView(title);
@@ -208,13 +242,23 @@ public class EmuActivity extends Activity {
     final FrameLayout clusterFrame = new FrameLayout(this);
     clusterFrame.setBackgroundColor(initialLight ? 0xFFE9EEF7 : 0xFF0E121A);
     final CieloClusterCard clusterCard = new CieloClusterCard(this);
-    clusterCard.setAccentColor(0xFFFFD8B5);
-    clusterCard.setVehicleStatus("65", "OP", true);
     clusterCard.setLightMode(initialLight, false);
-    clusterCard.setClimateState(climateBar.snapshotState());
+    if (!idle) {
+      clusterCard.setDemoData();
+      clusterCard.setClimateState(climateBar.snapshotState());
+    } else {
+      clusterCard.setDemoMode(true);
+    }
+    if (demoMedia) {
+      clusterCard.setMedia("Boots on the Ground", "803Fresh", 0);
+    }
+    if (demoVol) {
+      clusterCard.showVolume(22, HeaderEvent.VOLUME_MAX);
+    }
+    clusterCard.startLive();
     clusterFrame.addView(clusterCard, new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    rightCol.addView(clusterFrame, new android.widget.LinearLayout.LayoutParams(876, 322));
+    rightCol.addView(clusterFrame, new android.widget.LinearLayout.LayoutParams(clusterW, clusterH));
 
     root.addView(rightCol);
     setContentView(root);
@@ -230,17 +274,19 @@ public class EmuActivity extends Activity {
       }
     });
 
-    // Periodically mirror live climateBar demo state into CieloClusterCard
-    final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
-    final Runnable sync = new Runnable() {
-      @Override
-      public void run() {
-        clusterCard.setClimateState(climateBar.snapshotState());
-        h.postDelayed(this, 120);
-      }
-    };
-    h.postDelayed(sync, 120);
-    Log.i(TAG, "cielo ultra showcase ready (light=" + initialLight + ")");
+    // Mirror interactive climateBar demo state into CieloClusterCard only when not testing pure idle
+    if (!idle) {
+      final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+      final Runnable sync = new Runnable() {
+        @Override
+        public void run() {
+          clusterCard.setClimateState(climateBar.snapshotState());
+          h.postDelayed(this, 120);
+        }
+      };
+      h.postDelayed(sync, 120);
+    }
+    Log.i(TAG, "cielo ultra showcase ready (light=" + initialLight + " bar_mode=" + barMode + " idle=" + idle + ")");
   }
 
   // Authentic Android Auto Cielo (18.x Material 3 Expressive) main-screen canvas for emulator preview.

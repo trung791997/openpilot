@@ -696,6 +696,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     tunePane.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
     sourcePane.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
     updateTabStyles();
+    if (idx == 1 && tuneTab != null) tuneTab.syncEndpointFromPrefs();
     if (idx == 2 && sourceTab != null) sourceTab.onTabSelected();
   }
 
@@ -1111,23 +1112,23 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     final Dialog dlg = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen);
     dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
-    int accent = UiKit.accentFill(starPortMode);
-    int onAccent = UiKit.accentOnFill(starPortMode);
-    int stroke = UiKit.accentStroke(starPortMode);
+    final int accent = UiKit.accentFill(starPortMode);
+    final int onAccent = UiKit.accentOnFill(starPortMode);
+    final int stroke = UiKit.accentStroke(starPortMode);
 
     LinearLayout shell = new LinearLayout(this);
     shell.setOrientation(LinearLayout.VERTICAL);
     shell.setBackgroundColor(UiKit.BG_CANVAS);
     shell.setFitsSystemWindows(true);
-    shell.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 20), UiKit.dp(this, 18), UiKit.dp(this, 24));
+    shell.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 24), UiKit.dp(this, 18), UiKit.dp(this, 28));
 
     LinearLayout top = new LinearLayout(this);
     top.setOrientation(LinearLayout.HORIZONTAL);
     top.setGravity(Gravity.CENTER_VERTICAL);
     LinearLayout tCol = new LinearLayout(this);
     tCol.setOrientation(LinearLayout.VERTICAL);
-    tCol.addView(UiKit.makeText(this, "Civic HU Health", 23, UiKit.TEXT_MAIN, true));
-    tCol.addView(UiKit.makeText(this, bridgeBaseUrl() + "/health", 13f, UiKit.TEXT_MUTED, false));
+    tCol.addView(UiKit.makeText(this, "Civic HU Setup Check", 22, UiKit.TEXT_MAIN, true));
+    tCol.addView(UiKit.makeText(this, bridgeBaseUrl() + "/health", 12.5f, UiKit.TEXT_MUTED, false));
     top.addView(tCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     TextView closePill = UiKit.makeBadge(this, "Close", UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.TEXT_MAIN);
     closePill.setOnClickListener(new View.OnClickListener() {
@@ -1136,22 +1137,43 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     top.addView(closePill);
     shell.addView(top);
 
-    LinearLayout card = UiKit.makeCard(this, 22, UiKit.CARD_BG, UiKit.HAIRLINE);
-    LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-    cLp.setMargins(0, UiKit.dp(this, 14), 0, UiKit.dp(this, 12));
+    final TextView summaryTv = UiKit.makeText(this, "Checking Civic HU bridge...", 13.5f, UiKit.TEXT_MUTED, false);
+    summaryTv.setPadding(UiKit.dp(this, 2), UiKit.dp(this, 10), 0, UiKit.dp(this, 8));
+    shell.addView(summaryTv);
+
     ScrollView sv = new ScrollView(this);
-    final TextView outTv = UiKit.makeText(this, "Querying Civic HU bridge...", 14f, UiKit.TEXT_BODY, false);
-    outTv.setTypeface(Typeface.MONOSPACE);
-    outTv.setLineSpacing(UiKit.dp(this, 5), 1f);
-    sv.addView(outTv);
-    card.addView(sv);
-    shell.addView(card, cLp);
+    LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+    svLp.setMargins(0, 0, 0, UiKit.dp(this, 10));
+
+    final LinearLayout listBox = new LinearLayout(this);
+    listBox.setOrientation(LinearLayout.VERTICAL);
+    sv.addView(listBox);
+    shell.addView(sv, svLp);
+
+    final boolean[] showRaw = new boolean[] {false};
+    final String[] lastRaw = new String[] {""};
+    final TextView rawTv = UiKit.makeText(this, "", 12f, UiKit.TEXT_MUTED, false);
+    rawTv.setTypeface(Typeface.MONOSPACE);
+    rawTv.setLineSpacing(UiKit.dp(this, 4), 1f);
+    rawTv.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
+    rawTv.setBackground(UiKit.strokedRect(UiKit.CARD_BG, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 16)));
+    rawTv.setVisibility(View.GONE);
+
+    final Button rawBtn = UiKit.makeButton(this, "Show Raw", UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK, 22);
+    rawBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) {
+        showRaw[0] = !showRaw[0];
+        rawBtn.setText(showRaw[0] ? "Hide Raw" : "Show Raw");
+        rawTv.setVisibility(showRaw[0] && lastRaw[0].length() > 0 ? View.VISIBLE : View.GONE);
+      }
+    });
 
     final Runnable loadHealth = new Runnable() {
       @Override public void run() {
-        outTv.setText("Querying " + bridgeBaseUrl() + "/health ...");
-        outTv.setTextColor(UiKit.TEXT_MUTED);
+        summaryTv.setText("Querying " + bridgeBaseUrl() + "/health ...");
+        summaryTv.setTextColor(UiKit.TEXT_MUTED);
+        listBox.removeAllViews();
         final String url = bridgeBaseUrl() + "/health";
         new Thread(new Runnable() {
           @Override public void run() {
@@ -1159,12 +1181,31 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
             ui.post(new Runnable() {
               @Override public void run() {
                 if (isFinishing() || isDestroyed() || !dlg.isShowing()) return;
+                listBox.removeAllViews();
                 if ("200".equals(r[0])) {
-                  outTv.setText(r[1].trim());
-                  outTv.setTextColor(UiKit.TEXT_MAIN);
+                  lastRaw[0] = r[1].trim();
+                  rawTv.setText(lastRaw[0]);
+                  Map<String, String> kv = parseKvMap(lastRaw[0]);
+                  int[] counts = populateHealthRows(listBox, kv);
+                  listBox.addView(rawTv);
+                  rawTv.setVisibility(showRaw[0] ? View.VISIBLE : View.GONE);
+                  if (counts[2] > 0) {
+                    summaryTv.setText(counts[0] + " pass · " + counts[1] + " warn · " + counts[2] + " fail");
+                    summaryTv.setTextColor(UiKit.DANGER_INK);
+                  } else if (counts[1] > 0) {
+                    summaryTv.setText(counts[0] + " pass · " + counts[1] + " warn");
+                    summaryTv.setTextColor(UiKit.SP_FILL);
+                  } else {
+                    summaryTv.setText("All " + counts[0] + " checks passed");
+                    summaryTv.setTextColor(UiKit.AA_FILL);
+                  }
                 } else {
-                  outTv.setText("Civic HU unreachable (" + r[1] + ")\n\nConnect to the Civic HU Wi-Fi hotspot (192.168.77.1) or set your Tailscale IP in Source.");
-                  outTv.setTextColor(UiKit.DANGER_INK);
+                  lastRaw[0] = "";
+                  summaryTv.setText("Civic HU unreachable");
+                  summaryTv.setTextColor(UiKit.DANGER_INK);
+                  addHealthRow(listBox, "Control Bridge (:5289)", "FAIL",
+                      "Cannot reach " + bridgeBaseUrl() + " (" + r[1] + ")",
+                      "Connect phone to the Civic HU hotspot (192.168.77.1) or set Mac DHU (10.0.2.2:5289) in Source / AA DPI.");
                 }
               }
             });
@@ -1173,11 +1214,17 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
       }
     };
 
-    Button refBtn = UiKit.makeButton(this, "Refresh Health Check", accent, stroke, onAccent, 24);
+    LinearLayout btnRow = new LinearLayout(this);
+    btnRow.setOrientation(LinearLayout.HORIZONTAL);
+    LinearLayout.LayoutParams rawLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f);
+    rawLp.setMargins(0, 0, UiKit.dp(this, 10), 0);
+    btnRow.addView(rawBtn, rawLp);
+    Button refBtn = UiKit.makeButton(this, "Refresh", accent, stroke, onAccent, 22);
     refBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { loadHealth.run(); }
     });
-    shell.addView(refBtn);
+    btnRow.addView(refBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f));
+    shell.addView(btnRow);
 
     dlg.setContentView(shell);
     Window w = dlg.getWindow();
@@ -1188,6 +1235,120 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     }
     dlg.show();
     loadHealth.run();
+  }
+
+  private static Map<String, String> parseKvMap(String body) {
+    Map<String, String> m = new HashMap<String, String>();
+    if (body == null) return m;
+    String[] lines = body.split("\n");
+    for (int i = 0; i < lines.length; i++) {
+      String ln = lines[i].trim();
+      int eq = ln.indexOf('=');
+      if (eq > 0) m.put(ln.substring(0, eq).trim(), ln.substring(eq + 1).trim());
+    }
+    return m;
+  }
+
+  private int[] populateHealthRows(LinearLayout box, Map<String, String> kv) {
+    int pass = 0, warn = 0, fail = 0;
+
+    // 1. Hotspot & Control Bridge
+    boolean apUp = "1".equals(kv.get("ap_up"));
+    String apIp = kv.containsKey("ap_ip") ? kv.get("ap_ip") : "unknown";
+    addHealthRow(box, "HU Hotspot & Bridge (:5289)", apUp ? "PASS" : "FAIL",
+        apUp ? ("AP active at " + apIp) : ("AP IP " + apIp + " missing"),
+        apUp ? null : "Check hostapd / waa_bridge startup script on the HU.");
+    if (apUp) pass++; else fail++;
+
+    // 2. Bluetooth & WPP RFCOMM
+    String bt = kv.containsKey("bt_adapter") ? kv.get("bt_adapter") : "unknown";
+    boolean rf = "1".equals(kv.get("rfcomm_registered"));
+    String btPid = kv.containsKey("bluetoothd_pid") ? kv.get("bluetoothd_pid") : "?";
+    String bonded = kv.containsKey("bonded_count") ? kv.get("bonded_count") : "?";
+    String btState = ("ON".equals(bt) && rf) ? "PASS" : ("ON".equals(bt) ? "WARN" : "FAIL");
+    addHealthRow(box, "Bluetooth & WPP RFCOMM", btState,
+        "Adapter " + bt + " · bluetoothd pid " + btPid + " · RFCOMM " + (rf ? "registered" : "off") + " · bonded " + bonded,
+        "PASS".equals(btState) ? null : "Turn HU Bluetooth ON and re-pair phone once if RFCOMM isn't discovered.");
+    if ("PASS".equals(btState)) pass++; else if ("WARN".equals(btState)) warn++; else fail++;
+
+    // 3. Wireless AA Transport
+    boolean tcpListen = "1".equals(kv.get("aa_tcp_listening"));
+    boolean tcpClient = "1".equals(kv.get("aa_tcp_client"));
+    boolean galSock = "1".equals(kv.get("waa_gal_sock"));
+    boolean stSock = "1".equals(kv.get("waa_state_sock"));
+    String aaState = (tcpListen && galSock) ? "PASS" : (tcpListen ? "WARN" : "FAIL");
+    addHealthRow(box, "Wireless AA Transport", aaState,
+        "TCP :5288 " + (tcpListen ? "listening" : "down")
+            + " · client " + (tcpClient ? "connected" : "idle")
+            + " · @waa_gal " + (galSock ? "up" : "down")
+            + " · @waa_state " + (stSock ? "up" : "down"),
+        "PASS".equals(aaState) ? null : "Ensure aaroad Xposed module is enabled in AndroidAutoService.");
+    if ("PASS".equals(aaState)) pass++; else if ("WARN".equals(aaState)) warn++; else fail++;
+
+    // 4. Climate Bridge
+    boolean climSock = "1".equals(kv.get("climate_sock"));
+    boolean climConn = "1".equals(kv.get("climate_conn"));
+    String climState = (climSock && climConn) ? "PASS" : (climSock ? "WARN" : "FAIL");
+    addHealthRow(box, "Climate Bridge (@aaroad.climate)", climState,
+        climSock ? (climConn ? "Socket up · HVAC ECU connected" : "Socket up · HVAC ECU offline/unpaired")
+                 : "Socket not listening",
+        "PASS".equals(climState) ? null : "Turn ignition ON (ACC/RUN) and confirm aaroad hooked VehicleCoordinationService.");
+    if ("PASS".equals(climState)) pass++; else if ("WARN".equals(climState)) warn++; else fail++;
+
+    // 5. Cluster Stream (non-destructive /proc/net/unix check)
+    boolean csSock = "1".equals(kv.get("cstream_sock"));
+    addHealthRow(box, "Cluster Stream (@aaroad.cstream)", csSock ? "PASS" : "WARN",
+        csSock ? "Relay socket active (probed safely via /proc/net/unix)" : "Relay socket not listening",
+        csSock ? null : "Verify Honda Hack process is running and /data/local/tmp/waa_no_cstream is absent.");
+    if (csSock) pass++; else warn++;
+
+    // 6. Active Modes & Tuning
+    String cm = kv.containsKey("cluster_mode") ? kv.get("cluster_mode") : "?";
+    String bm = kv.containsKey("bar_mode") ? kv.get("bar_mode") : "?";
+    String fps = kv.containsKey("fps") ? kv.get("fps") : "?";
+    String dpi = kv.containsKey("dpi") ? kv.get("dpi") : "?";
+    String commaIp = kv.containsKey("comma_ip") ? kv.get("comma_ip") : "none";
+    boolean swKill = "1".equals(kv.get("switch_kill"));
+    String cfgState = swKill ? "WARN" : "PASS";
+    addHealthRow(box, "Active Modes & Tuning", cfgState,
+        "Cluster: " + cm + " · AA Climate: " + bm + " · " + fps + "fps / "
+            + ("0".equals(dpi) ? "Stock" : dpi) + " DPI · comma: " + commaIp
+            + (swKill ? " · switch disabled" : ""),
+        swKill ? "Remove /data/local/tmp/waa_no_switch to enable Phone/StarPort switching." : null);
+    if ("PASS".equals(cfgState)) pass++; else warn++;
+
+    return new int[] {pass, warn, fail};
+  }
+
+  private void addHealthRow(LinearLayout box, String title, String status, String summary, String fixHint) {
+    LinearLayout card = UiKit.makeCard(this, 20, UiKit.CARD_BG, UiKit.HAIRLINE);
+    card.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12));
+    LinearLayout head = new LinearLayout(this);
+    head.setOrientation(LinearLayout.HORIZONTAL);
+    head.setGravity(Gravity.CENTER_VERTICAL);
+    head.addView(UiKit.makeText(this, title, 15f, UiKit.TEXT_MAIN, true),
+        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    int bg = "PASS".equals(status) ? UiKit.AA_TONAL
+        : ("WARN".equals(status) ? UiKit.SP_TONAL : UiKit.DANGER_TONAL);
+    int st = "PASS".equals(status) ? UiKit.AA_STROKE
+        : ("WARN".equals(status) ? UiKit.SP_STROKE : UiKit.DANGER_STROKE);
+    int fg = "PASS".equals(status) ? UiKit.AA_FILL
+        : ("WARN".equals(status) ? UiKit.SP_FILL : UiKit.DANGER_INK);
+    head.addView(UiKit.makeBadge(this, status, bg, st, fg));
+    card.addView(head);
+
+    TextView sum = UiKit.makeText(this, summary, 13f, UiKit.TEXT_BODY, false);
+    sum.setPadding(0, UiKit.dp(this, 6), 0, 0);
+    sum.setLineSpacing(UiKit.dp(this, 3), 1f);
+    card.addView(sum);
+
+    if (fixHint != null && fixHint.length() > 0) {
+      TextView hint = UiKit.makeText(this, "Fix: " + fixHint, 12.5f, UiKit.TEXT_MUTED, false);
+      hint.setPadding(0, UiKit.dp(this, 5), 0, 0);
+      hint.setLineSpacing(UiKit.dp(this, 2), 1f);
+      card.addView(hint);
+    }
+    box.addView(card);
   }
 
   private static String[] httpReq(String method, String urlStr, int timeoutMs) {

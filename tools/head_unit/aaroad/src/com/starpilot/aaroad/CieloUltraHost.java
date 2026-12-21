@@ -3,6 +3,7 @@ package com.starpilot.aaroad;
 import android.app.Activity;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -17,12 +18,16 @@ import java.util.Properties;
 // Injects CieloClimateBar along the bottom of the 800x480 Android Auto screen and watches
 // /data/local/tmp/cluster_mode.properties (bar=bubbles|bar|off, written by waa_bridge :5289)
 // so the user can live-switch between auto-fading Cielo Bubbles (full-screen AA), persistent
-// 42px Cielo Bar, or Off directly from ClusterCast.
+// 42px Cielo Bar, or Off directly from ClusterCast. Holds back Honda's factory top banner via
+// BarBan while AA is resumed and bubbles/bar mode is active.
 final class CieloUltraHost {
   private static final String PKG = "com.mitsubishielectric.ada.app.androidauto";
   private static final String PROPS_PATH = "/data/local/tmp/cielo_ultra.properties";
   private static final int DEFAULT_BAR_H = 42;
   private static boolean installed;
+  private static volatile boolean aaResumed;
+  private static volatile BarBan barBan;
+  private static volatile String activeBarMode = "bar";
 
   static synchronized void install(String pkg, ClassLoader cl) {
     if (installed || !PKG.equals(pkg)) return;
@@ -32,20 +37,66 @@ final class CieloUltraHost {
         @Override
         protected void afterHookedMethod(MethodHookParam param) {
           Activity act = (Activity) param.thisObject;
-          if (!PKG.equals(act.getPackageName())) return;
-          if (act.isFinishing() || !act.getClass().getName().endsWith(".MainActivity")) return;
+          if (!isAaMain(act)) return;
+          aaResumed = true;
           attachBar(act);
+          syncBarBan();
         }
       });
-      Xlog.log("aaroad: cielo ultra host hooked Activity.onResume");
+      XposedHelpers.findAndHookMethod(Activity.class, "onPause", new XC_MethodHook() {
+        @Override
+        protected void beforeHookedMethod(MethodHookParam param) {
+          Activity act = (Activity) param.thisObject;
+          if (!isAaMain(act)) return;
+          aaResumed = false;
+          BarBan bb = barBan;
+          if (bb != null) bb.release();
+        }
+      });
+      XposedHelpers.findAndHookMethod(Activity.class, "onDestroy", new XC_MethodHook() {
+        @Override
+        protected void beforeHookedMethod(MethodHookParam param) {
+          Activity act = (Activity) param.thisObject;
+          if (!isAaMain(act)) return;
+          aaResumed = false;
+          BarBan bb = barBan;
+          if (bb != null) bb.release();
+        }
+      });
+      Xlog.log("aaroad: cielo ultra host hooked Activity lifecycle");
     } catch (Throwable t) {
       Xlog.log("aaroad: cielo ultra host failed: " + t);
     }
   }
 
+  private static boolean isAaMain(Activity act) {
+    return act != null
+        && PKG.equals(act.getPackageName())
+        && !act.isFinishing()
+        && act.getClass().getName().endsWith(".MainActivity");
+  }
+
+  private static void syncBarBan() {
+    BarBan bb = barBan;
+    if (bb == null) return;
+    if (aaResumed && ("bubbles".equals(activeBarMode) || "bar".equals(activeBarMode))) {
+      bb.hold(SystemClock.uptimeMillis());
+    } else {
+      bb.release();
+    }
+  }
+
   private static void attachBar(Activity act) {
+    if (barBan == null) {
+      barBan = new BarBan(act);
+      barBan.recover();
+    }
     Properties props = loadProps(PROPS_PATH);
-    if ("false".equalsIgnoreCase(props.getProperty("enabled", "true"))) return;
+    if ("false".equalsIgnoreCase(props.getProperty("enabled", "true"))) {
+      activeBarMode = "off";
+      barBan.release();
+      return;
+    }
     View decor = act.getWindow() != null ? act.getWindow().getDecorView() : null;
     if (!(decor instanceof ViewGroup)) return;
     ViewGroup root = (ViewGroup) decor;
@@ -83,6 +134,7 @@ final class CieloUltraHost {
           String mode = p.getProperty("bar", "bar").trim().toLowerCase();
           if (!mode.equals(lastMode[0])) {
             lastMode[0] = mode;
+            activeBarMode = mode;
             if ("off".equals(mode)) {
               bar.setVisibility(View.GONE);
             } else if ("bubbles".equals(mode)) {
@@ -95,6 +147,7 @@ final class CieloUltraHost {
             Xlog.log("aaroad: cielo bar mode -> " + mode);
           }
         }
+        syncBarBan();
         ui.postDelayed(this, 1000L);
       }
     };
@@ -103,6 +156,8 @@ final class CieloUltraHost {
       @Override public void onViewDetachedFromWindow(View v) {
         alive[0] = false;
         ui.removeCallbacks(tick);
+        BarBan bb = barBan;
+        if (bb != null) bb.release();
       }
     });
     ui.post(tick);

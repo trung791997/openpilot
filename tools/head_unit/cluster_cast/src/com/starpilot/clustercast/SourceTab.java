@@ -166,6 +166,13 @@ final class SourceTab {
   }
 
   void onTabSelected() {
+    if (huSwitchEt != null) {
+      SharedPreferences sp = act.getSharedPreferences(PREFS, Activity.MODE_PRIVATE);
+      String saved = sp.getString("hu_switch_endpoint", DEFAULT_HU_SWITCH);
+      if (saved != null && saved.trim().length() > 0 && !saved.equals(huSwitchEt.getText().toString().trim())) {
+        huSwitchEt.setText(saved.trim());
+      }
+    }
     if (!checkedOnce) {
       checkedOnce = true;
       checkBridge();
@@ -228,8 +235,10 @@ final class SourceTab {
   }
 
   private void savePrefs() {
+    String ep = huSwitchEt.getText().toString().trim();
     act.getSharedPreferences(PREFS, Activity.MODE_PRIVATE).edit()
-        .putString("hu_switch_endpoint", huSwitchEt.getText().toString().trim())
+        .putString("hu_switch_endpoint", ep)
+        .putString("tune_endpoint", ep)
         .apply();
   }
 

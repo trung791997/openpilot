@@ -41,6 +41,8 @@ final class CieloClimateBar extends View {
     boolean celsius = false;
     int tempF = 71;
     int tempHalfC = 43;
+    int passTempF = 0;
+    int passTempHalfC = 0;
     int fan = 4;          // 0..7
     boolean ac = true;
     boolean auto = true;
@@ -90,6 +92,11 @@ final class CieloClimateBar extends View {
   private volatile boolean bubbleMode = false;
   private volatile long bubbleUntilMs = 0L;
   private volatile String bubbleCenterText = null;
+  private volatile boolean bubbleShowTemps = true;
+  private volatile String headerDriverTemp = null;
+  private volatile String headerPassengerTemp = null;
+  private volatile boolean seenHeaderVol = false;
+  private final HeaderListener headerListener;
   private int lastTempF = -1;
   private int lastFan = -1;
   private boolean lastAc = false;
@@ -124,6 +131,44 @@ final class CieloClimateBar extends View {
     setClickable(true);
     try { audioMgr = (android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE); }
     catch (Throwable ignored) {}
+    headerListener = new HeaderListener(ctx, new HeaderListener.Listener() {
+      @Override
+      public void onTemps(String passenger, String driver, boolean passengerChanged, boolean driverChanged) {
+        headerPassengerTemp = passenger;
+        headerDriverTemp = driver;
+        synchronized (state) {
+          state.connected = true;
+          state.powerOn = true;
+          float df = HeaderEvent.degrees(driver);
+          if (!Float.isNaN(df)) {
+            if (df <= 40f) { state.celsius = true; state.tempHalfC = Math.round(df * 2f); }
+            else { state.celsius = false; state.tempF = Math.round(df); }
+          }
+          float pf = HeaderEvent.degrees(passenger);
+          if (!Float.isNaN(pf)) {
+            if (pf <= 40f) state.passTempHalfC = Math.round(pf * 2f);
+            else state.passTempF = Math.round(pf);
+          }
+        }
+        triggerBubble(null, true);
+      }
+
+      @Override
+      public void onFan(int level) {
+        synchronized (state) {
+          state.connected = true;
+          state.fan = Math.max(0, Math.min(7, level));
+          state.powerOn = (state.fan > 0 || state.ac || state.auto);
+        }
+        triggerBubble("Fan " + level, false);
+      }
+
+      @Override
+      public void onVolume(int level) {
+        seenHeaderVol = true;
+        triggerBubble("Vol " + level + " / " + HeaderEvent.VOLUME_MAX, false);
+      }
+    });
   }
 
   void setBubbleMode(boolean enabled) {
@@ -141,9 +186,10 @@ final class CieloClimateBar extends View {
     @Override public void run() { invalidate(); }
   };
 
-  private void triggerBubble(String centerText) {
+  private void triggerBubble(String centerText, boolean includeTemps) {
     if (!bubbleMode) return;
     bubbleCenterText = centerText;
+    bubbleShowTemps = includeTemps;
     bubbleUntilMs = System.currentTimeMillis() + BUBBLE_HOLD_MS;
     ui.removeCallbacks(bubbleHideTick);
     ui.postDelayed(bubbleHideTick, BUBBLE_HOLD_MS + 40L);
@@ -213,6 +259,8 @@ final class CieloClimateBar extends View {
       s.celsius = state.celsius;
       s.tempF = state.tempF;
       s.tempHalfC = state.tempHalfC;
+      s.passTempF = state.passTempF;
+      s.passTempHalfC = state.passTempHalfC;
       s.fan = state.fan;
       s.ac = state.ac;
       s.auto = state.auto;
@@ -246,11 +294,13 @@ final class CieloClimateBar extends View {
   @Override
   protected void onAttachedToWindow() {
     super.onAttachedToWindow();
+    headerListener.start();
     if (!demoMode) startPolling();
   }
 
   @Override
   protected void onDetachedFromWindow() {
+    headerListener.stop();
     stopPolling();
     ui.removeCallbacks(themeTick);
     ui.removeCallbacks(bubbleHideTick);
@@ -258,12 +308,12 @@ final class CieloClimateBar extends View {
   }
 
   private void pollOnce() {
-    if (bubbleMode && audioMgr != null) {
+    if (bubbleMode && !seenHeaderVol && audioMgr != null) {
       try {
         int vol = audioMgr.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
         int max = Math.max(1, audioMgr.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
         if (lastVol >= 0 && vol != lastVol) {
-          triggerBubble("Vol " + vol + " / " + max);
+          triggerBubble("Vol " + vol + " / " + max, false);
         }
         lastVol = vol;
       } catch (Throwable ignored) {}
@@ -278,6 +328,7 @@ final class CieloClimateBar extends View {
     int conn = parseInt(resp, "conn", 0);
     int fan = parseInt(resp, "fan", 0);
     int temp = parseInt(resp, "temp", 0);
+    int pass = parseInt(resp, "pass", 0);
     int ac = parseInt(resp, "ac", 0);
     int defrost = parseInt(resp, "defrost", 0);
     int auto = parseInt(resp, "auto", 0);
@@ -290,8 +341,10 @@ final class CieloClimateBar extends View {
         state.celsius = (step == 1);
         if (state.celsius) {
           if (temp >= 30 && temp <= 64) state.tempHalfC = temp;
+          if (pass >= 30 && pass <= 64) state.passTempHalfC = pass;
         } else {
           if (temp > 2) state.tempF = temp + 26;
+          if (pass > 2) state.passTempF = pass + 26;
         }
         state.fan = Math.max(0, Math.min(7, fan));
         state.ac = (ac == 2);
@@ -308,7 +361,7 @@ final class CieloClimateBar extends View {
         lastPower = state.powerOn;
       }
     }
-    if (climateChanged) triggerBubble(null);
+    if (climateChanged) triggerBubble(null, true);
     postInvalidate();
   }
 
@@ -482,24 +535,35 @@ final class CieloClimateBar extends View {
 
     if (bubbleMode) {
       if (System.currentTimeMillis() > bubbleUntilMs) return;
-      // Compact auto-fading Cielo bubbles over Android Auto (no full-width bar)
+      // Compact auto-fading dual-zone Cielo bubbles over Android Auto (no full-width bar)
       float bPadY = Math.max(4f, h * 0.10f);
       float bH = h - bPadY * 2f;
       float bR = bH * 0.5f;
-      int tempBg = activePeachBg;
-      int tempFg = activePeachFg;
-      if (!s.powerOn) { tempBg = softSurface; tempFg = fgMuted; }
-      else if (s.connected) {
-        int eqF = s.celsius ? Math.round(s.tempHalfC * 0.9f + 32f) : s.tempF;
-        if (eqF <= 68) { tempBg = activeCoolBg; tempFg = activeCoolFg; }
-        else if (eqF >= 75) { tempBg = activeWarmBg; tempFg = activeWarmFg; }
+      String drvLabel = headerDriverTemp != null ? formatHeaderTemp(headerDriverTemp) : formatTemp(s);
+      String passLabel = headerPassengerTemp != null ? formatHeaderTemp(headerPassengerTemp) : formatPassTemp(s);
+
+      if (bubbleShowTemps) {
+        int drvBg = tempPillBg(s, s.celsius ? s.tempHalfC : s.tempF, headerDriverTemp,
+            activePeachBg, activeCoolBg, activeWarmBg, softSurface);
+        int drvFg = tempPillFg(s, s.celsius ? s.tempHalfC : s.tempF, headerDriverTemp,
+            activePeachFg, activeCoolFg, activeWarmFg, fgMuted);
+        RectF leftBub = new RectF(padX, bPadY, padX + 98f, h - bPadY);
+        fillPill(c, leftBub, bR, drvBg);
+        drawCenteredText(c, drvLabel, leftBub.centerX(), leftBub.centerY(), bH * 0.44f, drvFg, tfBold);
+
+        if (passLabel != null) {
+          int pBg = tempPillBg(s, s.celsius ? s.passTempHalfC : s.passTempF, headerPassengerTemp,
+              activePeachBg, activeCoolBg, activeWarmBg, softSurface);
+          int pFg = tempPillFg(s, s.celsius ? s.passTempHalfC : s.passTempF, headerPassengerTemp,
+              activePeachFg, activeCoolFg, activeWarmFg, fgMuted);
+          RectF rightBub = new RectF(w - padX - 98f, bPadY, w - padX, h - bPadY);
+          fillPill(c, rightBub, bR, pBg);
+          drawCenteredText(c, passLabel, rightBub.centerX(), rightBub.centerY(), bH * 0.44f, pFg, tfBold);
+        }
       }
-      RectF leftBub = new RectF(padX, bPadY, padX + 92f, h - bPadY);
-      fillPill(c, leftBub, bR, tempBg);
-      drawCenteredText(c, formatTemp(s), leftBub.centerX(), leftBub.centerY(), bH * 0.46f, tempFg, tfBold);
 
       String centerLbl = bubbleCenterText;
-      boolean isVol = (centerLbl != null);
+      boolean isVol = (centerLbl != null && centerLbl.startsWith("Vol "));
       if (centerLbl == null) {
         if (!s.powerOn) centerLbl = "Climate Off";
         else {
@@ -660,6 +724,54 @@ final class CieloClimateBar extends View {
     if (s.tempF <= 57) return "LO";
     if (s.tempF >= 87) return "HI";
     return s.tempF + "°";
+  }
+
+  private String formatPassTemp(State s) {
+    if (!s.connected || !s.powerOn) return null;
+    if (s.celsius) {
+      if (s.passTempHalfC < 30 || s.passTempHalfC > 64) return null;
+      int whole = s.passTempHalfC / 2;
+      return (s.passTempHalfC % 2 == 0) ? (whole + "°") : (whole + ".5°");
+    }
+    if (s.passTempF < 57 || s.passTempF > 87) return null;
+    if (s.passTempF <= 57) return "LO";
+    if (s.passTempF >= 87) return "HI";
+    return s.passTempF + "°";
+  }
+
+  private static String formatHeaderTemp(String t) {
+    if (t == null) return "--";
+    String s = t.trim();
+    if ("LO".equalsIgnoreCase(s) || "HI".equalsIgnoreCase(s)) return s.toUpperCase();
+    return s.endsWith("°") ? s : (s + "°");
+  }
+
+  private static int tempEqF(State s, int rawVal, String headerText) {
+    if (headerText != null) {
+      if ("LO".equalsIgnoreCase(headerText)) return 57;
+      if ("HI".equalsIgnoreCase(headerText)) return 87;
+      float f = HeaderEvent.degrees(headerText);
+      if (!Float.isNaN(f)) return f <= 40f ? Math.round(f * 1.8f + 32f) : Math.round(f);
+    }
+    return s.celsius ? Math.round(rawVal * 0.9f + 32f) : rawVal;
+  }
+
+  private static int tempPillBg(State s, int rawVal, String headerText,
+      int peach, int cool, int warm, int off) {
+    if (!s.powerOn) return off;
+    int eqF = tempEqF(s, rawVal, headerText);
+    if (eqF <= 68) return cool;
+    if (eqF >= 75) return warm;
+    return peach;
+  }
+
+  private static int tempPillFg(State s, int rawVal, String headerText,
+      int peach, int cool, int warm, int off) {
+    if (!s.powerOn) return off;
+    int eqF = tempEqF(s, rawVal, headerText);
+    if (eqF <= 68) return cool;
+    if (eqF >= 75) return warm;
+    return peach;
   }
 
   private void fillPill(Canvas c, RectF r, float radius, int fillColor) {
