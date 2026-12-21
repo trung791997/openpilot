@@ -67,7 +67,11 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
     } catch (Throwable t) {
       Xlog.log("waa: keyfix hook failed: " + t);
     }
-    // ClusterAa is not installed (nav1 car test 2026-12-17: faking the AA-connected state brought up a blank stock turn popup)
+    try {
+      ClusterAa.install(lpparam.packageName, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("waa: cluster hook failed: " + t);
+    }
     try {
       Tile.install(lpparam.packageName, lpparam.classLoader);
     } catch (Throwable t) {

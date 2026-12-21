@@ -314,7 +314,10 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
     }
 
     if (decoder == null) {
-      if (cachedSps == null || cachedPps == null) return;
+      if (cachedSps == null || cachedPps == null) {
+        Xlog.log("aaroad: cstream waiting for SPS/PPS (sps=" + (cachedSps != null) + " pps=" + (cachedPps != null) + " pkt=" + len + "B)");
+        return;
+      }
       if (!initDecoderOnCodecThread()) return;
       if (configOnly) return; // already passed via csd-0/csd-1
     } else if (configOnly) {
@@ -370,7 +373,10 @@ final class ClusterStreamView extends FrameLayout implements SurfaceHolder.Callb
       }
       surf = videoSurface;
     }
-    if (surf == null || !surf.isValid()) return false;
+    if (surf == null || !surf.isValid()) {
+      Xlog.log("aaroad: cstream no valid surface yet (vis=" + getVisibility() + " vVis=" + videoView.getVisibility() + " surf=" + surf + ")");
+      return false;
+    }
     if (decoder != null) return true;
 
     MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", VIDEO_W, VIDEO_H);

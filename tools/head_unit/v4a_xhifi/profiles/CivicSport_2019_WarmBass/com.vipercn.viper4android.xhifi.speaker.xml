@@ -4,6 +4,6 @@
     <boolean name="viper4android.headphone_xhifi.xfisound.enable" value="true" />
     <string name="viper4android.headphone_xhifi.xfisound.process">125</string>
     <string name="viper4android.headphone_xhifi.xfisound.locontour">40</string>
-    <string name="viper4android.headphone_xhifi.outvol">90</string>
+    <string name="viper4android.headphone_xhifi.outvol">100</string>
     <string name="viper4android.headphone_xhifi.limiter">100</string>
 </map>
