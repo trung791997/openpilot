@@ -55,6 +55,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "0"}},
     {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},
     {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},
+    {"HondaXcpAnchorOnly", {PERSISTENT, BOOL, "0"}},
     {"HondaCivicCluster", {PERSISTENT, BOOL, "0"}},
     {"VisionSignsDsp", {PERSISTENT, BOOL, "1"}},
     {"LeadHandoffBlend", {PERSISTENT, BOOL, "0"}},

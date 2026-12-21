@@ -8,7 +8,12 @@ from opendbc.car import gen_empty_fingerprint
 from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
 from openpilot.common.params import Params
-from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY
+from openpilot.starpilot.car.honda.xcp_radar_assist import (
+  ANCHOR_ONLY_KEY,
+  ANCHOR_ONLY_LABEL,
+  LEAD_POLICY_KEY,
+  anchor_only_enabled,
+)
 from openpilot.starpilot.car.honda.xcpd_toggle import DEPRECATED_DAEMON_KEY, KEY, LABEL, capability, enabled
 from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsGateway
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
@@ -46,8 +51,10 @@ def test_rows_and_apply(tmp_path):
   cp = _civic_cp()
   owner = _owner(params, cp)
   feature = HondaXcpDaemonFeature(owner, galaxy=lambda: True)
-  row, lead_row = feature.rows()  # XCP Radar Assist, then XCP Lead Policy
+  row, lead_row, anchor_row = feature.rows()  # XCP Radar Assist, XCP Lead Policy, then XCP Anchor-Only Mode
   assert lead_row.key == LEAD_POLICY_KEY and lead_row.value == "Off" and lead_row.choices == ("Off", "On")
+  assert anchor_row.key == ANCHOR_ONLY_KEY and anchor_row.label == ANCHOR_ONLY_LABEL
+  assert anchor_row.value == "Off" and anchor_row.default_value == "Off" and anchor_row.choices == ("Off", "On") and anchor_row.available
   assert row.key == KEY and row.label == LABEL and row.value == "Off" and row.default_value == "Off"
   assert row.choices == ("Off", "On") and row.available
 
@@ -61,6 +68,11 @@ def test_rows_and_apply(tmp_path):
   assert params.get_bool(KEY) is True
   assert feature.apply(request("Off", expected=b"1"))
   assert params.get_bool(KEY) is False
+  assert anchor_only_enabled(params) is False
+  assert feature.apply(request("On", key=ANCHOR_ONLY_KEY))
+  assert anchor_only_enabled(params) is True
+  assert feature.apply(request("Off", key=ANCHOR_ONLY_KEY, expected=b"1"))
+  assert anchor_only_enabled(params) is False
   # Wrong capability / fingerprint / key / value are rejected and leave the file alone.
   assert not feature.apply(request("On", expected=b"0", capability=("honda", "x")))
   assert not feature.apply(request("On", expected=b"0", vehicle_fingerprint="OTHER"))
@@ -92,6 +104,17 @@ def test_galaxy_integration(tmp_path):
     assert "Applies on the next drive" in intent["question"]
     assert gateway.confirm(intent["intent"], "sess", b"gen")
     assert params.get_bool(KEY) is True
+    for page_name in ("vehicle", "profiles"):
+      page = gateway.page(page_name, "sess", b"gen")
+      arow = next(r for r in page["rows"] if r["label"] == ANCHOR_ONLY_LABEL)
+      assert arow["value"] == "Off" and arow["choices"] == ["Off", "On"] and arow["available"] is True
+    page = gateway.page("vehicle", "sess", b"gen")
+    aidx = next(i for i, r in enumerate(page["rows"]) if r["label"] == ANCHOR_ONLY_LABEL)
+    aintent = gateway.preview(page["view"], aidx, 1, "sess", b"gen")
+    assert aintent["proposed"] == "On"
+    assert "Applies on the next drive" in aintent["question"]
+    assert gateway.confirm(aintent["intent"], "sess", b"gen")
+    assert anchor_only_enabled(params) is True
   finally:
     gateway.close()
   non_galaxy = _owner(params, cp, galaxy=False)

@@ -1,6 +1,13 @@
 from collections.abc import Callable
 
-from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON
+from openpilot.starpilot.car.honda.xcp_radar_assist import (
+  ANCHOR_ONLY_KEY,
+  ANCHOR_ONLY_LABEL,
+  ANCHOR_ONLY_REASON,
+  LEAD_POLICY_KEY,
+  LEAD_POLICY_LABEL,
+  LEAD_POLICY_REASON,
+)
 from openpilot.starpilot.car.honda.xcpd_toggle import KEY, LABEL, REASON, capability
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
@@ -19,8 +26,11 @@ class HondaXcpRadarFeature:
     binding = self.capability()
     if binding is None:
       return ()
-    return tuple(self._row(key, label, reason, binding) for key, label, reason in
-                 ((KEY, LABEL, REASON), (LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON)))
+    return tuple(self._row(key, label, reason, binding) for key, label, reason in (
+      (KEY, LABEL, REASON),
+      (LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON),
+      (ANCHOR_ONLY_KEY, ANCHOR_ONLY_LABEL, ANCHOR_ONLY_REASON),
+    ))
 
   def _row(self, key, label, reason, binding):
     raw, readable = read_saved(self.owner.params, key, 8)
@@ -42,7 +52,7 @@ class HondaXcpRadarFeature:
 
   def apply(self, request):
     if (
-      request.key not in (KEY, LEAD_POLICY_KEY)
+      request.key not in (KEY, LEAD_POLICY_KEY, ANCHOR_ONLY_KEY)
       or request.value not in ("Off", "On")
       or request.expected not in (None, b"0", b"1")
       or request.dependencies
@@ -68,5 +78,9 @@ class HondaXcpRadarFeature:
       expected=request.expected,
       raw=b"1" if request.value == "On" else b"0",
       authorized=authorized,
-      temp_prefix=".honda-xcp-radar-" if request.key == KEY else ".honda-xcp-lead-",
+      temp_prefix=(
+        ".honda-xcp-radar-" if request.key == KEY
+        else ".honda-xcp-lead-" if request.key == LEAD_POLICY_KEY
+        else ".honda-xcp-anchor-"
+      ),
     ).verified
