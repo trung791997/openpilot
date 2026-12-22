@@ -242,6 +242,8 @@ DESCRIPTIONS = {
   'StarPortDedicatedWifi': "Joins the car's Wi-Fi on a second interface so the comma stays on its home Wi-Fi or phone hotspot.",
   'TeslaWakeOnCAN': WAKE_DESCRIPTION,
   'RadarRecoveryAlert': 'Play a chime and show a brief message when a radar fault clears. You must re-engage manually.',
+  'ReduceBorderAnimations': 'Plays one sweep per change and keeps the border glow.',
+  'DisableBorderAnimations': 'Keeps the gradient without sweeps or glow. Overrides Reduce.',
   'CameraView': ('Chooses the camera shown on the driving screen. Auto uses the wide camera below about 11 mph and the standard ' +
                  'camera above about 22 mph in Experimental Mode, and the standard camera otherwise.'),
   'DeveloperSidebar': 'Shows live developer metrics on the right of the Big driving screen. Off gives that space back to the road view.',
