@@ -78,6 +78,12 @@ class TestHondaStaleLateralOnly(lifecycle.TestHondaCurrentCaller):
     self.run_current_caller(candidate=CAR.HONDA_CIVIC_2022, word=10, alpha=True, hybrid=True, cancel=True,
                             held_pedal='brake', sd_stall_tick=70)
 
+  # The brake first goes down (tick 56) inside the late step: a new press, so the alert stays.
+  def test_late_selfdrived_new_brake_press_openpilot_longitudinal_still_alerts(self):
+    with self.assertRaisesRegex(AssertionError, "'critical' != 'none'"):
+      self.run_current_caller(candidate=CAR.HONDA_CIVIC_2022, word=10, alpha=True, hybrid=True, cancel=True,
+                              held_pedal='brake', sd_stall_tick=54)
+
 
 def standing_users(*events, brand='honda', cruise=False, was_enabled=False, active=False, previous=None, **flags):
   users = [SimpleNamespace(name=name, userDisable=True, softDisable=flags.get('soft', False),
