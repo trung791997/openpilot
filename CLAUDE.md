@@ -24,6 +24,8 @@ Short version, in priority order:
    editing. Commit as `YYYY-MM-DD <what changed>`. Never commit `.claude/compact-state*.md`.
 8. **Reading logs: use rlogscan (Mac) under the rules in `docs/RLOGSCAN.md`.** Konik logs stay in memory, the
    dongle ID and Konik token are never printed, and `rlogscan info` must match this branch's cereal.
+9. **Run the `ponytail-review` skill on every change before it is pushed** (Peter, 2026-12-22). Fix every "Must fix" first,
+   then re-test and re-review. Report the verdict with the push. No skill available: say so and do its checklist by hand.
 
 # Opus-orchestrator workflow (when the session model is Opus)
 

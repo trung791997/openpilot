@@ -232,11 +232,11 @@ XCP_LOWSPEED_PROB_MIN = 0.5
 #     (15.6 m) and the Honda camera list (12.7 m) both kept closing; up to 7 m too far was published for 2 s. Tonight's and older drives
 #     (000001cb, 000001d0) show the same constant 5-7 m on some leads. While a vision lead has prob >= XCP_FAR_BOUND_PROB, is laterally on
 #     the published lead, is nearer than XCP_FAR_BOUND_MAX_D and XCP reads farther than it by more than the enter margin (exit: half of
-#     it), publish min(XCP, max(vision, camera list)). Only dRel changes and only nearer (a bound, D-041/D-042); vRel stays XCP Doppler.
+#     it), publish min(XCP, max(vision, camera list)). Only dRel is bounded, and only nearer (D-041/D-042); vRel stays XCP Doppler. Side
+#     effect: the nearer dRel can move a radar/camera handoff by a few frames, and the lead's speed, accel and yRel switch with it.
+#     Requiring the camera list to disagree with XCP too was tried and dropped: many bad stretches are native XCP tracks with no list
+#     point. Replay, 6 routes, share of radar-lead frames > 3 m and > 20 % past the camera: 7.0 % before, 4.8 % with that, 0.5 % without.
 XCP_FAR_BOUND: bool = True
-XCP_FAR_BOUND_NEEDS_BANK: bool = False   # also require the Honda camera-list point of this track to read nearer than XCP by the margin.
-                                         #     Off: many bad stretches are native XCP tracks with no list point. Replay, 6 routes, share of
-                                         #     radar-lead frames > 3 m and > 20 % past the camera: 7.0 % off, 4.8 % with it, 0.5 % without it.
 XCP_FAR_BOUND_STEP_M = 1.5   # the bound itself stepping nearer by more than this (list point lost, track change) restarts the blend
 XCP_FAR_BOUND_PROB = 0.9
 XCP_FAR_BOUND_MAX_D = 30.0   # m
@@ -1162,8 +1162,6 @@ class XcpRangeAuthority:
     margin = max(XCP_FAR_BOUND_ABS_M, XCP_FAR_BOUND_FRAC * vision_d) * (0.5 if was else 1.0)
     has_bank = track is not None and track.identifier < _lead_policy.XCP_NATIVE_TRACK_ID_BASE and bool(track.range_history)
     bank_d = float(track.range_history[-1]) if track is not None and has_bank else math.nan
-    if XCP_FAR_BOUND_NEEDS_BANK and not xcp_d - bank_d > margin:  # nan compares False: no bank point, no bound
-      return None
     if not xcp_d - vision_d > margin:
       return None
     self.far_bound[index] = True
