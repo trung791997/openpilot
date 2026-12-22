@@ -227,6 +227,22 @@ XCP_LOWSPEED_NEARER: bool = True
 XCP_LOWSPEED_VLEAD = 1.5      # m/s, tunable
 XCP_LOWSPEED_MAX_D = 25.0     # m, tunable
 XCP_LOWSPEED_PROB_MIN = 0.5
+#   XCP_FAR_BOUND (replay only): the low-speed guard above for a lead that is still moving. Route 000001db--205f7db862 t=1005.4: behind a
+#     cargo van closing at 3 m/s, the matched XCP slot stepped from 15.8 to 20.6 m (about a van length: a far reflection) while vision
+#     (15.6 m) and the Honda camera list (12.7 m) both kept closing; up to 7 m too far was published for 2 s. Tonight's and older drives
+#     (000001cb, 000001d0) show the same constant 5-7 m on some leads. While a vision lead has prob >= XCP_FAR_BOUND_PROB, is laterally on
+#     the published lead, is nearer than XCP_FAR_BOUND_MAX_D and XCP reads farther than it by more than the enter margin (exit: half of
+#     it), publish min(XCP, max(vision, camera list)). Only dRel changes and only nearer (a bound, D-041/D-042); vRel stays XCP Doppler.
+XCP_FAR_BOUND: bool = True
+XCP_FAR_BOUND_NEEDS_BANK: bool = False   # also require the Honda camera-list point of this track to read nearer than XCP by the margin.
+                                         #     Off: many bad stretches are native XCP tracks with no list point. Replay, 6 routes, share of
+                                         #     radar-lead frames > 3 m and > 20 % past the camera: 7.0 % off, 4.8 % with it, 0.5 % without it.
+XCP_FAR_BOUND_STEP_M = 1.5   # the bound itself stepping nearer by more than this (list point lost, track change) restarts the blend
+XCP_FAR_BOUND_PROB = 0.9
+XCP_FAR_BOUND_MAX_D = 30.0   # m
+XCP_FAR_BOUND_ABS_M = 3.0
+XCP_FAR_BOUND_FRAC = 0.15
+XCP_FAR_BOUND_DY_M = 1.0
 #   Lead-stability combo (replay evidence only, all default True; each independent and can be set False for the prior behaviour;
 #   replay --fix combo turns them all on together with the guard).
 #   None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source
@@ -1004,6 +1020,8 @@ class XcpRangeAuthority:
     self.active = [False, False]                              # for replay/debug: this cycle's lead is a bridged XCP lead
     self.ended = [None, None]                                 # for replay/debug: why a bridge ended this cycle
     self.src = ['none', 'none']
+    self.far_bound = [False, False]                           # for replay/debug: XCP_FAR_BOUND holds this cycle
+    self.prev_far_d: list[float | None] = [None, None]         # last cycle's XCP_FAR_BOUND range
     self.guard = [False, False]                               # for replay/debug: the low-speed nearer-of guard holds this cycle
     self._v_ego = 0.0
     self.pub = [_fresh_blend_state(), _fresh_blend_state()]  # blend state of the published dRel (with the guard)
@@ -1131,6 +1149,26 @@ class XcpRangeAuthority:
       return None
     return min(xcp_d, vision_d)
 
+  def _far_bound_d(self, index: int, lead: dict[str, Any], track: Track | None, model_leads) -> float | None:
+    """XCP_FAR_BOUND: the nearer dRel to publish while confident vision contradicts a farther XCP range, else None."""
+    was, self.far_bound[index] = self.far_bound[index], False
+    if not XCP_FAR_BOUND or model_leads is None:
+      return None
+    m = model_leads[index]
+    xcp_d, vision_d = float(lead['dRel']), float(m.x[0]) - RADAR_TO_CAMERA
+    if not (float(m.prob) >= XCP_FAR_BOUND_PROB and math.isfinite(xcp_d) and 0.0 < vision_d < XCP_FAR_BOUND_MAX_D and
+            abs(-float(m.y[0]) - float(lead['yRel'])) < XCP_FAR_BOUND_DY_M):
+      return None
+    margin = max(XCP_FAR_BOUND_ABS_M, XCP_FAR_BOUND_FRAC * vision_d) * (0.5 if was else 1.0)
+    has_bank = track is not None and track.identifier < _lead_policy.XCP_NATIVE_TRACK_ID_BASE and bool(track.range_history)
+    bank_d = float(track.range_history[-1]) if track is not None and has_bank else math.nan
+    if XCP_FAR_BOUND_NEEDS_BANK and not xcp_d - bank_d > margin:  # nan compares False: no bank point, no bound
+      return None
+    if not xcp_d - vision_d > margin:
+      return None
+    self.far_bound[index] = True
+    return min(xcp_d, max(vision_d, bank_d) if math.isfinite(bank_d) else vision_d)
+
   @staticmethod
   def _step(st: dict[str, Any], src: str, d_target: float, *, blend_farther_step: bool = False) -> float:
     """One cycle of the source-handoff blend on state `st` (src / n / start_d / last_d); returns the published dRel."""
@@ -1156,11 +1194,13 @@ class XcpRangeAuthority:
     self.stop_bound[index] = False
     self.dwell_hold[index] = False
     if not lead.get('present', False):
+      self.far_bound[index], self.prev_far_d[index] = False, None
       pub['src'] = ref['src'] = self.src[index] = 'none'
       if LEAD_STAB_BLEND_RESET:  # a lead that returns later starts fresh, not blended from a stale start_d / n
         self.pub[index], self.ref[index] = _fresh_blend_state(), _fresh_blend_state()
       self.last_pub[index], self.pub_src[index], self.dwell_cand[index], self.dwell_n[index] = None, 'none', None, 0
       return lead
+    track = None
     if not lead.get('radar', False):
       src = 'vision'
     else:
@@ -1189,12 +1229,22 @@ class XcpRangeAuthority:
     else:
       self.dwell_cand[index], self.dwell_n[index] = None, 0
     self.pub_src[index] = src
-    d_g = self._guard_d(index, lead, model_leads, model_v_ego) if src == 'xcp' else None
+    d_low = d_g = self._guard_d(index, lead, model_leads, model_v_ego) if src == 'xcp' else None
+    if src == 'xcp' or (track is not None and track.xcp_hold_age >= 0.0):  # an Anchor-Only hold still carries the XCP range
+      d_f = self._far_bound_d(index, lead, track, model_leads)
+      d_g = d_f if d_g is None else (d_g if d_f is None else min(d_g, d_f))
+    else:
+      self.far_bound[index] = False
     self.guard[index] = d_g is not None
     self.src[index] = src
+    prev_g, self.prev_far_d[index] = self.prev_far_d[index], d_g if self.far_bound[index] else None
+    # the low-speed guard keeps its own blend source: it is never restarted from here, and a handover between the two bounds blends
+    g_src = src if d_g is None else src + ('+far' if d_low is None else '+guard')
+    if d_low is None and d_g is not None and prev_g is not None and d_g < prev_g - XCP_FAR_BOUND_STEP_M:
+      pub['n'], pub['start_d'] = 0, pub['last_d']
     xcp_step_blend = src == 'xcp' and not self.active[index]
     d_ref = self._step(ref, src, d_x, blend_farther_step=xcp_step_blend)  # what the authority publishes without the guard
-    d = self._step(pub, src + '+guard' if d_g is not None else src, d_x if d_g is None else d_g, blend_farther_step=xcp_step_blend)
+    d = self._step(pub, g_src, d_x if d_g is None else d_g, blend_farther_step=xcp_step_blend)
     d = min(d, d_ref)  # a bound: never farther than the authority alone
     pub['last_d'] = d
     if d != d_x:

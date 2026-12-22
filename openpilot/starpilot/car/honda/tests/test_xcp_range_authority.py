@@ -167,6 +167,7 @@ def test_skip_flag_off_nearer_handoff_blends_as_before():
 class _ModelLead:
   def __init__(self, d, v_abs=0.0, prob=0.9):
     self.x, self.v, self.prob = [d + radar_mod.RADAR_TO_CAMERA], [v_abs + 0.0], prob  # model_v_ego = V_EGO below, so lead.v is the absolute speed
+    self.y = [-0.1]  # lead()'s yRel
 
 
 def _xcp_lead(d, *, v_abs=0.0):
@@ -196,7 +197,8 @@ def test_guard_xcp_nearer_stopped_lead_publishes_xcp_d():
   assert all(d == pytest.approx(4.0) for d in out) and xr.guard[0]
 
 
-def test_guard_moving_lead_leaves_xcp_d_unchanged():
+def test_guard_moving_lead_leaves_xcp_d_unchanged(monkeypatch):
+  monkeypatch.setattr(radar_mod, 'XCP_FAR_BOUND', False)  # this guard alone; XCP_FAR_BOUND also bounds a moving lead (test_xcp_far_bound.py)
   xr = XcpRangeAuthority()
   out = _guard_run(xr, 10.2, _ModelLead(5.0, v_abs=radar_mod.XCP_LOWSPEED_VLEAD + 0.5), v_abs=radar_mod.XCP_LOWSPEED_VLEAD + 0.5, n=3)
   assert all(d == pytest.approx(10.2) for d in out) and not xr.guard[0]
@@ -226,7 +228,8 @@ def test_guard_not_active_for_camera_or_vision_lead():
   assert out[0]['dRel'] == pytest.approx(10.2) and not xr.guard[0]
 
 
-def test_guard_release_goes_through_the_blend_not_a_step():
+def test_guard_release_goes_through_the_blend_not_a_step(monkeypatch):
+  monkeypatch.setattr(radar_mod, 'XCP_FAR_BOUND', False)  # this guard alone; XCP_FAR_BOUND also bounds a moving lead (test_xcp_far_bound.py)
   xr = XcpRangeAuthority()
   tracks = _xcp_tracks()
   _guard_run(xr, 10.2, _ModelLead(5.0), tracks=tracks, n=2 * XCP_RANGE_BLEND_FRAMES)  # settled on vision d = 5.0
@@ -238,7 +241,8 @@ def test_guard_release_goes_through_the_blend_not_a_step():
   assert max(abs(b - a) for a, b in zip(rel, rel[1:], strict=False)) <= 5.2 / XCP_RANGE_BLEND_FRAMES + 1e-9
 
 
-def test_guard_never_publishes_farther_than_authority_alone():
+def test_guard_never_publishes_farther_than_authority_alone(monkeypatch):
+  monkeypatch.setattr(radar_mod, 'XCP_FAR_BOUND', False)  # this guard alone; XCP_FAR_BOUND also bounds a moving lead (test_xcp_far_bound.py)
   import random
   rnd = random.Random(3)
   g, ref = XcpRangeAuthority(), XcpRangeAuthority()

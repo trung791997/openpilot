@@ -57,12 +57,28 @@ RELEASE_GROWTH_LEAD_V = 0.3
 # REPORT_sg_replay.md): the only holds this removes are f6 29:09 and 000000ad 7:34 (same pattern: new track reading
 # 0.1 m/s under a camera lead at 2.9 m/s, the owner on the gas 0.8 s later). Replay only, not road-validated.
 RELAUNCH_GUARD_S = 2.5
+# Camera-only lead (route 000001db--205f7db862 16:50, a cargo van): in Anchor-Only mode the close lead is often published without
+# radar, so nothing above ran. The planner's speed plan was 0 but it asked for only -0.2, the model's shouldStop flickered
+# around 0.3 m/s (7 flips, each restarting the stopping brake) and the car crept from 3.7 m to 1.9 m in 6 s. With no radar lead,
+# a camera lead this confident, inside HOLD_D_M and not pulling away is used instead.
+CAMERA_LEAD_PROB = 0.9
+# The hold may also start while still rolling, once inside STOP_DISTANCE behind a stopped lead: waiting for STANDSTILL_V let the
+# car idle along at 0.3-0.45 m/s. Only adds braking. Replay only, not road-validated.
+CREEP_HOLD_V = 0.5       # m/s
+CREEP_LEAD_V = 0.3       # m/s, lead counts as stopped
 
 
 def closest_radar_lead(leads):
   radar = [lead for lead in leads if lead is not None and bool(getattr(lead, 'present', False)) and
            bool(getattr(lead, 'radar', False)) and float(lead.dRel) > 0.0]
   return min(radar, key=lambda lead: float(lead.dRel)) if radar else None
+
+
+def close_camera_lead(leads, v_ego: float):
+  camera = [lead for lead in leads if lead is not None and bool(getattr(lead, 'present', False)) and
+            not bool(getattr(lead, 'radar', False)) and 0.0 < float(lead.dRel) < HOLD_D_M and
+            float(getattr(lead, 'modelProb', 0.0)) >= CAMERA_LEAD_PROB and not pulling_away(lead, v_ego)]
+  return min(camera, key=lambda lead: float(lead.dRel)) if camera else None
 
 
 def camera_lead_pulling_away(leads, v_ego: float) -> bool:
@@ -80,10 +96,15 @@ def pulling_away(lead, v_ego: float) -> bool:
 
 
 class BoschAStopGap:
-  def __init__(self, CP, dt: float = DT_MDL):
+  def __init__(self, CP, dt: float = DT_MDL, *, creep: bool = False):
     # honda_bosch_a_long.active_for's gate (radar on), via the exception-safe vehicle_supported
     self.enabled = vehicle_supported(CP) and not bool(getattr(CP, 'radarUnavailable', True))
     self.dt = dt
+    # The camera-only lead and the early (creep) hold live in a second instance with its own gap memory. Sharing one let a shorter
+    # camera range open the gap-growth release early (replay: 000001db 8702.4, stop released 0.5 s before the radar-only hold).
+    # step() combines them, so on the same inputs the result never asks for less stopping than the radar-only hold.
+    self.creep = creep
+    self.creep_gap = None if creep else BoschAStopGap(CP, dt, creep=True)
     self.hold_d = None  # closest dRel while holding; None while not holding (replay/debug)
     self.released_d = None  # hold minimum of a gap-growth release, latched while the gap stays open
     self.relaunch_t = None  # seconds since the lead drove off out of a hold; None once RELAUNCH_GUARD_S has passed
@@ -111,11 +132,18 @@ class BoschAStopGap:
 
   @property
   def holding(self) -> bool:
-    return self.hold_d is not None
+    return self.hold_d is not None or (self.creep_gap is not None and self.creep_gap.holding)
 
-  def step(self, *, lead_one, lead_two, target: float, should_stop: bool, v_ego: float, standstill: bool,
-           reset_state: bool) -> tuple[float, bool]:
+  def step(self, *, target: float, should_stop: bool, **kwargs) -> tuple[float, bool]:
     """Last shaper before the final clip. Returns (target, should_stop); both only move toward more braking."""
+    out, stop = self._step(target=target, should_stop=should_stop, **kwargs)
+    if self.creep_gap is not None:
+      creep_out, creep_stop = self.creep_gap._step(target=target, should_stop=should_stop, **kwargs)
+      out, stop = min(out, creep_out), stop or creep_stop
+    return out, stop
+
+  def _step(self, *, lead_one, lead_two, target: float, should_stop: bool, v_ego: float, standstill: bool,
+           reset_state: bool) -> tuple[float, bool]:
     if not self.enabled or reset_state:
       self.reset()
       return float(target), bool(should_stop)
@@ -124,6 +152,8 @@ class BoschAStopGap:
       if self.relaunch_t > RELAUNCH_GUARD_S - 1e-6:  # dt sums are not exact
         self.relaunch_t = None
     lead = closest_radar_lead((lead_one, lead_two))
+    if lead is None and self.creep:
+      lead = close_camera_lead((lead_one, lead_two), v_ego)
     if lead is None:
       # the radar lost the lead: the hold ends as before. If the camera lead is driving off, that is a departure too.
       if (self.hold_d is not None or self.released_d is not None) and           camera_lead_pulling_away((lead_one, lead_two), v_ego):
@@ -145,10 +175,11 @@ class BoschAStopGap:
         self.released_d, self.hold_d = self.hold_d, None
       else:
         self.hold_d = min(self.hold_d, d_rel)
-    elif (standstill or v_ego < STANDSTILL_V) and d_rel < HOLD_D_M and \
+    elif (standstill or v_ego < STANDSTILL_V or
+          (self.creep and v_ego < CREEP_HOLD_V and d_rel < CRAWL_D_M and abs(float(lead.vLead)) < CREEP_LEAD_V)) and d_rel < HOLD_D_M and \
         float(lead.vLead) < RELEASE_LEAD_V and self.released_d is None and not self.guarded(lead):
       self.hold_d = d_rel
-    if self.holding:
+    if self.hold_d is not None:
       return float(min(target, NO_GAS_ACCEL)), True
 
     if v_ego < CRAWL_V_MAX and ((d_rel < CRAWL_CLOSE_D_M and not pulling_away(lead, v_ego) and

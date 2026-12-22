@@ -118,3 +118,13 @@ Decision: ...
 Evidence: ...
 Revisit if: ...
 ```
+
+## C-018: A too-far XCP range is bounded by confident vision (2026-12-22)
+Decision: while vision has prob >= 0.9, is within 30 m, is laterally on the lead and reads nearer than XCP by more than max(3 m, 15 %), publish min(XCP, max(vision, camera list)). The lead is never dropped or moved farther; vRel stays XCP. Requiring the camera list as a second witness was rejected: many bad stretches are native XCP tracks with no list point.
+Evidence: replay of 000001db, 1d9, 1cb, 1d0, 1d8, 1cc. Radar-lead frames > 3 m and > 20 % past the camera: 7.0 % before, 4.8 % with the second witness, 0.5 % without it. 0 leads lost. The metric uses the same camera as the bound, so part of the drop is by construction. In the open-loop planner replay the extra braking stayed under 0.6 m/s^2, all of the > 0.3 cases being stop holds. A handoff to the camera can move by a few frames.
+Revisit if: a drive shows early braking where vision under-reads a lead inside 30 m.
+
+## C-019: The stop hold also covers a camera-only lead, in its own instance (2026-12-22)
+Decision: a second `BoschAStopGap` instance also accepts a camera lead (prob >= 0.9, inside 8 m, not pulling away) and may start under 0.5 m/s inside 6 m of a stopped lead. The two are combined by min/or. Sharing one gap memory was rejected: a shorter camera range opened the gap-growth release up to 0.75 s early.
+Evidence: 000001db 16:50, the lead was camera-only, the model's shouldStop flickered 7 times and the car crept to 1.9 m. Replay holds from 1010.7 s on. No earlier release than before on 6 routes; two launches 0.15 and 0.30 s later. Open-loop, so the real stopping gap is not known.
+Revisit if: takeoffs feel late behind a close lead, or the car still creeps.
