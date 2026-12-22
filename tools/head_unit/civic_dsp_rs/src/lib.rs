@@ -263,9 +263,28 @@ unsafe extern "C" fn fx_command(
                 return EINVAL;
             }
             let cfg = *(p_cmd_data as *const EffectConfig);
+            const MASK_SMP_RATE: u16 = 0x01;
+            const MASK_CHANNELS: u16 = 0x02;
+            const MASK_FORMAT: u16 = 0x04;
+            const MASK_ACC_MODE: u16 = 0x08;
+            let in_mask = cfg.input_cfg.mask;
+            let out_mask = cfg.output_cfg.mask;
+            // Reject non-stereo or non-PCM_16_BIT configs so fx_process never overreads a mono/float buffer.
+            if ((in_mask == 0 || (in_mask & MASK_CHANNELS) != 0) && cfg.input_cfg.channels != 3)
+                || ((out_mask == 0 || (out_mask & MASK_CHANNELS) != 0) && cfg.output_cfg.channels != 3)
+                || ((in_mask == 0 || (in_mask & MASK_FORMAT) != 0) && cfg.input_cfg.format != 1)
+                || ((out_mask == 0 || (out_mask & MASK_FORMAT) != 0) && cfg.output_cfg.format != 1)
+            {
+                write_status(EINVAL);
+                return 0;
+            }
             ctx.cfg = cfg;
-            ctx.access_mode = cfg.output_cfg.access_mode;
-            ctx.engine.configure(cfg.input_cfg.sampling_rate);
+            if out_mask == 0 || (out_mask & MASK_ACC_MODE) != 0 {
+                ctx.access_mode = cfg.output_cfg.access_mode;
+            }
+            if in_mask == 0 || (in_mask & MASK_SMP_RATE) != 0 {
+                ctx.engine.configure(cfg.input_cfg.sampling_rate);
+            }
             write_status(0);
             0
         }

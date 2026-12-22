@@ -112,6 +112,7 @@ impl CivicDspEngine {
         self.reset();
     }
 
+    #[cfg(test)]
     pub fn set_driver_ta(&mut self, delay_ms: f32, l_gain: f32) {
         self.ta_delay_ms = delay_ms.clamp(0.0, 5.0);
         self.l_gain = l_gain.clamp(0.25, 1.5);

@@ -184,10 +184,35 @@ final class NativeFeedRs {
     }
   }
 
+  static boolean drawLineGroup(
+      int lR, int lRF, int lColor, int lSeg, int lC, int lE,
+      int stride, int maxQuads,
+      float halfWidth, float r, float g, float b, float a,
+      int[] rStart, int[] rLen, int runFrom, int runTo,
+      int[] stateOut4) {
+    if (!available || rStart == null || rLen == null || stateOut4 == null || stateOut4.length < 4
+        || runFrom < 0 || runTo < runFrom) {
+      return false;
+    }
+    try {
+      return nativeDrawLineGroup(
+          lR, lRF, lColor, lSeg, lC, lE, stride, maxQuads,
+          halfWidth, r, g, b, a, rStart, rLen, runFrom, runTo, stateOut4);
+    } catch (Throwable ignored) {
+      return false;
+    }
+  }
+
   private static native String nativeProbe();
   private static native boolean nativeParsePose(byte[] data, int len, double[] out5, int[] outFlags);
   private static native byte[] nativeInflateSprt(byte[] raw, int rawLen);
   private static native boolean nativeUnpackDeltas(byte[] body, int offset, int count, float[] outPts);
+  private static native boolean nativeDrawLineGroup(
+      int lR, int lRF, int lColor, int lSeg, int lC, int lE,
+      int stride, int maxQuads,
+      float halfWidth, float r, float g, float b, float a,
+      int[] rStart, int[] rLen, int runFrom, int runTo,
+      int[] stateOut4);
 
   private NativeFeedRs() {}
 }

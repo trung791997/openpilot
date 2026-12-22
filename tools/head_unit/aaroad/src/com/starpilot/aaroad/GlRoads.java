@@ -363,6 +363,7 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     super(context);
     this.map = map;
     NativeNeon.ensureLoaded(context);
+    NativeFeedRs.ensureLoaded(context);
     if (NativeNeon.isAvailable() && GlCull.nativeOps == null) {
       GlCull.nativeOps = NativeNeon.glCullOps();
       Xlog.log("aaroad: GlCull NEON active (" + NativeNeon.getProbe() + ")");
@@ -1018,19 +1019,39 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     lines(g + MapView.OW_OFF, Math.max(floor, MapView.ROAD_M[c] * MapView.ONEWAY_K * ik) + extra, color, alpha);
   }
 
+  private final int[] rsGlState = new int[4];
+
   private void lines(int g, float width, int color, float alpha) {
     int[] rFrom = cur.rFrom, rStart = cur.rStart, rLen = cur.rLen;
-    if (rFrom[g] == rFrom[g + 1]) return;
+    int runFrom = rFrom[g], runTo = rFrom[g + 1];
+    if (runFrom == runTo) return;
     if (minorA < 1 && g < ROUTE && (g % MapView.DIM_OFF) % MapView.BRIDGE == 4) {
       if (minorA <= 0) return;
       alpha *= minorA;
     }
-    GLES20.glUniform1f(lR, width / 2);
-    GLES20.glUniform1f(lRF, width / 2);
-    GLES20.glUniform4f(lColor, (color >> 16 & 0xff) / 255f, (color >> 8 & 0xff) / 255f, (color & 0xff) / 255f, alpha);
     // diagnostics only: the bucket this group's draws are counted in (pass, one-way, dimmed, class or route level)
     int acct = acctBase + (g >= ROUTE ? g - ROUTE & 7 : (g / MapView.OW_OFF & 1) << 4 | (g % MapView.OW_OFF / MapView.DIM_OFF & 1) << 3 | g % MapView.BRIDGE);
-    for (int r = rFrom[g]; r < rFrom[g + 1]; r++) {
+    float halfW = width / 2;
+    float cr = (color >> 16 & 0xff) / 255f, cg = (color >> 8 & 0xff) / 255f, cb = (color & 0xff) / 255f;
+    if (NativeFeedRs.isAvailable()) {
+      rsGlState[0] = ptrPage;
+      if (NativeFeedRs.drawLineGroup(
+          lR, lRF, lColor, lSeg, lC, lE, STRIDE, MAX_QUADS,
+          halfW, cr, cg, cb, alpha, rStart, rLen, runFrom, runTo, rsGlState)) {
+        ptrPage = rsGlState[0];
+        int draws = rsGlState[1], ptrs = rsGlState[2], quads = rsGlState[3];
+        statDraws += draws;
+        statPtr += ptrs;
+        statQuads += quads;
+        acctD[acct] += draws;
+        acctQ[acct] += quads;
+        return;
+      }
+    }
+    GLES20.glUniform1f(lR, halfW);
+    GLES20.glUniform1f(lRF, halfW);
+    GLES20.glUniform4f(lColor, cr, cg, cb, alpha);
+    for (int r = runFrom; r < runTo; r++) {
       for (int st = rStart[r], left = rLen[r]; left > 0; ) {
         // the index buffer holds the quad pattern for one page of MAX_QUADS, so a run inside a page is drawn from an
         // offset into it and the attribute pointers, set once for the page, serve every run on it (the I-35 drive:

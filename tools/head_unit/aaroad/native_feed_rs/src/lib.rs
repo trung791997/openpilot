@@ -2,12 +2,15 @@
 
 extern crate alloc;
 
+mod gles2;
 mod pose;
 mod sprt;
 mod sys;
 
 use core::ffi::c_void;
 use core::ptr;
+#[cfg(target_os = "android")]
+use jni_sys::jfloat;
 use jni_sys::{
     jboolean, jbyte, jbyteArray, jclass, jdoubleArray, jfloatArray, jint, jintArray, jstring,
     JNIEnv, JNI_ABORT, JNI_FALSE, JNI_TRUE,
@@ -129,5 +132,97 @@ pub unsafe extern "C" fn Java_com_starpilot_aaroad_NativeFeedRs_nativeUnpackDelt
     sprt::unpack_delta_chunk(src_slice, &mut ax, &mut ay, dst_slice);
     ((**env).v1_2.ReleasePrimitiveArrayCritical)(env, out_pts, dst_ptr as *mut c_void, 0);
     ((**env).v1_2.ReleasePrimitiveArrayCritical)(env, body, src_ptr, JNI_ABORT);
+    JNI_TRUE
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_starpilot_aaroad_NativeFeedRs_nativeDrawLineGroup(
+    env: *mut JNIEnv,
+    _cls: jclass,
+    l_r: jint,
+    l_rf: jint,
+    l_color: jint,
+    l_seg: jint,
+    l_c: jint,
+    l_e: jint,
+    stride: jint,
+    max_quads: jint,
+    half_width: jfloat,
+    r: jfloat,
+    g: jfloat,
+    b: jfloat,
+    a: jfloat,
+    r_start: jintArray,
+    r_len: jintArray,
+    run_from: jint,
+    run_to: jint,
+    state_out4: jintArray,
+) -> jboolean {
+    if r_start.is_null()
+        || r_len.is_null()
+        || state_out4.is_null()
+        || run_from < 0
+        || run_to < run_from
+    {
+        return JNI_FALSE;
+    }
+    let cfg = gles2::LineGroupConfig {
+        l_r,
+        l_rf,
+        l_color,
+        l_seg,
+        l_c,
+        l_e,
+        stride,
+        max_quads,
+        half_width,
+        r,
+        g,
+        b,
+        a,
+    };
+    if !cfg.is_valid() {
+        return JNI_FALSE;
+    }
+    let start_len = ((**env).v1_2.GetArrayLength)(env, r_start);
+    let len_len = ((**env).v1_2.GetArrayLength)(env, r_len);
+    let state_len = ((**env).v1_2.GetArrayLength)(env, state_out4);
+    if run_to > start_len || run_to > len_len || state_len < 4 {
+        return JNI_FALSE;
+    }
+    let mut state = [0i32; 4];
+    ((**env).v1_2.GetIntArrayRegion)(env, state_out4, 0, 4, state.as_mut_ptr());
+    let mut ptr_page = state[0];
+    let mut stats = gles2::DrawStats::default();
+
+    if run_from < run_to {
+        let mut gl = gles2::AndroidGl;
+        gles2::bind_line_group_uniforms(&mut gl, &cfg);
+        const CHUNK: usize = 64;
+        let mut st_buf = [0i32; CHUNK];
+        let mut ln_buf = [0i32; CHUNK];
+        let mut idx = run_from;
+        while idx < run_to {
+            let n = ((run_to - idx) as usize).min(CHUNK);
+            ((**env).v1_2.GetIntArrayRegion)(env, r_start, idx, n as jint, st_buf.as_mut_ptr());
+            ((**env).v1_2.GetIntArrayRegion)(env, r_len, idx, n as jint, ln_buf.as_mut_ptr());
+            gles2::dispatch_line_runs(
+                &mut gl,
+                &cfg,
+                &st_buf[..n],
+                &ln_buf[..n],
+                &mut ptr_page,
+                &mut stats,
+            );
+            idx += n as jint;
+        }
+    }
+
+    state[0] = ptr_page;
+    state[1] = stats.draws;
+    state[2] = stats.ptrs;
+    state[3] = stats.quads;
+    ((**env).v1_2.SetIntArrayRegion)(env, state_out4, 0, 4, state.as_ptr());
     JNI_TRUE
 }

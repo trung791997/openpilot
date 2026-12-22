@@ -12,7 +12,7 @@ if [ ! -f native/libs/armeabi-v7a/libaaroad_neon.so ] || [ ! -f native/libs/arm6
 fi
 if [ -x "$HOME/.cargo/bin/cargo" ] || command -v cargo >/dev/null 2>&1; then
   if [ ! -f native/libs/armeabi-v7a/libaaroad_feed_rs.so ] || [ ! -f native/libs/arm64-v8a/libaaroad_feed_rs.so ] \
-      || [ -n "$(find native_feed_rs -maxdepth 2 \( -name '*.rs' -o -name 'Cargo.toml' \) -newer native/libs/armeabi-v7a/libaaroad_feed_rs.so 2>/dev/null)" ]; then
+      || [ -n "$(find native_feed_rs -maxdepth 2 \( -name '*.rs' -o -name 'Cargo.toml' -o -name 'build.sh' \) -newer native/libs/armeabi-v7a/libaaroad_feed_rs.so 2>/dev/null)" ]; then
     ./native_feed_rs/build.sh
   fi
 fi
