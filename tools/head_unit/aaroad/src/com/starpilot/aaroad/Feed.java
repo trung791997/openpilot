@@ -118,6 +118,11 @@ final class Feed {
     final String toward;
     // the maneuver after this one (hu_feed 'then': same keys as the step), or null when the comma sends none
     Nav then;
+    // Optional mirrored turn icon PNG from Android Auto (Google Maps / Waze / etc.)
+    Bitmap icon;
+
+    private static String lastIconB64;
+    private static Bitmap lastIconBmp;
 
     Nav(String type, String modifier, String text, String road, int exit, int degrees, boolean left, double distance, long at) {
       this(type, modifier, text, road, exit, degrees, left, distance, at, NO_LANES, NO_LANES, "");
@@ -159,6 +164,22 @@ final class Feed {
       Nav out = new Nav(nav.optString("type", ""), modifier, nav.optString("text", ""),
                         nav.optString("road", ""), nav.optInt("exit", 0), nav.optInt("degrees", 0), nav.optBoolean("left"),
                         nav.optDouble("distance", -1), at, lanes, take, nav.optString("toward", ""));
+      String iconB64 = nav.optString("icon", "");
+      if (iconB64.length() > 0 && iconB64.length() <= 3200) {
+        if (iconB64.equals(lastIconB64) && lastIconBmp != null && !lastIconBmp.isRecycled()) {
+          out.icon = lastIconBmp;
+        } else {
+          try {
+            byte[] raw = Base64.decode(iconB64, Base64.DEFAULT);
+            Bitmap bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+            if (bmp != null) {
+              lastIconB64 = iconB64;
+              lastIconBmp = bmp;
+              out.icon = bmp;
+            }
+          } catch (Throwable ignored) {}
+        }
+      }
       JSONObject next = nav.optJSONObject("then");  // JSON null (no following maneuver) or absent gives null
       if (next != null && next.optString("type", "").length() > 0) {
         out.then = of(next, at);

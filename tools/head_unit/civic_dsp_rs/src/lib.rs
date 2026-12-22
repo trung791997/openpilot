@@ -12,10 +12,25 @@ use core::ptr;
 
 use crate::dsp::CivicDspEngine;
 
-// Android 4.2.2 (API 17) hardware/audio_effect.h ABI (v2.0, symbol `AELI`).
+// Android AudioEffect Library ABI:
+// - API 2.0 (0x00020000, 36B on 32-bit ARM): required by Android 4.2.2 (API 17) EffectsFactory.c
+// - API 3.0 (0x00030000, 28B/48B): Android 4.3+ (API 18+)
 pub const AUDIO_EFFECT_LIBRARY_TAG: u32 = 0x4145_4C54; // 'A','E','L','T'
 pub const EFFECT_LIBRARY_API_VERSION_2_0: u32 = 0x0002_0000;
+pub const EFFECT_LIBRARY_API_VERSION_3_0: u32 = 0x0003_0000;
 pub const EFFECT_CONTROL_API_VERSION: u32 = 0x0002_0000;
+
+// Custom Civic DSP parameter IDs for EFFECT_CMD_SET_PARAM / EFFECT_CMD_GET_PARAM.
+pub const PARAM_EQ_ENABLED: u32 = 1;       // u32: 0 or 1 (Civic10 5-band VDC)
+pub const PARAM_TA_DELAY_US: u32 = 2;      // u32: 0..5000 (TA delay in microseconds)
+pub const PARAM_L_TRIM_MDB: u32 = 3;       // i32: -12000..0 (active seat trim in mdB)
+pub const PARAM_HEADROOM_MDB: u32 = 4;     // i32: -6000..0 (pre-limiter gain staging)
+pub const PARAM_SEAT_MODE: u32 = 5;        // u32: 0=Balanced, 1=Driver, 2=Passenger
+pub const PARAM_GEQ10_ENABLED: u32 = 6;    // u32: 0 or 1 (10-band peaking EQ)
+pub const PARAM_STAGE_WIDTH_PCT: u32 = 7;  // u32: 50..200 (mono-safe M/S width)
+pub const PARAM_BASS_MDB: u32 = 8;         // i32: 0..9000 (65 Hz low-shelf)
+pub const PARAM_CLARITY_MDB: u32 = 9;      // i32: 0..6000 (3.5 kHz high-shelf)
+pub const PARAM_GEQ10_BAND_BASE: u32 = 100; // 100..109: 10-band gains in mdB (-12000..12000)
 
 pub const EFFECT_CMD_INIT: u32 = 0;
 pub const EFFECT_CMD_SET_CONFIG: u32 = 1;
@@ -145,6 +160,13 @@ pub struct AudioEffectLibrary {
     pub version: u32,
     pub name: *const u8,
     pub implementor: *const u8,
+    #[cfg(target_arch = "arm")]
+    pub query_num_effects: unsafe extern "C" fn(p_num_effects: *mut u32) -> i32,
+    #[cfg(target_arch = "arm")]
+    pub query_effect: unsafe extern "C" fn(
+        index: u32,
+        p_descriptor: *mut EffectDescriptor,
+    ) -> i32,
     pub create_effect: unsafe extern "C" fn(
         uuid: *const EffectUuid,
         session_id: i32,
@@ -156,6 +178,13 @@ pub struct AudioEffectLibrary {
         uuid: *const EffectUuid,
         p_descriptor: *mut EffectDescriptor,
     ) -> i32,
+}
+
+#[repr(C)]
+struct EffectParamHeader {
+    status: i32,
+    psize: u32,
+    vsize: u32,
 }
 
 unsafe impl Sync for EffectInterface {}
@@ -313,8 +342,114 @@ unsafe extern "C" fn fx_command(
             write_status(0);
             0
         }
-        EFFECT_CMD_SET_PARAM | EFFECT_CMD_GET_PARAM | EFFECT_CMD_SET_DEVICE
-        | EFFECT_CMD_SET_VOLUME | EFFECT_CMD_SET_AUDIO_MODE => {
+        EFFECT_CMD_SET_PARAM => {
+            let hdr_sz = core::mem::size_of::<EffectParamHeader>();
+            if p_cmd_data.is_null() || (cmd_size as usize) < hdr_sz + 8 {
+                write_status(EINVAL);
+                return 0;
+            }
+            let base = p_cmd_data as *const u8;
+            let hdr = &*(base as *const EffectParamHeader);
+            let psize = hdr.psize as usize;
+            let vsize = hdr.vsize as usize;
+            let v_off = hdr_sz + if psize == 0 { 0 } else { ((psize - 1) / 4 + 1) * 4 };
+            if psize < 4 || vsize < 4 || v_off + 4 > cmd_size as usize {
+                write_status(EINVAL);
+                return 0;
+            }
+            let pid = ptr::read_unaligned(base.add(hdr_sz) as *const u32);
+            let val_u32 = ptr::read_unaligned(base.add(v_off) as *const u32);
+            let status = match pid {
+                PARAM_EQ_ENABLED => {
+                    ctx.engine.eq_enabled = val_u32 != 0;
+                    0
+                }
+                PARAM_TA_DELAY_US => {
+                    ctx.engine.set_ta_delay_us(val_u32);
+                    0
+                }
+                PARAM_L_TRIM_MDB => {
+                    ctx.engine.set_l_trim_mdb(val_u32 as i32);
+                    0
+                }
+                PARAM_HEADROOM_MDB => {
+                    ctx.engine.set_headroom_mdb(val_u32 as i32);
+                    0
+                }
+                PARAM_SEAT_MODE => {
+                    ctx.engine.set_seat_mode(val_u32);
+                    0
+                }
+                PARAM_GEQ10_ENABLED => {
+                    ctx.engine.geq_enabled = val_u32 != 0;
+                    0
+                }
+                PARAM_STAGE_WIDTH_PCT => {
+                    ctx.engine.set_stage_width_pct(val_u32);
+                    0
+                }
+                PARAM_BASS_MDB => {
+                    ctx.engine.set_bass_mdb(val_u32 as i32);
+                    0
+                }
+                PARAM_CLARITY_MDB => {
+                    ctx.engine.set_clarity_mdb(val_u32 as i32);
+                    0
+                }
+                PARAM_GEQ10_BAND_BASE..=109 => {
+                    ctx.engine.set_eq10_band((pid - PARAM_GEQ10_BAND_BASE) as usize, val_u32 as i32);
+                    0
+                }
+                _ => EINVAL,
+            };
+            write_status(status);
+            0
+        }
+        EFFECT_CMD_GET_PARAM => {
+            let hdr_sz = core::mem::size_of::<EffectParamHeader>();
+            if p_cmd_data.is_null()
+                || p_reply_data.is_null()
+                || reply_size.is_null()
+                || (cmd_size as usize) < hdr_sz + 4
+                || (*reply_size as usize) < hdr_sz + 8
+            {
+                return EINVAL;
+            }
+            let cmd_base = p_cmd_data as *const u8;
+            let hdr = &*(cmd_base as *const EffectParamHeader);
+            let psize = hdr.psize as usize;
+            if psize < 4 || hdr_sz + psize > cmd_size as usize {
+                return EINVAL;
+            }
+            let pid = ptr::read_unaligned(cmd_base.add(hdr_sz) as *const u32);
+            if psize != 4 {
+                return EINVAL;
+            }
+            let v_off = hdr_sz + 4;
+            let rep_base = p_reply_data as *mut u8;
+            let (status, val_u32) = match pid {
+                PARAM_EQ_ENABLED => (0, if ctx.engine.eq_enabled { 1 } else { 0 }),
+                PARAM_TA_DELAY_US => (0, ctx.engine.ta_delay_us),
+                PARAM_L_TRIM_MDB => (0, ctx.engine.l_trim_mdb as u32),
+                PARAM_HEADROOM_MDB => (0, ctx.engine.headroom_mdb as u32),
+                PARAM_SEAT_MODE => (0, ctx.engine.seat_mode as u32),
+                PARAM_GEQ10_ENABLED => (0, if ctx.engine.geq_enabled { 1 } else { 0 }),
+                PARAM_STAGE_WIDTH_PCT => (0, ctx.engine.stage_width_pct),
+                PARAM_BASS_MDB => (0, ctx.engine.bass_mdb as u32),
+                PARAM_CLARITY_MDB => (0, ctx.engine.clarity_mdb as u32),
+                PARAM_GEQ10_BAND_BASE..=109 => (0, ctx.engine.eq10_mdb[(pid - PARAM_GEQ10_BAND_BASE) as usize] as u32),
+                _ => (EINVAL, 0),
+            };
+            ptr::write_unaligned(
+                rep_base as *mut EffectParamHeader,
+                EffectParamHeader { status, psize: 4, vsize: 4 },
+            );
+            ptr::write_unaligned(rep_base.add(hdr_sz) as *mut u32, pid);
+            ptr::write_unaligned(rep_base.add(v_off) as *mut u32, val_u32);
+            *reply_size = (v_off + 4) as u32;
+            0
+        }
+        EFFECT_CMD_SET_DEVICE | EFFECT_CMD_SET_VOLUME | EFFECT_CMD_SET_AUDIO_MODE => {
             write_status(0);
             0
         }
@@ -402,12 +537,37 @@ unsafe extern "C" fn lib_get_descriptor(
     0
 }
 
+#[cfg(target_arch = "arm")]
+unsafe extern "C" fn lib_query_num_effects(p_num_effects: *mut u32) -> i32 {
+    if p_num_effects.is_null() {
+        return EINVAL;
+    }
+    *p_num_effects = 1;
+    0
+}
+
+#[cfg(target_arch = "arm")]
+unsafe extern "C" fn lib_query_effect(index: u32, p_descriptor: *mut EffectDescriptor) -> i32 {
+    if p_descriptor.is_null() || index != 0 {
+        return EINVAL;
+    }
+    fill_descriptor(&mut *p_descriptor);
+    0
+}
+
 #[no_mangle]
 pub static AELI: AudioEffectLibrary = AudioEffectLibrary {
     tag: AUDIO_EFFECT_LIBRARY_TAG,
+    #[cfg(target_arch = "arm")]
     version: EFFECT_LIBRARY_API_VERSION_2_0,
+    #[cfg(not(target_arch = "arm"))]
+    version: EFFECT_LIBRARY_API_VERSION_3_0,
     name: b"Civic10 Rust NEON DSP Library\0".as_ptr(),
     implementor: b"StarPilot\0".as_ptr(),
+    #[cfg(target_arch = "arm")]
+    query_num_effects: lib_query_num_effects,
+    #[cfg(target_arch = "arm")]
+    query_effect: lib_query_effect,
     create_effect: lib_create,
     release_effect: lib_release,
     get_descriptor: lib_get_descriptor,
@@ -419,8 +579,16 @@ mod tests {
 
     #[test]
     fn aeli_lifecycle_and_processing() {
-        // Verify exact Android 4.2.2 AudioEffectLibrary struct size (28B on 32-bit, 48B on 64-bit).
-        let expected = if core::mem::size_of::<usize>() == 4 { 28 } else { 48 };
+        // Verify exact AudioEffectLibrary struct size:
+        // - ARMv7 API 2.0: 36B (9 words)
+        // - Non-ARM API 3.0: 28B on 32-bit, 48B on 64-bit
+        let expected = if cfg!(target_arch = "arm") {
+            36
+        } else if core::mem::size_of::<usize>() == 4 {
+            28
+        } else {
+            48
+        };
         assert_eq!(core::mem::size_of::<AudioEffectLibrary>(), expected);
 
         unsafe {
@@ -443,6 +611,47 @@ mod tests {
                 0
             );
             assert_eq!(status, 0);
+
+            // Verify SET_PARAM / GET_PARAM for headroom staging (-3.0 dB = -3000 mdB)
+            let mut set_pkt = [0u32; 5];
+            set_pkt[0] = 0; // status
+            set_pkt[1] = 4; // psize
+            set_pkt[2] = 4; // vsize
+            set_pkt[3] = PARAM_HEADROOM_MDB;
+            set_pkt[4] = (-3000i32) as u32;
+            status = -1;
+            rsz = 4;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_SET_PARAM,
+                    20,
+                    set_pkt.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    &mut status as *mut i32 as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(status, 0);
+
+            let mut get_cmd = [0u32; 4];
+            get_cmd[1] = 4;
+            get_cmd[3] = PARAM_HEADROOM_MDB;
+            let mut get_rep = [0u32; 5];
+            rsz = 20;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_GET_PARAM,
+                    16,
+                    get_cmd.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    get_rep.as_mut_ptr() as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(get_rep[0] as i32, 0);
+            assert_eq!(get_rep[4] as i32, -3000);
 
             let mut in_samples = [0i16; 256 * 2];
             for i in 0..256 {

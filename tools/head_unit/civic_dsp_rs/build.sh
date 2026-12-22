@@ -27,7 +27,8 @@ echo "$DYN" | grep -qE "\(NEEDED\).*\[libc\.so\]" || { echo "FAIL: missing NEEDE
 ! echo "$DYN" | grep -qE "GNU_HASH|\(RELR\)|RELRSZ|ANDROID_REL|ANDROID_RELA|libc\+\+_shared\.so" \
   || { echo "FAIL: forbidden dynamic tag in libcivic_dsp.so"; echo "$DYN"; exit 1; }
 SYMS=$("$READELF" --dyn-syms out/armeabi-v7a/libcivic_dsp.so)
-echo "$SYMS" | grep -q "OBJECT.*AELI$" || { echo "FAIL: missing exported AELI symbol"; exit 1; }
+echo "$SYMS" | grep -qE "[[:space:]]36[[:space:]]+OBJECT[[:space:]]+GLOBAL[[:space:]]+DEFAULT[[:space:]]+[0-9]+[[:space:]]+AELI$" \
+  || { echo "FAIL: AELI symbol missing or not 36 bytes (API 2.0)"; echo "$SYMS" | grep "AELI$"; exit 1; }
 if echo "$SYMS" | grep " UND " | grep -qE "(rust_eh_personality|__[a-z0-9_]+_chk|getauxval|arc4random_buf|dl_iterate_phdr|_Unwind_|stdin|stdout|stderr|bsd_signal|\bsignal@|\brand@|\bsrand@|\batof@|\bstrtof@|\bstrtold@|\blog2@|\blog2f@|\bexp2@|\bexp2f@|aligned_alloc|posix_fadvise|pthread_condattr_setclock|clock_nanosleep|epoll_create1|\bsplice)($|@| )"; then
   echo "FAIL: forbidden API 18+ or unwind UND symbol in libcivic_dsp.so"
   echo "$SYMS" | grep " UND "
@@ -43,3 +44,8 @@ RUSTFLAGS="-C force-unwind-tables=no -C link-arg=-Wl,-z,max-page-size=16384 -C l
   cargo build --release --target aarch64-linux-android
 cp target/aarch64-linux-android/release/libcivic_dsp.so out/arm64-v8a/libcivic_dsp.so
 echo "Built: $(ls -lh out/arm64-v8a/libcivic_dsp.so | awk '{print $5, $9}')"
+
+if [ -f bench/civic_dsp_bench.c ]; then
+  "$CC_ARM64" -O2 -fPIE -pie -o out/arm64-v8a/civic_dsp_bench bench/civic_dsp_bench.c -ldl -lm
+  echo "Built: $(ls -lh out/arm64-v8a/civic_dsp_bench | awk '{print $5, $9}')"
+fi

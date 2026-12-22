@@ -147,6 +147,8 @@ final class SongReader {
     private int artSource = -1;
     private String artTrack = "";
     private Bitmap currentArtwork;
+    private long currentArtSig;
+    private long prevArtSig;
     private long trackChangedAt;
     private long nextArtworkAttempt;
     boolean readFailureLogged;
@@ -210,32 +212,62 @@ final class SongReader {
       String key = title + "\n" + artist + "\n" + album;
       long now = SystemClock.elapsedRealtime();
       if (source != artSource || !key.equals(artTrack)) {
+        if (currentArtSig != 0L) prevArtSig = currentArtSig;
         artSource = source;
         artTrack = key;
         currentArtwork = null;
+        currentArtSig = 0L;
         trackChangedAt = now;
-        nextArtworkAttempt = now + 1500L;
+        nextArtworkAttempt = now + 1200L;
       }
       if (artwork != null && currentArtwork == null && now >= nextArtworkAttempt) {
-        nextArtworkAttempt = now + (now - trackChangedAt < 20000L ? 1000L : 10000L);
+        nextArtworkAttempt = now + (now - trackChangedAt < 20000L ? 1200L : 10000L);
         try {
           Object image = artwork.invoke(remote, source, null);
           if (image instanceof Bitmap) {
             Bitmap original = (Bitmap) image;
+            Bitmap candidate;
             int max = Math.max(original.getWidth(), original.getHeight());
             if (max > 128) {
               float scale = 128f / max;
-              currentArtwork = Bitmap.createScaledBitmap(original,
+              candidate = Bitmap.createScaledBitmap(original,
                   Math.max(1, Math.round(original.getWidth() * scale)),
                   Math.max(1, Math.round(original.getHeight() * scale)), true);
             } else {
-              currentArtwork = original;
+              candidate = original;
+            }
+            long sig = bitmapSignature(candidate);
+            // AvApService often serves the previous song's cached cover for 2-5 s after a track skip;
+            // wait for a fresh bitmap before latching (accept after 12 s in case both songs share an album).
+            if (prevArtSig != 0L && sig == prevArtSig && (now - trackChangedAt) < 12000L) {
+              if (candidate != original && !candidate.isRecycled()) candidate.recycle();
+            } else {
+              currentArtwork = candidate;
+              currentArtSig = sig;
             }
           }
         } catch (Throwable ignored) {
         }
       }
       return new Song(title, artist, positionSeconds, durationSeconds, currentArtwork);
+    }
+
+    private static long bitmapSignature(Bitmap bmp) {
+      if (bmp == null || bmp.isRecycled()) return 0L;
+      int w = bmp.getWidth();
+      int h = bmp.getHeight();
+      if (w <= 0 || h <= 0) return 0L;
+      long hash = 0xcbf29ce484222325L;
+      hash = (hash ^ w) * 0x100000001b3L;
+      hash = (hash ^ h) * 0x100000001b3L;
+      for (int gy = 0; gy < 4; gy++) {
+        int y = Math.min(h - 1, (gy * h) / 4 + h / 8);
+        for (int gx = 0; gx < 4; gx++) {
+          int x = Math.min(w - 1, (gx * w) / 4 + w / 8);
+          hash = (hash ^ (bmp.getPixel(x, y) & 0xFFFFFFFFL)) * 0x100000001b3L;
+        }
+      }
+      return hash == 0L ? 1L : hash;
     }
 
     private static int numberField(Object payload, String method) {

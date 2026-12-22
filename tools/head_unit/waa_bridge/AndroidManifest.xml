@@ -6,7 +6,7 @@
   <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-  <application android:label="WAA Bridge" android:hasCode="true">
+  <application android:label="Civic Dash" android:icon="@drawable/ic_launcher" android:hasCode="true">
     <activity android:name=".SwitchActivity" android:label="Civic Dash" android:exported="true"
         android:theme="@android:style/Theme.Holo.NoActionBar">
       <intent-filter>

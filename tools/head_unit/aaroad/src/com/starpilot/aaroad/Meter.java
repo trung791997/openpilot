@@ -1,10 +1,15 @@
 package com.starpilot.aaroad;
 
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.ImageView;
 import android.widget.TextView;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedHelpers;
@@ -36,6 +41,44 @@ final class Meter {
   static synchronized void install(String process) {
     if (installed || process == null || !process.contains("externaldisplay")) return;
     installed = true;
+    XposedHelpers.findAndHookMethod(ImageView.class, "setImageBitmap", Bitmap.class, new XC_MethodHook() {
+      @Override
+      protected void afterHookedMethod(MethodHookParam param) {
+        try {
+          CieloClusterCard cc = activeCielo;
+          if (cc == null || cc.getVisibility() != View.VISIBLE) return;
+          ImageView iv = (ImageView) param.thisObject;
+          if ("turn_icon".equals(name(iv))) {
+            cc.setExternalNavIcon((Bitmap) param.args[0]);
+          }
+        } catch (Throwable ignored) {}
+      }
+    });
+    XposedHelpers.findAndHookMethod(ImageView.class, "setImageDrawable", Drawable.class, new XC_MethodHook() {
+      @Override
+      protected void afterHookedMethod(MethodHookParam param) {
+        try {
+          CieloClusterCard cc = activeCielo;
+          if (cc == null || cc.getVisibility() != View.VISIBLE) return;
+          ImageView iv = (ImageView) param.thisObject;
+          if (!"turn_icon".equals(name(iv))) return;
+          Drawable d = (Drawable) param.args[0];
+          if (d == null) {
+            cc.setExternalNavIcon(null);
+          } else if (d instanceof BitmapDrawable) {
+            cc.setExternalNavIcon(((BitmapDrawable) d).getBitmap());
+          } else {
+            int dw = d.getIntrinsicWidth() > 0 ? Math.min(96, d.getIntrinsicWidth()) : 48;
+            int dh = d.getIntrinsicHeight() > 0 ? Math.min(96, d.getIntrinsicHeight()) : 48;
+            Bitmap b = Bitmap.createBitmap(dw, dh, Bitmap.Config.ARGB_8888);
+            Canvas bc = new Canvas(b);
+            d.setBounds(0, 0, dw, dh);
+            d.draw(bc);
+            cc.setExternalNavIcon(b);
+          }
+        } catch (Throwable ignored) {}
+      }
+    });
     XposedHelpers.findAndHookMethod(TextView.class, "setText", CharSequence.class, TextView.BufferType.class,
         new XC_MethodHook() {
       @Override
@@ -162,6 +205,7 @@ final class Meter {
         lastMtime[0] = -1L;
         pageReader = reader;
         reader.start();
+        applyMode(lastMode, map, gl, cielo, cstream, reader.shouldSuppressOverlay());
         modeUi.post(tick);
       }
     };

@@ -27,7 +27,7 @@ javac -source 8 -target 8 -bootclasspath "$AJ" -d out/classes $(find src -name '
   || { grep -v "bootstrap\|^warning\|^1 warning" out/javac.log || true; echo "build.sh: javac FAILED" >&2; exit 1; }
 grep -v "bootstrap\|^warning\|^1 warning" out/javac.log || true
 "$BT/d8" --min-api 17 --lib "$AJ" --output out/dex $(find out/classes -name '*.class')
-aapt package -f -M AndroidManifest.xml -I "$AJ" -F out/unsigned.apk
+aapt package -f -M AndroidManifest.xml -S res -I "$AJ" -F out/unsigned.apk
 (cd out/dex && aapt add ../unsigned.apk classes.dex >/dev/null)
 cp native/libs/armeabi-v7a/libwaarelay.so out/pkg/lib/armeabi-v7a/libwaarelay.so
 cp native/libs/arm64-v8a/libwaarelay.so out/pkg/lib/arm64-v8a/libwaarelay.so

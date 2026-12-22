@@ -1,0 +1,7 @@
+blobs/
+native_rs/target/
+native_rs/out/
+app/out/
+app/debug.keystore
+*.so
+*.apk

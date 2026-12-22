@@ -429,18 +429,18 @@ final class CieloClimateBar extends View {
         state.powerOn = (fan > 0 || temp > 0 || ac > 0 || auto > 0);
         state.celsius = (step == 1);
         if (state.celsius) {
-          if (temp == 1) state.tempHalfC = 30;
-          else if (temp == 2) state.tempHalfC = 64;
+          if (temp == 1) state.tempHalfC = 64;
+          else if (temp == 2) state.tempHalfC = 30;
           else if (temp >= 30 && temp <= 64) state.tempHalfC = temp;
-          if (pass == 1) state.passTempHalfC = 30;
-          else if (pass == 2) state.passTempHalfC = 64;
+          if (pass == 1) state.passTempHalfC = 64;
+          else if (pass == 2) state.passTempHalfC = 30;
           else if (pass >= 30 && pass <= 64) state.passTempHalfC = pass;
         } else {
-          if (temp == 1) state.tempF = 57;
-          else if (temp == 2) state.tempF = 87;
+          if (temp == 1) state.tempF = 87;
+          else if (temp == 2) state.tempF = 57;
           else if (temp > 2) state.tempF = temp + 26;
-          if (pass == 1) state.passTempF = 57;
-          else if (pass == 2) state.passTempF = 87;
+          if (pass == 1) state.passTempF = 87;
+          else if (pass == 2) state.passTempF = 57;
           else if (pass > 2) state.passTempF = pass + 26;
         }
         state.fan = Math.max(0, Math.min(7, fan));
@@ -732,15 +732,23 @@ final class CieloClimateBar extends View {
         // Single-zone Civic Cabin Temp capsule: mini thermal circular arc + readout + status caption
         int raw = s.celsius ? s.tempHalfC : s.tempF;
         int eqF = tempEqF(s, raw, headerDriverTemp);
-        int arcCol = !s.powerOn ? mutedCol : (eqF <= 68 ? coolCol : (eqF >= 75 ? warmCol : peachCol));
+        int rawTempCol = tempColor(eqF, tb);
+        float intensity = !s.powerOn ? 0f : Math.min(1f, Math.abs((eqF - 72f) / 15f));
+        int arcCol = !s.powerOn ? mutedCol : applyAlpha(rawTempCol, alpha);
+        int baseBg = blendColor(0xEE181C24, 0xF5FFFFFF, tb);
+        int baseEdge = blendColor(0x28FFFFFF, 0x1A000000, tb);
+        int baseText = blendColor(0xFFF6F8FB, 0xFF1A1D24, tb);
+        int bubBg = s.powerOn ? applyAlpha(blendColor(baseBg, rawTempCol, 0.36f * intensity), alpha) : glassBg;
+        int bubEdge = s.powerOn ? applyAlpha(blendColor(baseEdge, rawTempCol, 0.90f * intensity), alpha) : glassEdge;
+        int tempTextCol = s.powerOn ? applyAlpha(blendColor(baseText, rawTempCol, 0.45f * intensity), alpha) : mutedCol;
         String status = !s.powerOn ? "Off" : (s.auto ? "Auto" : ("F" + s.fan));
         if (s.powerOn && s.ac) status = status + " · A/C";
         if (s.powerOn && s.defrost) status = status + " · Defrost";
 
         float cw = Math.min(w * 0.62f, 260f + Math.max(0, status.length() - 8) * 7f);
         RectF pill = new RectF((w - cw) * 0.5f, bTop, (w + cw) * 0.5f, bBot);
-        fillPill(c, pill, bR, glassBg);
-        strokePill(c, pill, bR, 1f, glassEdge);
+        fillPill(c, pill, bR, bubBg);
+        strokePill(c, pill, bR, intensity > 0.2f ? 1.8f : 1f, bubEdge);
 
         float dialR = bH * 0.33f;
         float dialX = pill.left + bH * 0.56f;
@@ -751,19 +759,19 @@ final class CieloClimateBar extends View {
         strokePaint.setColor(trackCol);
         c.drawArc(tmpRect, 135f, 270f, false, strokePaint);
         if (s.powerOn) {
-          float frac = Math.max(0.08f, Math.min(1f, (eqF - 57f) / 30f));
+          float frac = Math.max(0.14f, Math.min(1f, (eqF - 57f) / 30f));
           strokePaint.setColor(arcCol);
           c.drawArc(tmpRect, 135f, 270f * frac, false, strokePaint);
         }
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(arcCol);
-        c.drawCircle(dialX, dialY, 3f, paint);
+        c.drawCircle(dialX, dialY, 3.5f, paint);
 
         paint.setStyle(Paint.Style.FILL);
         paint.setTypeface(tfBold);
         paint.setTextSize(Math.min(22f, bH * 0.44f));
         paint.setTextAlign(Paint.Align.LEFT);
-        paint.setColor(textCol);
+        paint.setColor(tempTextCol);
         Paint.FontMetrics fm = paint.getFontMetrics();
         float tx = dialX + dialR + 12f;
         c.drawText(drvLabel, tx, dialY - (fm.ascent + fm.descent) * 0.5f, paint);
@@ -776,18 +784,16 @@ final class CieloClimateBar extends View {
         c.drawText("Cabin · " + status, tx + tw + 12f, dialY - (fm2.ascent + fm2.descent) * 0.5f, paint);
       } else {
         // Optional dual-zone fallback when dual_zone=true
-        int drvBg = tempPillBg(s, s.celsius ? s.tempHalfC : s.tempF, headerDriverTemp,
-            activePeachBg, activeCoolBg, activeWarmBg, softSurface);
-        int drvFg = tempPillFg(s, s.celsius ? s.tempHalfC : s.tempF, headerDriverTemp,
-            activePeachFg, activeCoolFg, activeWarmFg, fgMuted);
+        int drvEq = tempEqF(s, s.celsius ? s.tempHalfC : s.tempF, headerDriverTemp);
+        int drvBg = !s.powerOn ? softSurface : tempPillBgColor(drvEq, tb, activePeachBg);
+        int drvFg = !s.powerOn ? fgMuted : tempPillFgColor(drvEq, tb, activePeachFg);
         RectF leftBub = new RectF(padX, bTop, padX + 98f, bBot);
         fillPill(c, leftBub, bR, applyAlpha(drvBg, alpha));
         drawCenteredText(c, drvLabel, leftBub.centerX(), leftBub.centerY(), bH * 0.44f, applyAlpha(drvFg, alpha), tfBold);
         if (passLabel != null) {
-          int pBg = tempPillBg(s, s.celsius ? s.passTempHalfC : s.passTempF, headerPassengerTemp,
-              activePeachBg, activeCoolBg, activeWarmBg, softSurface);
-          int pFg = tempPillFg(s, s.celsius ? s.passTempHalfC : s.passTempF, headerPassengerTemp,
-              activePeachFg, activeCoolFg, activeWarmFg, fgMuted);
+          int passEq = tempEqF(s, s.celsius ? s.passTempHalfC : s.passTempF, headerPassengerTemp);
+          int pBg = !s.powerOn ? softSurface : tempPillBgColor(passEq, tb, activePeachBg);
+          int pFg = !s.powerOn ? fgMuted : tempPillFgColor(passEq, tb, activePeachFg);
           RectF rightBub = new RectF(w - padX - 98f, bTop, w - padX, bBot);
           fillPill(c, rightBub, bR, applyAlpha(pBg, alpha));
           drawCenteredText(c, passLabel, rightBub.centerX(), rightBub.centerY(), bH * 0.44f, applyAlpha(pFg, alpha), tfBold);
@@ -826,16 +832,16 @@ final class CieloClimateBar extends View {
     float chipH = chipBot - chipTop;
     float chipR = chipH * 0.5f;
 
-    // 1. Expressive Temp Control Pill (22%): [-] 71° [+] (monet peach/cool/warm fill)
+    // 1. Expressive Temp Control Pill (22%): [-] 71° [+] (full blue -> neutral -> full red thermal scale)
     float tempW = availW * 0.22f;
     RectF tempPill = new RectF(x, chipTop, x + tempW, chipBot);
     int tempBg = activePeachBg;
     int tempFg = activePeachFg;
     if (!s.powerOn) { tempBg = softSurface; tempFg = fgMuted; }
-    else if (s.connected) {
+    else if (s.connected || demoMode) {
       int eqF = s.celsius ? Math.round(s.tempHalfC * 0.9f + 32f) : s.tempF;
-      if (eqF <= 68) { tempBg = activeCoolBg; tempFg = activeCoolFg; }
-      else if (eqF >= 75) { tempBg = activeWarmBg; tempFg = activeWarmFg; }
+      tempBg = tempPillBgColor(eqF, tb, activePeachBg);
+      tempFg = tempPillFgColor(eqF, tb, activePeachFg);
     }
     fillPill(c, tempPill, chipR, tempBg);
     float btnW = tempW * 0.30f;
@@ -966,7 +972,7 @@ final class CieloClimateBar extends View {
     return s.endsWith("°") ? s : (s + "°");
   }
 
-  private static int tempEqF(State s, int rawVal, String headerText) {
+  static int tempEqF(State s, int rawVal, String headerText) {
     if (headerText != null) {
       if ("LO".equalsIgnoreCase(headerText)) return 57;
       if ("HI".equalsIgnoreCase(headerText)) return 87;
@@ -976,22 +982,32 @@ final class CieloClimateBar extends View {
     return s.celsius ? Math.round(rawVal * 0.9f + 32f) : rawVal;
   }
 
-  private static int tempPillBg(State s, int rawVal, String headerText,
-      int peach, int cool, int warm, int off) {
-    if (!s.powerOn) return off;
-    int eqF = tempEqF(s, rawVal, headerText);
-    if (eqF <= 68) return cool;
-    if (eqF >= 75) return warm;
-    return peach;
+  /** Full blue (57F / LO) -> neutral (72F) -> full red (87F / HI) thermal accent color. */
+  static int tempColor(int eqF, float tb) {
+    float t = Math.max(0f, Math.min(1f, (eqF - 57f) / 30f));
+    int fullBlue = blendColor(0xFF0A84FF, 0xFF005CE6, tb);
+    int midBlue = blendColor(0xFF47A8FF, 0xFF1A73E8, tb);
+    int neutral = blendColor(0xFFE6ECF5, 0xFF5A6475, tb);
+    int midRed = blendColor(0xFFFF5C33, 0xFFE64A19, tb);
+    int fullRed = blendColor(0xFFFF2424, 0xFFD91616, tb);
+    if (t <= 0.30f) return blendColor(fullBlue, midBlue, t / 0.30f);
+    if (t <= 0.50f) return blendColor(midBlue, neutral, (t - 0.30f) / 0.20f);
+    if (t <= 0.70f) return blendColor(neutral, midRed, (t - 0.50f) / 0.20f);
+    return blendColor(midRed, fullRed, (t - 0.70f) / 0.30f);
   }
 
-  private static int tempPillFg(State s, int rawVal, String headerText,
-      int peach, int cool, int warm, int off) {
-    if (!s.powerOn) return off;
-    int eqF = tempEqF(s, rawVal, headerText);
-    if (eqF <= 68) return cool;
-    if (eqF >= 75) return warm;
-    return peach;
+  static int tempPillBgColor(int eqF, float tb, int neutralBg) {
+    float t = Math.max(0f, Math.min(1f, (eqF - 57f) / 30f));
+    int fullBlueBg = blendColor(0xFF0066FF, 0xFF005CE6, tb);
+    int fullRedBg = blendColor(0xFFE51C1C, 0xFFD91616, tb);
+    if (t < 0.45f) return blendColor(neutralBg, fullBlueBg, (0.45f - t) / 0.45f);
+    if (t > 0.55f) return blendColor(neutralBg, fullRedBg, (t - 0.55f) / 0.45f);
+    return neutralBg;
+  }
+
+  static int tempPillFgColor(int eqF, float tb, int neutralFg) {
+    if (eqF <= 67 || eqF >= 77) return 0xFFFFFFFF;
+    return neutralFg;
   }
 
   private static int applyAlpha(int argb, float factor) {

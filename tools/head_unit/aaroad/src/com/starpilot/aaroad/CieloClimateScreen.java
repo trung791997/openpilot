@@ -339,12 +339,12 @@ final class CieloClimateScreen extends View {
         state.powerOn = (fan > 0 || temp > 0 || ac > 0 || auto > 0);
         state.celsius = (step == 1);
         if (state.celsius) {
-          if (temp == 1) state.tempHalfC = 30;
-          else if (temp == 2) state.tempHalfC = 64;
+          if (temp == 1) state.tempHalfC = 64;
+          else if (temp == 2) state.tempHalfC = 30;
           else if (temp >= 30 && temp <= 64) state.tempHalfC = temp;
         } else {
-          if (temp == 1) state.tempF = 57;
-          else if (temp == 2) state.tempF = 87;
+          if (temp == 1) state.tempF = 87;
+          else if (temp == 2) state.tempF = 57;
           else if (temp > 2) state.tempF = temp + 26;
         }
         state.fan = Math.max(0, Math.min(7, fan));
@@ -670,8 +670,8 @@ final class CieloClimateScreen extends View {
     int warmInk = blend(0xFF2D1405, 0xFF361704, tb);
 
     int eqF = tempEqF(s);
-    int tempAccent = !s.powerOn ? tonal : (eqF <= 68 ? coolBg : (eqF >= 75 ? warmBg : peachBg));
-    int tempInk = !s.powerOn ? fgMuted : (eqF <= 68 ? coolInk : (eqF >= 75 ? warmInk : peachInk));
+    int tempAccent = !s.powerOn ? tonal : CieloClimateBar.tempColor(eqF, tb);
+    int tempInk = !s.powerOn ? fgMuted : 0xFFFFFFFF;
     int activeBg = (s.powerOn && s.ac) ? coolBg : peachBg;
     int activeInk = (s.powerOn && s.ac) ? coolInk : peachInk;
 

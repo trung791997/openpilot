@@ -33,12 +33,13 @@ import java.util.Locale;
 // Live-wired to Feed (comma nav/OP/speed limit/lanes/media/cover), SongReader (IAvApService fallback),
 // ClimateBridge (read-only dual-zone HVAC state), and HeaderListener (instant 0..40 hardware volume bar).
 // Shows a clean idle card (clock + road + OP/speed-limit badge) when no active route is present — no fake defaults.
-// Clears the top 24px speedometer band.
+// Opaque full-bleed 584x215 layout covering Honda's underlying navi_layout background bars.
 final class CieloClusterCard extends View {
   private static final long THEME_ANIM_MS = 260L;
   private static final long MEDIA_SLIDE_MS = 240L;
   private static final long VOL_SHOW_MS = 2500L;
   private static final long NAV_FRESH_MS = 8000L;
+  private static final long AA_NAV_FRESH_MS = 15000L;
   private static final long EXT_NAV_FRESH_MS = 10000L;
 
   private final Handler ui = new Handler(Looper.getMainLooper());
@@ -76,6 +77,7 @@ final class CieloClusterCard extends View {
   // Navigation state (null = idle)
   private String distanceText = null;
   private String roadText = null;
+  private String navText = null;
   private String etaText = null;
   private String remText = null;
   private float progress = 0f;
@@ -84,15 +86,17 @@ final class CieloClusterCard extends View {
   private double navDistMeters = -1;
   private int[] lanes = null;
   private int[] lanesTake = null;
+  private Bitmap navIconBmp = null;
 
-  // External TextView fallback (Meter.java seg_dist / next_road)
+  // External TextView / ImageView fallback (Meter.java seg_dist / next_road / turn_icon)
   private String extDistText = null;
   private String extRoadText = null;
+  private Bitmap extNavIconBmp = null;
   private long extNavAtMs = 0L;
 
   // Vehicle & climate state
   private String speedLimit = null;
-  private String vehicleSub = "MAN";
+  private String vehicleSub = null;
   private boolean opActive = false;
   private CieloClimateBar.State climate = new CieloClimateBar.State();
   private String headerDriverTemp = null;
@@ -293,6 +297,14 @@ final class CieloClusterCard extends View {
   }
 
   @Override
+  protected void onAttachedToWindow() {
+    super.onAttachedToWindow();
+    if (getVisibility() == View.VISIBLE && !liveRunning) {
+      startLive();
+    }
+  }
+
+  @Override
   protected void onDetachedFromWindow() {
     stopLive();
     clearBlurBackdrop();
@@ -385,11 +397,19 @@ final class CieloClusterCard extends View {
     postInvalidate();
   }
 
-  // Fallback TextView hook from Meter.java (does not override live Feed nav).
+  // Fallback TextView / ImageView hook from Meter.java (does not override live Feed nav).
   void setExternalNav(String dist, String road) {
     if (dist != null && dist.length() > 0) this.extDistText = dist;
     if (road != null && road.length() > 0) this.extRoadText = road;
     this.extNavAtMs = SystemClock.uptimeMillis();
+  }
+
+  void setExternalNavIcon(Bitmap bmp) {
+    this.extNavIconBmp = (bmp != null && !bmp.isRecycled() && bmp.getWidth() > 0 && bmp.getHeight() > 0) ? bmp : null;
+    if (this.extNavIconBmp != null) {
+      this.extNavAtMs = SystemClock.uptimeMillis();
+    }
+    postInvalidate();
   }
 
   // Updates Now Playing card on the right; dir = +1 slides in from right (next), -1 from left (prev).
@@ -419,6 +439,9 @@ final class CieloClusterCard extends View {
       lastCoverBmp = clean;
       int sampled = sampleSoftAccent(clean);
       if (sampled != 0) accentRgb = sampled;
+    } else if (clean == null) {
+      lastCoverBmp = null;
+      clearBlurBackdrop();
     }
     postInvalidate();
   }
@@ -454,21 +477,31 @@ final class CieloClusterCard extends View {
     // 1. Navigation (comma Feed.nav -> Feed.aaNav -> Meter TextView fallback -> idle)
     Feed.Nav active = freshNav(now);
     if (active != null) {
-      double m = Feed.turnMeters >= 0 && now - Feed.stateAt < NAV_FRESH_MS ? Feed.turnMeters : active.distance;
-      String nd = m >= 0 ? formatDistance(m, Feed.metric) : null;
+      boolean isCommaNav = (active == Feed.nav);
+      double m = (isCommaNav && Feed.turnMeters >= 0 && now - Feed.stateAt < NAV_FRESH_MS)
+          ? Feed.turnMeters
+          : MapView.turnLeft(active, now);
+      String nd = m >= 0 ? formatDistance(m, Feed.metric)
+          : ((active.road != null && active.road.length() > 0) || (active.type != null && active.type.length() > 0) ? "--" : null);
       String nr = (active.road != null && active.road.length() > 0) ? active.road
           : (active.text != null && active.text.length() > 0 ? active.text : null);
-      if (!eq(nd, distanceText) || !eq(nr, roadText) || !eq(active.type, navType)
-          || !eq(active.modifier, navModifier)) {
+      String ntx = (active.text != null && active.text.length() > 0) ? active.text : nr;
+      Bitmap nIcon = (active.icon != null && !active.icon.isRecycled()) ? active.icon
+          : ((extNavAtMs > 0 && now - extNavAtMs < EXT_NAV_FRESH_MS && extNavIconBmp != null && !extNavIconBmp.isRecycled())
+              ? extNavIconBmp : null);
+      if (!eq(nd, distanceText) || !eq(nr, roadText) || !eq(ntx, navText) || !eq(active.type, navType)
+          || !eq(active.modifier, navModifier) || nIcon != navIconBmp) {
         dirty = true;
       }
       distanceText = nd;
       roadText = nr;
+      navText = ntx;
       navType = active.type;
       navModifier = active.modifier;
       navDistMeters = m;
       lanes = active.lanes;
       lanesTake = active.take;
+      navIconBmp = nIcon;
       if (Feed.remainingSec > 0 && now - Feed.stateAt < NAV_FRESH_MS) {
         etaText = clockFmt.format(new Date(System.currentTimeMillis() + Math.round(Feed.remainingSec * 1000.0)));
         int mins = Math.max(1, (int) Math.round(Feed.remainingSec / 60.0));
@@ -480,33 +513,38 @@ final class CieloClusterCard extends View {
         remText = null;
       }
     } else if (extNavAtMs > 0 && now - extNavAtMs < EXT_NAV_FRESH_MS && (extDistText != null || extRoadText != null)) {
-      if (!eq(extDistText, distanceText) || !eq(extRoadText, roadText)) dirty = true;
+      Bitmap nIcon = (extNavIconBmp != null && !extNavIconBmp.isRecycled()) ? extNavIconBmp : null;
+      if (!eq(extDistText, distanceText) || !eq(extRoadText, roadText) || nIcon != navIconBmp) dirty = true;
       distanceText = extDistText;
       roadText = extRoadText;
+      navText = extRoadText;
       navType = null;
       navModifier = null;
       navDistMeters = -1;
       lanes = null;
       lanesTake = null;
+      navIconBmp = nIcon;
       etaText = null;
       remText = null;
     } else {
-      if (distanceText != null || navType != null || lanes != null) dirty = true;
+      if (distanceText != null || navType != null || lanes != null || navIconBmp != null) dirty = true;
       distanceText = null;
       roadText = (Feed.road != null && Feed.road.length() > 0) ? Feed.road : null;
+      navText = null;
       navType = null;
       navModifier = null;
       navDistMeters = -1;
       lanes = null;
       lanesTake = null;
+      navIconBmp = null;
       etaText = null;
       remText = null;
     }
 
-    // 2. OP status & speed limit from Feed
+    // 2. OP status & speed limit from Feed (omit "MAN" when manual — only show OP/LAT when active)
     String fm = Feed.mode != null ? Feed.mode : "off";
     boolean newOp = "engaged".equals(fm) || "lat".equals(fm);
-    String newBadge = "lat".equals(fm) ? "LAT" : ("engaged".equals(fm) || "standby".equals(fm) ? "OP" : "MAN");
+    String newBadge = "lat".equals(fm) ? "LAT" : ("engaged".equals(fm) || "standby".equals(fm) ? "OP" : null);
     String newLimit = null;
     if (Feed.limitMs > 0 && now - Feed.stateAt < NAV_FRESH_MS) {
       double unit = Feed.metric ? (Feed.limitMs * 3.6) : (Feed.limitMs * 2.23694);
@@ -519,9 +557,12 @@ final class CieloClusterCard extends View {
       dirty = true;
     }
 
-    // 3. Media from Feed (with slide animation on track change + album-art accent sampling)
+    // 3. Media from Feed (with slide animation on track change + strict coverId == mediaArt check so old art never sticks)
     String mt = Feed.mediaTitle;
-    if (Feed.mediaStatus != null && mt != null && mt.trim().length() > 0) {
+    boolean feedHasMedia = Feed.mediaStatus != null
+        && !"stopped".equalsIgnoreCase(Feed.mediaStatus)
+        && mt != null && mt.trim().length() > 0;
+    if (feedHasMedia) {
       int dir = (mediaTitle != null && !mt.trim().equals(mediaTitle)) ? 1 : 0;
       setMedia(mt, Feed.mediaArtist, dir);
       if (Feed.mediaDur > 0) {
@@ -531,26 +572,29 @@ final class CieloClusterCard extends View {
       } else {
         mediaProgress = -1f;
       }
-      if (Feed.cover != null && !Feed.cover.isRecycled()) {
-        if (mediaArtBmp != Feed.cover) {
-          mediaArtBmp = Feed.cover;
+      Bitmap cover = Feed.cover;
+      if (cover != null && !cover.isRecycled() && Feed.mediaArt != 0 && Feed.coverId == Feed.mediaArt) {
+        if (mediaArtBmp != cover) {
+          mediaArtBmp = cover;
           dirty = true;
         }
-        if (Feed.cover != lastCoverBmp) {
-          lastCoverBmp = Feed.cover;
-          int sampled = sampleSoftAccent(Feed.cover);
+        if (cover != lastCoverBmp) {
+          lastCoverBmp = cover;
+          int sampled = sampleSoftAccent(cover);
           if (sampled != 0) accentRgb = sampled;
           dirty = true;
         }
-      } else if (Feed.mediaArt == 0 && mediaArtBmp != null) {
+      } else if (mediaArtBmp != null || blurBackdropBmp != null) {
         mediaArtBmp = null;
+        lastCoverBmp = null;
         clearBlurBackdrop();
         dirty = true;
       }
     } else if (!songReader.connected()) {
-      if (mediaTitle != null || mediaArtBmp != null) {
+      if (mediaTitle != null || mediaArtBmp != null || blurBackdropBmp != null) {
         setMedia(null, null, 0);
         mediaArtBmp = null;
+        lastCoverBmp = null;
         clearBlurBackdrop();
         mediaProgress = -1f;
         dirty = true;
@@ -583,11 +627,16 @@ final class CieloClusterCard extends View {
                 lastCoverBmp = sa;
                 int sampled = sampleSoftAccent(sa);
                 if (sampled != 0) accentRgb = sampled;
+              } else if (sa == null) {
+                lastCoverBmp = null;
+                clearBlurBackdrop();
               }
               postInvalidate();
-            } else if (mediaTitle != null || mediaArtBmp != null) {
+            } else if (mediaTitle != null || mediaArtBmp != null || blurBackdropBmp != null) {
               setMedia(null, null, 0);
               mediaArtBmp = null;
+              lastCoverBmp = null;
+              clearBlurBackdrop();
               mediaProgress = -1f;
               postInvalidate();
             }
@@ -601,9 +650,15 @@ final class CieloClusterCard extends View {
 
   private static Feed.Nav freshNav(long now) {
     Feed.Nav n = Feed.nav;
-    if (n != null && now - n.at < NAV_FRESH_MS) return n;
+    if (n != null && now - n.at < NAV_FRESH_MS
+        && (n.distance >= 0 || (n.type != null && n.type.length() > 0))) {
+      return n;
+    }
     Feed.Nav aa = Feed.aaNav;
-    if (aa != null && now - aa.at < NAV_FRESH_MS) return aa;
+    if (aa != null && now - aa.at < AA_NAV_FRESH_MS
+        && (aa.distance >= 0 || (aa.type != null && aa.type.length() > 0))) {
+      return aa;
+    }
     return null;
   }
 
@@ -676,18 +731,18 @@ final class CieloClusterCard extends View {
             ns.powerOn = (fan > 0 || temp > 0 || ac > 0 || auto > 0);
             ns.celsius = (step == 1);
             if (ns.celsius) {
-              if (temp == 1) ns.tempHalfC = 30;
-              else if (temp == 2) ns.tempHalfC = 64;
+              if (temp == 1) ns.tempHalfC = 64;
+              else if (temp == 2) ns.tempHalfC = 30;
               else if (temp >= 30 && temp <= 64) ns.tempHalfC = temp;
-              if (pass == 1) ns.passTempHalfC = 30;
-              else if (pass == 2) ns.passTempHalfC = 64;
+              if (pass == 1) ns.passTempHalfC = 64;
+              else if (pass == 2) ns.passTempHalfC = 30;
               else if (pass >= 30 && pass <= 64) ns.passTempHalfC = pass;
             } else {
-              if (temp == 1) ns.tempF = 57;
-              else if (temp == 2) ns.tempF = 87;
+              if (temp == 1) ns.tempF = 87;
+              else if (temp == 2) ns.tempF = 57;
               else if (temp > 2) ns.tempF = temp + 26;
-              if (pass == 1) ns.passTempF = 57;
-              else if (pass == 2) ns.passTempF = 87;
+              if (pass == 1) ns.passTempF = 87;
+              else if (pass == 2) ns.passTempF = 57;
               else if (pass > 2) ns.passTempF = pass + 26;
             }
             ns.fan = Math.max(0, Math.min(7, fan));
@@ -728,6 +783,7 @@ final class CieloClusterCard extends View {
     final float h = 215f;
     c.save();
     c.scale(rawW / w, rawH / h);
+    c.drawColor(Color.BLACK);
 
     float tb = themeBlend;
     int frostedCard = CieloClimateBar.blendColor(0xEE181A1E, 0xF7F8F9FA, tb);
@@ -741,23 +797,23 @@ final class CieloClusterCard extends View {
     int activeInk = 0xFF0B1C19;
     int trackBg = CieloClimateBar.blendColor(0x27F0F1F4, 0x22202124, tb);
 
-    // Sculpted to sit cleanly inside the 2019 Civic circular tachometer arc (virtual 584x215 space)
-    float padX = 28f;
-    float topPad = 30f;
-    float botPad = 14f;
+    // Full-bleed across the 584x215 Civic cluster LCD with inner edge padding
+    float padX = 4f;
+    float topPad = 4f;
+    float botPad = 4f;
     float cardH = h - topPad - botPad;
-    float gap = 10f;
+    float gap = 8f;
 
     boolean hasNav = (distanceText != null && distanceText.length() > 0);
     float leftFrac = hasNav ? 0.54f : 0.50f;
     float leftW = (w - padX * 2f - gap) * leftFrac;
     RectF navCard = new RectF(padX, topPad, padX + leftW, h - botPad);
-    fillCard(c, navCard, 48f, 16f, 16f, 44f, frostedCard);
+    fillCard(c, navCard, 24f, 14f, 14f, 20f, frostedCard);
 
     if (hasNav) {
-      float circleS = 44f;
-      float cxBadge = navCard.left + 28f + circleS * 0.5f;
-      float cyBadge = navCard.top + 22f + circleS * 0.5f;
+      float circleS = 50f;
+      float cxBadge = navCard.left + 24f + circleS * 0.5f;
+      float cyBadge = navCard.top + 24f + circleS * 0.5f;
       paint.setStyle(Paint.Style.FILL);
       paint.setColor(activePill);
       c.drawCircle(cxBadge, cyBadge, circleS * 0.5f, paint);
@@ -767,29 +823,29 @@ final class CieloClusterCard extends View {
       paint.setStyle(Paint.Style.FILL);
       paint.setTextAlign(Paint.Align.LEFT);
       paint.setTypeface(tfMed);
-      paint.setTextSize(28f);
+      paint.setTextSize(32f);
       paint.setColor(fgPrimary);
       c.drawText(distanceText, tx, cyBadge - 1f, paint);
 
       paint.setTypeface(tfReg);
-      paint.setTextSize(14.5f);
+      paint.setTextSize(16f);
       paint.setColor(fgMuted);
-      c.drawText(ellipsize(roadText != null ? roadText : "Next turn", 20), tx, cyBadge + 18f, paint);
+      c.drawText(ellipsize(roadText != null ? roadText : "Next turn", 20), tx, cyBadge + 20f, paint);
     } else {
       // Clean idle state: live clock + current road (or Ready)
-      float tx = navCard.left + 28f;
+      float tx = navCard.left + 24f;
       paint.setStyle(Paint.Style.FILL);
       paint.setTextAlign(Paint.Align.LEFT);
       paint.setTypeface(tfMed);
-      paint.setTextSize(32f);
+      paint.setTextSize(38f);
       paint.setColor(fgPrimary);
-      c.drawText(clockFmt.format(new Date()), tx, navCard.top + 56f, paint);
+      c.drawText(clockFmt.format(new Date()), tx, navCard.top + 62f, paint);
 
       paint.setTypeface(tfReg);
-      paint.setTextSize(14f);
+      paint.setTextSize(16f);
       paint.setColor(fgMuted);
       String idleSub = (roadText != null && roadText.length() > 0) ? roadText : "Ready · No active route";
-      c.drawText(ellipsize(idleSub, 24), tx, navCard.top + 80f, paint);
+      c.drawText(ellipsize(idleSub, 24), tx, navCard.top + 90f, paint);
     }
 
     // Bottom strip flags computed before row vertical position
@@ -799,13 +855,13 @@ final class CieloClusterCard extends View {
     boolean showNavProg = hasNav && progress > 0f;
 
     // Bottom row inside nav card: real lane arrows (when available) + compact Speed/OP badge pair
-    float bottomRowY = (showingVol || showingFan || showNavProg) ? (navCard.bottom - 34f) : (navCard.bottom - 30f);
+    float bottomRowY = (showingVol || showingFan || showNavProg) ? (navCard.bottom - 38f) : (navCard.bottom - 32f);
     if (hasNav && lanes != null && lanes.length > 0
         && (navDistMeters < 0 || Lanes.shown(lanes, navDistMeters))) {
       int count = Math.min(6, lanes.length);
-      float step = 24f;
-      float startX = navCard.left + 26f;
-      float sz = 18f;
+      float step = 26f;
+      float startX = navCard.left + 24f;
+      float sz = 20f;
       float[] line = new float[24];
       float[] head = new float[6];
       for (int i = 0; i < count; i++) {
@@ -815,20 +871,41 @@ final class CieloClusterCard extends View {
       }
     }
 
-    float bpW = 84f;
-    float bpH = 30f;
-    RectF badgePair = new RectF(navCard.right - 14f - bpW, bottomRowY - bpH * 0.5f, navCard.right - 14f, bottomRowY + bpH * 0.5f);
-    fillPill(c, badgePair, 9f, softPill);
-    RectF limRect = new RectF(badgePair.left + 3f, badgePair.top + 3f, badgePair.centerX() - 1.5f, badgePair.bottom - 3f);
-    fillPill(c, limRect, 6.5f, 0xFFF7F8FA);
-    drawCenteredText(c, speedLimit != null ? speedLimit : "--", limRect.centerX(), limRect.top + limRect.height() * 0.42f, 12f, 0xFF181A1F, tfBold);
-    drawCenteredText(c, Feed.metric ? "KPH" : "MPH", limRect.centerX(), limRect.top + limRect.height() * 0.78f, 6f, 0xFF5F6368, tfBold);
-    int opFg = opActive ? CieloClimateBar.blendColor(0xFF81C995, 0xFF137333, tb) : fgMuted;
-    drawCenteredText(c, vehicleSub, badgePair.centerX() + 20f, badgePair.centerY(), 11.5f, opFg, tfBold);
+    // Bigger, crisp MUTCD-style Speed Limit sign (no "MAN" badge; only show OP/LAT pill when Openpilot is active)
+    boolean showOpBadge = (vehicleSub != null && vehicleSub.length() > 0 && !"MAN".equalsIgnoreCase(vehicleSub));
+    float limW = 54f;
+    float limH = 44f;
+    float opPillW = showOpBadge ? 38f : 0f;
+    float opGap = showOpBadge ? 6f : 0f;
+    float rightEdge = navCard.right - 12f;
+    float signCy = bottomRowY - 2f;
+
+    if (showOpBadge) {
+      RectF opRect = new RectF(rightEdge - opPillW, signCy - 14f, rightEdge, signCy + 14f);
+      int opBg = opActive
+          ? CieloClimateBar.blendColor(0xFF1E3A2A, 0xFFDCEFE2, tb)
+          : softPill;
+      int opFg = opActive
+          ? CieloClimateBar.blendColor(0xFF81C995, 0xFF137333, tb)
+          : fgMuted;
+      fillPill(c, opRect, 8f, opBg);
+      drawCenteredText(c, vehicleSub, opRect.centerX(), opRect.centerY(), 12.5f, opFg, tfBold);
+    }
+
+    float limRight = rightEdge - (showOpBadge ? (opPillW + opGap) : 0f);
+    RectF limRect = new RectF(limRight - limW, signCy - limH * 0.5f, limRight, signCy + limH * 0.5f);
+    fillPill(c, limRect, 8f, 0xFFF7F8FA);
+    strokePaint.setStyle(Paint.Style.STROKE);
+    strokePaint.setColor(0xFF202227);
+    strokePaint.setStrokeWidth(1.6f);
+    tmpRect.set(limRect.left + 2.2f, limRect.top + 2.2f, limRect.right - 2.2f, limRect.bottom - 2.2f);
+    c.drawRoundRect(tmpRect, 6f, 6f, strokePaint);
+    drawCenteredText(c, speedLimit != null ? speedLimit : "--", limRect.centerX(), limRect.top + limRect.height() * 0.43f, 19.5f, 0xFF14161A, tfBold);
+    drawCenteredText(c, Feed.metric ? "KPH" : "MPH", limRect.centerX(), limRect.top + limRect.height() * 0.79f, 8.2f, 0xFF4A4E54, tfBold);
 
     // Bottom progress strip — Volume/Fan toast on knob change, or route progress during active nav only
-    float barY = navCard.bottom - 12f;
-    float barLeft = navCard.left + 26f;
+    float barY = navCard.bottom - 14f;
+    float barLeft = navCard.left + 24f;
     float barRight = navCard.right - 14f;
     if (showingVol || showingFan) {
       String vLbl = showingVol ? ("VOL " + volLevel) : (fanToastLevel == 0 ? "FAN OFF" : ("FAN " + fanToastLevel));
@@ -859,7 +936,7 @@ final class CieloClusterCard extends View {
     RectF rightCard = new RectF(rightX, topPad, w - padX, h - botPad);
     tmpPath.reset();
     tmpPath.addRoundRect(rightCard,
-        new float[] {16f, 16f, 48f, 48f, 44f, 44f, 16f, 16f},
+        new float[] {14f, 14f, 24f, 24f, 20f, 20f, 14f, 14f},
         Path.Direction.CW);
     Bitmap art = (mediaArtBmp != null && !mediaArtBmp.isRecycled()
         && mediaArtBmp.getWidth() > 0 && mediaArtBmp.getHeight() > 0) ? mediaArtBmp : null;
@@ -889,11 +966,11 @@ final class CieloClusterCard extends View {
     }
 
     // Sleek tonal Climate pill nested cleanly at bottom of right card (dual-zone aware)
-    float padL = 14f;
-    float padR = 24f;
-    float pillH = 28f;
-    RectF climPill = new RectF(rightCard.left + 14f, rightCard.bottom - 12f - pillH,
-                               rightCard.right - 22f, rightCard.bottom - 12f);
+    float padL = 16f;
+    float padR = 20f;
+    float pillH = 32f;
+    RectF climPill = new RectF(rightCard.left + padL, rightCard.bottom - 14f - pillH,
+                               rightCard.right - padR, rightCard.bottom - 14f);
 
     if (mediaTitle != null) {
       boolean hasMediaProg = mediaProgress >= 0f;
@@ -902,7 +979,7 @@ final class CieloClusterCard extends View {
       float mediaH = Math.max(24f, mediaBot - mediaTop);
       float mediaCy = (mediaTop + mediaBot) * 0.5f;
       if (hasMediaProg) {
-        tmpRect.set(rightCard.left + 14f, climPill.top - 9f, rightCard.right - 22f, climPill.top - 6f);
+        tmpRect.set(rightCard.left + padL, climPill.top - 9f, rightCard.right - padR, climPill.top - 6f);
         fillPill(c, tmpRect, 1.5f, trackBg);
         if (mediaProgress > 0.01f) {
           tmpRect.right = tmpRect.left + (tmpRect.right - tmpRect.left) * Math.min(1f, mediaProgress);
@@ -913,7 +990,7 @@ final class CieloClusterCard extends View {
       c.clipPath(tmpPath);
       float dx = mediaSlide * rightCard.width() * 0.45f;
       if (art != null) {
-        float artS = Math.min(56f, mediaH * 0.84f);
+        float artS = Math.min(68f, mediaH * 0.84f);
         float artL = rightCard.left + padL + dx;
         float artT = mediaCy - artS * 0.5f;
         tmpRect.set(artL, artT, artL + artS, artT + artS);
@@ -939,46 +1016,70 @@ final class CieloClusterCard extends View {
 
         float textL = tmpRect.right + 10f;
         float textMaxW = Math.max(24f, (rightCard.right - padR + dx) - textL);
-        float titleCy = (mediaArtist != null) ? (mediaCy - 9f) : mediaCy;
-        drawLeftText(c, mediaTitle, textL, titleCy, textMaxW, 15.5f, fgPrimary, tfBold);
+        float titleCy = (mediaArtist != null) ? (mediaCy - 10f) : mediaCy;
+        drawLeftText(c, mediaTitle, textL, titleCy, textMaxW, 17f, fgPrimary, tfBold);
         if (mediaArtist != null) {
-          drawLeftText(c, mediaArtist, textL, mediaCy + 10f, textMaxW, 12.5f, fgMuted, tfReg);
+          drawLeftText(c, mediaArtist, textL, mediaCy + 11f, textMaxW, 13.5f, fgMuted, tfReg);
         }
       } else {
         float maxW = Math.max(24f, rightCard.width() - padL - padR);
-        drawCenteredTextFit(c, mediaTitle, rightCard.centerX() - 4f + dx, mediaCy - (mediaArtist != null ? 9f : 0f),
-            maxW, 16f, fgPrimary, tfBold);
+        drawCenteredTextFit(c, mediaTitle, rightCard.centerX() - 2f + dx, mediaCy - (mediaArtist != null ? 10f : 0f),
+            maxW, 17f, fgPrimary, tfBold);
         if (mediaArtist != null) {
-          drawCenteredTextFit(c, mediaArtist, rightCard.centerX() - 4f + dx, mediaCy + 10f,
-              maxW, 12.5f, fgMuted, tfReg);
+          drawCenteredTextFit(c, mediaArtist, rightCard.centerX() - 2f + dx, mediaCy + 11f,
+              maxW, 13.5f, fgMuted, tfReg);
         }
       }
       c.restore();
+    } else if (hasNav) {
+      // Mini Navigation Panel mirrored from Google Maps / Waze / comma nav (replaces "Civic HUD / Guiding")
+      drawMiniNavPanel(c, rightCard, climPill, padL, padR, fgPrimary, fgMuted, activePill, trackBg, tb);
     } else if (etaText != null) {
-      drawCenteredText(c, etaText, rightCard.centerX() - 4f, rightCard.top + cardH * 0.30f,
-          30f, fgPrimary, tfMed);
+      drawCenteredText(c, etaText, rightCard.centerX() - 2f, rightCard.top + cardH * 0.30f,
+          34f, fgPrimary, tfMed);
       if (remText != null) {
-        drawCenteredText(c, remText, rightCard.centerX() - 4f, rightCard.top + cardH * 0.48f,
-            13f, fgMuted, tfReg);
+        drawCenteredText(c, remText, rightCard.centerX() - 2f, rightCard.top + cardH * 0.50f,
+            14.5f, fgMuted, tfReg);
       }
     } else {
-      drawCenteredText(c, opActive ? "Openpilot" : "Civic HUD", rightCard.centerX() - 4f, rightCard.top + cardH * 0.30f,
-          19f, fgPrimary, tfMed);
-      drawCenteredText(c, hasNav ? "Guiding" : "No media", rightCard.centerX() - 4f, rightCard.top + cardH * 0.48f,
-          12.5f, fgMuted, tfReg);
+      drawCenteredText(c, opActive ? "Openpilot" : "Civic HUD", rightCard.centerX() - 2f, rightCard.top + cardH * 0.32f,
+          22f, fgPrimary, tfMed);
+      drawCenteredText(c, "No media", rightCard.centerX() - 2f, rightCard.top + cardH * 0.50f,
+          14.5f, fgMuted, tfReg);
     }
 
     boolean tempHot = System.currentTimeMillis() < tempPulseUntilMs;
-    int pillBg = tempHot ? CieloClimateBar.blendColor(activePill, 0xFFFFFFFF, 0.20f) : softPill;
-    int pillFg = tempHot ? activeInk : fgPrimary;
+    int pillBg = softPill;
+    int pillFg = fgPrimary;
+    int pillStroke = 0;
+    if (climate.connected && climate.powerOn) {
+      int eqF = CieloClimateBar.tempEqF(climate, climate.celsius ? climate.tempHalfC : climate.tempF, headerDriverTemp);
+      int tCol = CieloClimateBar.tempColor(eqF, tb);
+      float intensity = Math.min(1f, Math.abs((eqF - 72f) / 15f));
+      if (intensity > 0.15f) {
+        float mix = tempHot ? (0.85f * intensity) : (0.50f * intensity);
+        pillBg = CieloClimateBar.blendColor(softPill, tCol, mix);
+        pillFg = (mix >= 0.35f) ? 0xFFFFFFFF : fgPrimary;
+        int sa = Math.round(255f * (tempHot ? 0.95f : (0.65f * intensity))) & 0xFF;
+        pillStroke = (sa << 24) | (tCol & 0x00FFFFFF);
+      } else if (tempHot) {
+        pillBg = CieloClimateBar.blendColor(activePill, 0xFFFFFFFF, 0.20f);
+        pillFg = activeInk;
+        pillStroke = CieloClimateBar.blendColor(0x99FFFFFF, 0x66000000, tb);
+      }
+    } else if (tempHot) {
+      pillBg = CieloClimateBar.blendColor(activePill, 0xFFFFFFFF, 0.20f);
+      pillFg = activeInk;
+      pillStroke = CieloClimateBar.blendColor(0x99FFFFFF, 0x66000000, tb);
+    }
     fillPill(c, climPill, pillH * 0.5f, pillBg);
-    if (tempHot) {
-      strokePaint.setColor(CieloClimateBar.blendColor(0x99FFFFFF, 0x66000000, tb));
-      strokePaint.setStrokeWidth(1.5f);
+    if (pillStroke != 0) {
+      strokePaint.setColor(pillStroke);
+      strokePaint.setStrokeWidth(tempHot ? 1.8f : 1.2f);
       c.drawRoundRect(climPill, pillH * 0.5f, pillH * 0.5f, strokePaint);
     }
     drawCenteredText(c, formatClimatePill(), climPill.centerX(), climPill.centerY(),
-        13.5f, pillFg, tfMed);
+        14.5f, pillFg, tfMed);
     c.restore();
   }
 
@@ -1023,7 +1124,180 @@ final class CieloClusterCard extends View {
     return s.endsWith("°") ? s : (s + "°");
   }
 
+  private void drawMiniNavPanel(Canvas c, RectF rightCard, RectF climPill, float padL, float padR,
+      int fgPrimary, int fgMuted, int activePill, int trackBg, float tb) {
+    float top = rightCard.top + 14f;
+    float bot = climPill.top - 10f;
+    float panelH = Math.max(40f, bot - top);
+    float mapS = Math.min(88f, panelH);
+    float mapL = rightCard.left + padL;
+    float mapT = top + (panelH - mapS) * 0.5f;
+    RectF mapBox = new RectF(mapL, mapT, mapL + mapS, mapT + mapS);
+
+    int mapBg = CieloClimateBar.blendColor(0xFF141920, 0xFFDCE3EC, tb);
+    int gridCol = CieloClimateBar.blendColor(0xFF232B36, 0xFFC5D0DE, tb);
+    int roadBase = CieloClimateBar.blendColor(0xFF313B49, 0xFFB0BECB, tb);
+    int routeCol = CieloClimateBar.blendColor(0xFF4CD6C0, 0xFF00796B, tb);
+    int routeGlow = (0x44 << 24) | (routeCol & 0x00FFFFFF);
+
+    fillPill(c, mapBox, 12f, mapBg);
+    c.save();
+    tmpPath.reset();
+    tmpPath.addRoundRect(mapBox, 12f, 12f, Path.Direction.CW);
+    c.clipPath(tmpPath);
+
+    // Subtle map street grid
+    strokePaint.setStyle(Paint.Style.STROKE);
+    strokePaint.setStrokeCap(Paint.Cap.ROUND);
+    strokePaint.setStrokeJoin(Paint.Join.ROUND);
+    strokePaint.setColor(gridCol);
+    strokePaint.setStrokeWidth(2.2f);
+    c.drawLine(mapBox.left + mapS * 0.22f, mapBox.top, mapBox.left + mapS * 0.22f, mapBox.bottom, strokePaint);
+    c.drawLine(mapBox.left + mapS * 0.78f, mapBox.top, mapBox.left + mapS * 0.78f, mapBox.bottom, strokePaint);
+    c.drawLine(mapBox.left, mapBox.top + mapS * 0.36f, mapBox.right, mapBox.top + mapS * 0.36f, strokePaint);
+
+    // Draw turn-matched mini road geometry (straight, left, right, slight, sharp, uturn, roundabout, fork/merge)
+    float mcx = mapBox.centerX();
+    float mcy = mapBox.top + mapS * 0.42f;
+    String mod = navModifier != null ? navModifier.toLowerCase(Locale.US) : "";
+    String typ = navType != null ? navType.toLowerCase(Locale.US) : "";
+
+    tmpPath.reset();
+    tmpPath.moveTo(mcx, mapBox.bottom + 4f);
+    if (mod.contains("uturn")) {
+      tmpPath.lineTo(mcx + mapS * 0.14f, mcy + mapS * 0.10f);
+      tmpPath.quadTo(mcx, mcy - mapS * 0.22f, mcx - mapS * 0.18f, mcy + mapS * 0.08f);
+      tmpPath.lineTo(mcx - mapS * 0.18f, mapBox.bottom - mapS * 0.18f);
+    } else if (typ.contains("roundabout") || typ.contains("rotary")) {
+      tmpPath.lineTo(mcx, mcy + mapS * 0.18f);
+      strokePaint.setColor(roadBase);
+      strokePaint.setStrokeWidth(9f);
+      c.drawCircle(mcx, mcy, mapS * 0.19f, strokePaint);
+      strokePaint.setColor(routeCol);
+      strokePaint.setStrokeWidth(4.5f);
+      c.drawCircle(mcx, mcy, mapS * 0.19f, strokePaint);
+      if (mod.contains("left")) {
+        tmpPath.moveTo(mcx - mapS * 0.19f, mcy);
+        tmpPath.lineTo(mapBox.left - 4f, mcy);
+      } else if (mod.contains("right")) {
+        tmpPath.moveTo(mcx + mapS * 0.19f, mcy);
+        tmpPath.lineTo(mapBox.right + 4f, mcy);
+      } else {
+        tmpPath.moveTo(mcx, mcy - mapS * 0.19f);
+        tmpPath.lineTo(mcx, mapBox.top - 4f);
+      }
+    } else if (mod.contains("slight") && mod.contains("left")) {
+      tmpPath.lineTo(mcx, mcy + mapS * 0.12f);
+      tmpPath.lineTo(mapBox.left + mapS * 0.16f, mapBox.top - 4f);
+    } else if (mod.contains("slight") && mod.contains("right")) {
+      tmpPath.lineTo(mcx, mcy + mapS * 0.12f);
+      tmpPath.lineTo(mapBox.right - mapS * 0.16f, mapBox.top - 4f);
+    } else if (mod.contains("left")) {
+      tmpPath.lineTo(mcx, mcy);
+      tmpPath.lineTo(mapBox.left - 4f, mcy);
+    } else if (mod.contains("right")) {
+      tmpPath.lineTo(mcx, mcy);
+      tmpPath.lineTo(mapBox.right + 4f, mcy);
+    } else {
+      tmpPath.lineTo(mcx, mapBox.top - 4f);
+    }
+
+    // Road casing + route glow + crisp route corridor
+    strokePaint.setColor(roadBase);
+    strokePaint.setStrokeWidth(11f);
+    c.drawPath(tmpPath, strokePaint);
+    strokePaint.setColor(routeGlow);
+    strokePaint.setStrokeWidth(9f);
+    c.drawPath(tmpPath, strokePaint);
+    strokePaint.setColor(routeCol);
+    strokePaint.setStrokeWidth(4.8f);
+    c.drawPath(tmpPath, strokePaint);
+
+    // Car chevron near bottom center of mini map
+    float carY = mapBox.bottom - mapS * 0.22f;
+    paint.setStyle(Paint.Style.FILL);
+    paint.setColor(0xFFFFFFFF);
+    tmpPath.reset();
+    tmpPath.moveTo(mcx, carY - 9f);
+    tmpPath.lineTo(mcx + 7.5f, carY + 7f);
+    tmpPath.lineTo(mcx, carY + 3.5f);
+    tmpPath.lineTo(mcx - 7.5f, carY + 7f);
+    tmpPath.close();
+    c.drawPath(tmpPath, paint);
+    strokePaint.setColor(0xFF1A73E8);
+    strokePaint.setStrokeWidth(1.8f);
+    c.drawPath(tmpPath, strokePaint);
+
+    c.restore();
+    strokePaint.setColor(CieloClimateBar.blendColor(0x30FFFFFF, 0x24000000, tb));
+    strokePaint.setStrokeWidth(1.2f);
+    c.drawRoundRect(mapBox, 12f, 12f, strokePaint);
+
+    // Right info column: Maneuver badge + ETA or Road + Remaining or Approach bar
+    float infoL = mapBox.right + 10f;
+    float infoW = Math.max(32f, (rightCard.right - padR) - infoL);
+    String actionLbl = formatManeuverBadge(navType, navModifier);
+    drawLeftText(c, actionLbl, infoL, mapBox.top + 12f, infoW, 10.5f, activePill, tfBold);
+
+    if (etaText != null) {
+      drawLeftText(c, etaText, infoL, mapBox.centerY() - 2f, infoW, 25f, fgPrimary, tfMed);
+      if (remText != null) {
+        drawLeftText(c, remText, infoL, mapBox.bottom - 14f, infoW, 12f, fgMuted, tfReg);
+      }
+    } else {
+      String mainLine = (roadText != null && roadText.length() > 0) ? roadText
+          : ((navText != null && navText.length() > 0) ? navText : "On route");
+      drawLeftText(c, mainLine, infoL, mapBox.centerY() - 2f, infoW, 16.5f, fgPrimary, tfBold);
+      String subLine = (distanceText != null && distanceText.length() > 0)
+          ? ("Next · " + distanceText)
+          : "Google Maps";
+      drawLeftText(c, subLine, infoL, mapBox.bottom - 14f, infoW, 12.5f, fgMuted, tfReg);
+    }
+  }
+
+  private static String formatManeuverBadge(String type, String mod) {
+    String m = mod == null ? "" : mod.toLowerCase(Locale.US);
+    String t = type == null ? "" : type.toLowerCase(Locale.US);
+    if (m.contains("uturn")) return "U-TURN";
+    if (t.contains("roundabout") || t.contains("rotary")) return "ROUNDABOUT";
+    if (t.contains("arrive")) return "ARRIVE";
+    if (t.contains("off ramp") || t.contains("exit")) return m.contains("left") ? "EXIT LEFT" : "EXIT RIGHT";
+    if (t.contains("on ramp")) return "ON RAMP";
+    if (t.contains("merge")) return "MERGE";
+    if (t.contains("fork")) return m.contains("left") ? "KEEP LEFT" : "KEEP RIGHT";
+    if (m.contains("sharp") && m.contains("left")) return "SHARP LEFT";
+    if (m.contains("sharp") && m.contains("right")) return "SHARP RIGHT";
+    if (m.contains("slight") && m.contains("left")) return "KEEP LEFT";
+    if (m.contains("slight") && m.contains("right")) return "KEEP RIGHT";
+    if (m.contains("left")) return "TURN LEFT";
+    if (m.contains("right")) return "TURN RIGHT";
+    if (t.contains("continue") || t.contains("new name") || m.contains("straight")) return "CONTINUE";
+    return "NAVIGATING";
+  }
+
   private void drawManeuverIcon(Canvas c, float cx, float cy, float circleS, int color) {
+    // 1. Live mirrored turn icon from Google Maps / Waze / CarPlay / Honda navi_layout
+    if (navIconBmp != null && !navIconBmp.isRecycled() && navIconBmp.getWidth() > 0 && navIconBmp.getHeight() > 0) {
+      int px = Math.max(26, Math.round(circleS * 0.62f));
+      float half = px * 0.5f;
+      tmpRect.set(cx - half, cy - half, cx + half, cy + half);
+      int cornerA = (navIconBmp.getPixel(0, 0) >>> 24) & 0xFF;
+      if (cornerA < 32) {
+        iconPaint.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN));
+        c.drawBitmap(navIconBmp, null, tmpRect, iconPaint);
+        iconPaint.setColorFilter(null);
+      } else {
+        iconPaint.setColorFilter(null);
+        c.save();
+        tmpPath.reset();
+        tmpPath.addCircle(cx, cy, circleS * 0.44f, Path.Direction.CW);
+        c.clipPath(tmpPath);
+        c.drawBitmap(navIconBmp, null, tmpRect, iconPaint);
+        c.restore();
+      }
+      return;
+    }
+    // 2. Bundled StarPilot / Mapbox turn arrow PNG
     if (navType != null) {
       int px = Math.max(24, Math.round(circleS * 0.56f));
       Bitmap arrow = NavArrow.get(navType, navModifier != null ? navModifier : "", px);
@@ -1032,15 +1306,18 @@ final class CieloClusterCard extends View {
         float half = px * 0.5f;
         tmpRect.set(cx - half, cy - half, cx + half, cy + half);
         c.drawBitmap(arrow, null, tmpRect, iconPaint);
+        iconPaint.setColorFilter(null);
         return;
       }
     }
+    // 3. Vector maneuver arrow fallback
     drawVectorManeuverArrow(c, cx, cy, circleS * 0.25f, navType, navModifier, color);
   }
 
   private void drawVectorManeuverArrow(Canvas c, float cx, float cy, float r, String type, String mod, int color) {
     String m = mod == null ? "" : mod.toLowerCase(Locale.US);
     String t = type == null ? "" : type.toLowerCase(Locale.US);
+    strokePaint.setStyle(Paint.Style.STROKE);
     strokePaint.setColor(color);
     strokePaint.setStrokeWidth(5f);
     strokePaint.setStrokeCap(Paint.Cap.ROUND);
@@ -1074,26 +1351,26 @@ final class CieloClusterCard extends View {
       c.drawPath(tmpPath, strokePaint);
       return;
     }
-    if (m.contains("straight") || t.equals("continue") || t.equals("new name") || t.equals("depart")) {
-      c.drawLine(cx, cy + r * 0.90f, cx, cy - r * 0.82f, strokePaint);
+    if (m.contains("right")) {
       tmpPath.reset();
-      tmpPath.moveTo(cx - r * 0.48f, cy - r * 0.30f);
-      tmpPath.lineTo(cx, cy - r * 0.90f);
-      tmpPath.lineTo(cx + r * 0.48f, cy - r * 0.30f);
+      tmpPath.moveTo(cx - r * 0.45f, cy + r * 0.90f);
+      tmpPath.lineTo(cx - r * 0.45f, cy - r * 0.12f);
+      tmpPath.quadTo(cx - r * 0.45f, cy - r * 0.55f, cx + r * 0.10f, cy - r * 0.55f);
+      tmpPath.lineTo(cx + r * 0.85f, cy - r * 0.55f);
+      c.drawPath(tmpPath, strokePaint);
+      tmpPath.reset();
+      tmpPath.moveTo(cx + r * 0.38f, cy - r * 1.00f);
+      tmpPath.lineTo(cx + r * 0.92f, cy - r * 0.55f);
+      tmpPath.lineTo(cx + r * 0.38f, cy - r * 0.10f);
       c.drawPath(tmpPath, strokePaint);
       return;
     }
-    // Default / right turn
+    // Straight / continue / unknown maneuver default
+    c.drawLine(cx, cy + r * 0.90f, cx, cy - r * 0.82f, strokePaint);
     tmpPath.reset();
-    tmpPath.moveTo(cx - r * 0.45f, cy + r * 0.90f);
-    tmpPath.lineTo(cx - r * 0.45f, cy - r * 0.12f);
-    tmpPath.quadTo(cx - r * 0.45f, cy - r * 0.55f, cx + r * 0.10f, cy - r * 0.55f);
-    tmpPath.lineTo(cx + r * 0.85f, cy - r * 0.55f);
-    c.drawPath(tmpPath, strokePaint);
-    tmpPath.reset();
-    tmpPath.moveTo(cx + r * 0.38f, cy - r * 1.00f);
-    tmpPath.lineTo(cx + r * 0.92f, cy - r * 0.55f);
-    tmpPath.lineTo(cx + r * 0.38f, cy - r * 0.10f);
+    tmpPath.moveTo(cx - r * 0.48f, cy - r * 0.30f);
+    tmpPath.lineTo(cx, cy - r * 0.90f);
+    tmpPath.lineTo(cx + r * 0.48f, cy - r * 0.30f);
     c.drawPath(tmpPath, strokePaint);
   }
 

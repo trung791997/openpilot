@@ -21,7 +21,7 @@ import java.net.URL;
 
 /**
  * "AA DPI" tab inside ClusterCast with a live 800x480 Cielo layout wireframe preview.
- * Talks GET/POST /tune to WaaTune (Civic HU :5299) or dhu_tune_bridge.py (10.0.2.2:5299).
+ * Talks GET/POST /tune to WaaTune (Civic HU :5289) or dhu_tune_bridge.py (10.0.2.2:5289).
  */
 final class TuneTab {
   private static final String PREFS = "clustercast";
@@ -31,6 +31,7 @@ final class TuneTab {
   private static final String[] PRESET_LABELS = {"110", "128", "140", "Stock", "180", "200"};
 
   private final Activity act;
+  private final SourceTab.Listener ipListener;
   private final Handler ui = new Handler(Looper.getMainLooper());
   private int fps = 60;
   private int dpi = 0;
@@ -48,10 +49,46 @@ final class TuneTab {
   private TextView vtimeBtn;
   private TextView previewTv;
   private TextView statusTv;
-  private Button applyBtn;
+  private Button applyBtn, scanBtn;
+  private HuScanner.Handle activeScan;
 
-  TuneTab(Activity act) {
+  TuneTab(Activity act, SourceTab.Listener ipListener) {
     this.act = act;
+    this.ipListener = ipListener;
+  }
+
+  void cancelScan() {
+    if (activeScan != null) {
+      activeScan.cancel();
+      activeScan = null;
+    }
+    if (scanBtn != null) scanBtn.setText("Scan IP");
+  }
+
+  private void toggleScan() {
+    if (activeScan != null) {
+      cancelScan();
+      if (statusTv != null) statusTv.setText("HU IP scan cancelled.");
+      return;
+    }
+    scanBtn.setText("Stop");
+    if (statusTv != null) statusTv.setText("Scanning local network for Civic HU (:5289)...");
+    activeScan = HuScanner.scan(endpointEt.getText().toString(), new HuScanner.Callback() {
+      @Override public void onProgress(String message) {
+        if (statusTv != null) statusTv.setText(message);
+      }
+      @Override public void onResult(String foundIp, String summary) {
+        activeScan = null;
+        scanBtn.setText("Scan IP");
+        if (foundIp != null) {
+          endpointEt.setText(foundIp + ":5289");
+          if (ipListener != null) ipListener.onHuIpDiscovered(foundIp);
+          if (statusTv != null) statusTv.setText("Found Civic HU at " + foundIp + ":5289 (" + summary + ").");
+        } else {
+          if (statusTv != null) statusTv.setText(summary);
+        }
+      }
+    });
   }
 
   void setAccentMode(boolean starPort) {
@@ -80,14 +117,14 @@ final class TuneTab {
     root.setOrientation(LinearLayout.VERTICAL);
 
     // DPI Hero + Live 800x480 Cielo Wireframe card
-    LinearLayout dpiCard = UiKit.makeCard(act, 28, UiKit.CARD_BG, UiKit.HAIRLINE);
+    LinearLayout dpiCard = UiKit.makeCard(act, 24, UiKit.CARD_BG, UiKit.HAIRLINE);
     LinearLayout dpiTop = new LinearLayout(act);
     dpiTop.setOrientation(LinearLayout.HORIZONTAL);
     dpiTop.setGravity(Gravity.CENTER_VERTICAL);
 
     LinearLayout dpiCol = new LinearLayout(act);
     dpiCol.setOrientation(LinearLayout.VERTICAL);
-    dpiCol.addView(UiKit.makeText(act, "800×480 Cielo Scale", 13.5f, UiKit.TEXT_MUTED, false));
+    dpiCol.addView(UiKit.makeText(act, "800×480 Cielo Scale", 13f, UiKit.TEXT_MUTED, false));
     dpiHeroTv = UiKit.makeText(act, "Stock (160)", 28, UiKit.AA_FILL, true);
     dpiCol.addView(dpiHeroTv);
     dpiTop.addView(dpiCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -98,13 +135,13 @@ final class TuneTab {
 
     previewCanvas = new UiKit.CieloPreviewView(act);
     LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(act, 134));
+        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(act, 140));
     pcLp.setMargins(0, UiKit.dp(act, 12), 0, UiKit.dp(act, 8));
     dpiCard.addView(previewCanvas, pcLp);
 
     dpiSeek = new SeekBar(act);
     dpiSeek.setMax(MAX_DPI - MIN_DPI);
-    dpiSeek.setPadding(UiKit.dp(act, 2), UiKit.dp(act, 8), UiKit.dp(act, 2), UiKit.dp(act, 12));
+    dpiSeek.setPadding(UiKit.dp(act, 4), UiKit.dp(act, 10), UiKit.dp(act, 4), UiKit.dp(act, 12));
     dpiSeek.setProgressTintList(ColorStateList.valueOf(UiKit.AA_FILL));
     dpiSeek.setThumbTintList(ColorStateList.valueOf(UiKit.AA_FILL));
     dpiSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -126,9 +163,10 @@ final class TuneTab {
     for (int i = 0; i < PRESET_DPIS.length; i++) {
       final int val = PRESET_DPIS[i];
       TextView pill = UiKit.makeChip(act, PRESET_LABELS[i]);
-      pill.setPadding(UiKit.dp(act, 4), UiKit.dp(act, 10), UiKit.dp(act, 4), UiKit.dp(act, 10));
-      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, UiKit.dp(act, 40), 1f);
-      lp.setMargins(i == 0 ? 0 : UiKit.dp(act, 5), 0, 0, 0);
+      pill.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
+      pill.setPadding(UiKit.dp(act, 2), UiKit.dp(act, 10), UiKit.dp(act, 2), UiKit.dp(act, 10));
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, UiKit.dp(act, 48), 1f);
+      lp.setMargins(i == 0 ? 0 : UiKit.dp(act, 6), 0, 0, 0);
       pill.setOnClickListener(new View.OnClickListener() {
         @Override public void onClick(View v) { dpi = val; refresh(); }
       });
@@ -140,7 +178,7 @@ final class TuneTab {
 
     // Endpoint card with quick-fill chips
     LinearLayout hostCard = UiKit.makeCard(act, 24, UiKit.CARD_BG, UiKit.HAIRLINE);
-    hostCard.addView(UiKit.makeText(act, "Tune Endpoint", 16.5f, UiKit.TEXT_MAIN, true));
+    hostCard.addView(UiKit.makeText(act, "Tune Endpoint", 16f, UiKit.TEXT_MAIN, true));
     LinearLayout hostRow = new LinearLayout(act);
     hostRow.setOrientation(LinearLayout.HORIZONTAL);
     hostRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -150,8 +188,9 @@ final class TuneTab {
     endpointEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
     hostRow.addView(endpointEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-    Button pullBtn = UiKit.makeButton(act, "Pull", UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK, 18);
-    pullBtn.setPadding(UiKit.dp(act, 18), UiKit.dp(act, 11), UiKit.dp(act, 18), UiKit.dp(act, 11));
+    Button pullBtn = UiKit.makeButton(act, "Pull", UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK, 16);
+    pullBtn.setMinHeight(UiKit.dp(act, 48));
+    pullBtn.setPadding(UiKit.dp(act, 14), UiKit.dp(act, 12), UiKit.dp(act, 14), UiKit.dp(act, 12));
     pullBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { sendRequest("GET", null); }
     });
@@ -159,13 +198,25 @@ final class TuneTab {
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     pullLp.setMargins(UiKit.dp(act, 8), 0, 0, 0);
     hostRow.addView(pullBtn, pullLp);
+
+    scanBtn = UiKit.makeButton(act, "Scan IP", UiKit.AA_TONAL, UiKit.AA_STROKE, UiKit.AA_FILL, 16);
+    scanBtn.setMinHeight(UiKit.dp(act, 48));
+    scanBtn.setPadding(UiKit.dp(act, 14), UiKit.dp(act, 12), UiKit.dp(act, 14), UiKit.dp(act, 12));
+    scanBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { toggleScan(); }
+    });
+    LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    scLp.setMargins(UiKit.dp(act, 8), 0, 0, 0);
+    hostRow.addView(scanBtn, scLp);
     hostCard.addView(hostRow);
 
     LinearLayout qRow = new LinearLayout(act);
     qRow.setOrientation(LinearLayout.HORIZONTAL);
-    qRow.setPadding(0, UiKit.dp(act, 8), 0, 0);
+    qRow.setPadding(0, UiKit.dp(act, 10), 0, 0);
     TextView qHu = UiKit.makeChip(act, "Civic HU · 192.168.77.1");
     qHu.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
+    qHu.setMinHeight(UiKit.dp(act, 48));
     qHu.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { endpointEt.setText("192.168.77.1:5289"); }
     });
@@ -173,6 +224,7 @@ final class TuneTab {
 
     TextView qEmu = UiKit.makeChip(act, "Mac DHU · 10.0.2.2");
     qEmu.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
+    qEmu.setMinHeight(UiKit.dp(act, 48));
     qEmu.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { endpointEt.setText("10.0.2.2:5289"); }
     });
@@ -185,47 +237,49 @@ final class TuneTab {
 
     // Video & logging + compact payload card
     LinearLayout optsCard = UiKit.makeCard(act, 24, UiKit.CARD_BG, UiKit.HAIRLINE);
-    optsCard.addView(UiKit.makeText(act, "Video & Logging", 16.5f, UiKit.TEXT_MAIN, true));
+    optsCard.addView(UiKit.makeText(act, "Video & Logging", 16f, UiKit.TEXT_MAIN, true));
     LinearLayout optsRow = new LinearLayout(act);
     optsRow.setOrientation(LinearLayout.HORIZONTAL);
     optsRow.setPadding(0, UiKit.dp(act, 10), 0, UiKit.dp(act, 10));
 
     fps60Btn = UiKit.makeChip(act, "60 fps");
+    fps60Btn.setMinHeight(UiKit.dp(act, 48));
     fps60Btn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { fps = 60; refresh(); }
     });
-    optsRow.addView(fps60Btn);
+    optsRow.addView(fps60Btn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
     fps30Btn = UiKit.makeChip(act, "30 fps");
+    fps30Btn.setMinHeight(UiKit.dp(act, 48));
     fps30Btn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { fps = 30; refresh(); }
     });
-    LinearLayout.LayoutParams m8 = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    LinearLayout.LayoutParams m8 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
     m8.setMargins(UiKit.dp(act, 8), 0, 0, 0);
     optsRow.addView(fps30Btn, m8);
 
-    vtimeBtn = UiKit.makeChip(act, "vtime log: ON");
+    vtimeBtn = UiKit.makeChip(act, "vtime: ON");
+    vtimeBtn.setMinHeight(UiKit.dp(act, 48));
     vtimeBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) { vtime = vtime == 1 ? 0 : 1; refresh(); }
     });
-    LinearLayout.LayoutParams m12 = new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    m12.setMargins(UiKit.dp(act, 10), 0, 0, 0);
+    LinearLayout.LayoutParams m12 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f);
+    m12.setMargins(UiKit.dp(act, 8), 0, 0, 0);
     optsRow.addView(vtimeBtn, m12);
     optsCard.addView(optsRow);
 
     previewTv = UiKit.makeText(act, "", 12, UiKit.TEXT_MUTED, false);
     previewTv.setTypeface(Typeface.MONOSPACE);
-    previewTv.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 9), UiKit.dp(act, 12), UiKit.dp(act, 9));
+    previewTv.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 10), UiKit.dp(act, 12), UiKit.dp(act, 10));
     previewTv.setBackground(UiKit.strokedRect(UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.dp(act, 1), UiKit.dp(act, 12)));
     optsCard.addView(previewTv);
     root.addView(optsCard);
 
-    // Actions
+    // Actions (52dp height)
     LinearLayout actions = new LinearLayout(act);
     actions.setOrientation(LinearLayout.HORIZONTAL);
     Button resetBtn = UiKit.makeButton(act, "Reset Stock", UiKit.STONE_TONAL, UiKit.HAIRLINE, UiKit.STONE_INK, 24);
+    resetBtn.setMinHeight(UiKit.dp(act, 52));
     resetBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) {
         fps = 60; dpi = 0; vtime = 1;
@@ -236,6 +290,7 @@ final class TuneTab {
     actions.addView(resetBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
     applyBtn = UiKit.makeButton(act, "Apply to HU", UiKit.AA_FILL, UiKit.AA_STROKE, UiKit.AA_ON_FILL, 24);
+    applyBtn.setMinHeight(UiKit.dp(act, 52));
     applyBtn.setOnClickListener(new View.OnClickListener() {
       @Override public void onClick(View v) {
         sendRequest("POST", "dpi=" + dpi + "&fps=" + fps + "&vtime=" + vtime);
@@ -246,7 +301,7 @@ final class TuneTab {
     actions.addView(applyBtn, applyLp);
     root.addView(actions);
 
-    statusTv = UiKit.makeText(act, "Ready · applies on next AA startGAL", 13.5f, UiKit.TEXT_MUTED, false);
+    statusTv = UiKit.makeText(act, "Ready · applies on next AA startGAL", 13f, UiKit.TEXT_MUTED, false);
     statusTv.setLineSpacing(UiKit.dp(act, 3), 1f);
     statusTv.setPadding(UiKit.dp(act, 4), UiKit.dp(act, 12), 0, 0);
     root.addView(statusTv);
@@ -356,12 +411,13 @@ final class TuneTab {
     }
     UiKit.styleChip(act, fps60Btn, fps == 60, tonal, stroke, fill);
     UiKit.styleChip(act, fps30Btn, fps == 30, tonal, stroke, fill);
-    vtimeBtn.setText("vtime log: " + (vtime == 1 ? "ON" : "OFF"));
+    vtimeBtn.setText("vtime: " + (vtime == 1 ? "ON" : "OFF"));
     UiKit.styleChip(act, vtimeBtn, vtime == 1, tonal, stroke, fill);
 
     if (applyBtn != null) {
       applyBtn.setBackground(UiKit.rippleRect(fill, stroke, UiKit.dp(act, 1), UiKit.dp(act, 24), 0x33000000));
       applyBtn.setTextColor(onFill);
+      UiKit.setCenteredIconLabel(applyBtn, UiKit.ICON_CHECK, onFill, 16, "Apply to HU");
     }
     previewTv.setText("fps=" + fps + "   dpi=" + dpi + "   vtime=" + vtime);
   }
