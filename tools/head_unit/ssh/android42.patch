@@ -1,0 +1,59 @@
+--- a/src/common-session.c	2026-12-09 06:00:00
++++ b/src/common-session.c	2026-12-16 16:22:55
+@@ -643,11 +643,11 @@
+ 
+ const char* get_user_shell() {
+ 	/* an empty shell should be interpreted as "/bin/sh" */
+-	if (ses.authstate.pw_shell[0] == '\0') {
+-		return "/bin/sh";
+-	} else {
++	if (ses.authstate.pw_shell[0] != '\0' && access(ses.authstate.pw_shell, X_OK) == 0) {
+ 		return ses.authstate.pw_shell;
+ 	}
++	/* Android 4.2: the libc we link says /bin/sh, which this system does not have */
++	return access("/system/bin/sh", X_OK) == 0 ? "/system/bin/sh" : "/bin/sh";
+ }
+ void fill_passwd(const char* username) {
+ 	struct passwd *pw = NULL;
+@@ -661,6 +661,16 @@
+ 		m_free(ses.authstate.pw_passwd);
+ 
+ 	pw = getpwnam(username);
++	if (!pw && username && strcmp(username, "root") == 0 && access("/system/bin/sh", X_OK) == 0) {
++		/* Android has an empty /etc/passwd; static musl lacks Bionic's hardcoded root entry. */
++		ses.authstate.pw_uid = 0;
++		ses.authstate.pw_gid = 0;
++		ses.authstate.pw_name = m_strdup("root");
++		ses.authstate.pw_dir = m_strdup("/data/local/tmp");
++		ses.authstate.pw_shell = m_strdup("/bin/sh");
++		ses.authstate.pw_passwd = m_strdup("!!");
++		return;
++	}
+ 	if (!pw) {
+ 		return;
+ 	}
+--- a/src/sshpty.c	2026-12-09 06:00:00
++++ b/src/sshpty.c	2026-12-16 16:23:35
+@@ -44,6 +44,22 @@
+  * descriptors for the pty and tty sides and the name of the tty side are
+  * returned (the buffer must be able to hold at least 64 characters).
+  */
++
++#if defined(__ANDROID__) && defined(HAVE_OPENPTY) && __ANDROID_API__ < 23
++/* Android 4.2 (head unit): libc has no openpty(); the same thing from /dev/ptmx */
++static int rg_openpty(int *amaster, int *aslave, char *name, void *termp, void *winp) {
++	char buf[64];
++	int m = open("/dev/ptmx", O_RDWR | O_NOCTTY);
++	(void)name; (void)termp; (void)winp;
++	if (m < 0) return -1;
++	if (grantpt(m) < 0 || unlockpt(m) < 0 || ptsname_r(m, buf, sizeof buf) != 0) { close(m); return -1; }
++	*aslave = open(buf, O_RDWR | O_NOCTTY);
++	if (*aslave < 0) { close(m); return -1; }
++	*amaster = m;
++	return 0;
++}
++#define openpty rg_openpty
++#endif
+ 
+ int
+ pty_allocate(int *ptyfd, int *ttyfd, char *namebuf, int namebuflen)

@@ -78,6 +78,7 @@ public class WaaService extends Service {
   // Pause SDP during pairing (waa.properties pause_on_bond=true). Default off: the phone
   // reads our SDP record right after bonding, so pausing hides the service.
   private static volatile boolean pauseOnBond = false;
+  private static volatile boolean remoteAdminBooted = false;
 
   private static final class Config {
     final String ssid;
@@ -150,8 +151,43 @@ public class WaaService extends Service {
   public int onStartCommand(Intent intent, int flags, int startId) {
     SwitchActivity.clearIfComma(this);
     initFileLog();
+    startRemoteAdminIfInstalled();
     startIfConfigured();
     return START_STICKY;
+  }
+
+  private void startRemoteAdminIfInstalled() {
+    if (remoteAdminBooted) return;
+    final boolean runSsh = new File("/data/local/tmp/ssh/start_ssh.sh").isFile()
+        && !new File("/data/local/tmp/waa_no_ssh").exists();
+    final boolean runTs = new File("/data/local/tmp/ts/start_tailscale.sh").isFile()
+        && !new File("/data/local/tmp/waa_no_tailscale").exists();
+    if (!runSsh && !runTs) return;
+    remoteAdminBooted = true;
+    Thread t = new Thread(new Runnable() {
+      @Override
+      public void run() {
+        if (runSsh) {
+          runRemoteAdminScript("/data/local/tmp/ssh/start_ssh.sh");
+        }
+        if (runTs) {
+          runRemoteAdminScript("/data/local/tmp/ts/start_tailscale.sh");
+        }
+      }
+    }, "waa-remote-admin");
+    t.setDaemon(true);
+    t.start();
+  }
+
+  private void runRemoteAdminScript(String script) {
+    try {
+      logI("waa: starting remote admin via su: " + script);
+      Process p = Runtime.getRuntime().exec(new String[] {"su", "-c", "sh " + script});
+      int rc = p.waitFor();
+      logI("waa: remote admin exit=" + rc + " script=" + script);
+    } catch (Throwable t) {
+      logI("waa: remote admin failed (" + script + "): " + t.getMessage());
+    }
   }
 
   @Override
