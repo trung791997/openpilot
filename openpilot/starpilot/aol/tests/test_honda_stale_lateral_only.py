@@ -73,6 +73,12 @@ class TestHondaStaleLateralOnly(lifecycle.TestHondaCurrentCaller):
         self.crv(sd_stall_tick=tick)
 
 
+  # openpilot longitudinal (no stock ACC role): brake held, SelfdriveD 40 ms late, carState fresh.
+  def test_late_selfdrived_brake_held_openpilot_longitudinal(self):   # route 000001d8 segment 0
+    self.run_current_caller(candidate=CAR.HONDA_CIVIC_2022, word=10, alpha=True, hybrid=True, cancel=True,
+                            held_pedal='brake', sd_stall_tick=70)
+
+
 def standing_users(*events, brand='honda', cruise=False, was_enabled=False, active=False, previous=None, **flags):
   users = [SimpleNamespace(name=name, userDisable=True, softDisable=flags.get('soft', False),
                            immediateDisable=flags.get('immediate', False)) for name in events]
@@ -122,3 +128,47 @@ class TestStandingLateralOnlyUsers:
 
   def test_pedal_edge_still_blocks(self):
     assert not standing_users(EventName.pedalPressed)
+
+
+def held_brake_users(*events, overrun_ns=3_200_000, prev=(EventName.pedalPressed,), brake=(True, True), gas=False, cruise=False,
+                     brand='honda', pcm=False, op_long=True, enabled=False, soft=False, **axis):
+  """Defaults are route 000001d8 segment 0: AOL steering, brake held 1.6 s, the lease 3.2 ms over."""
+  rows = [SimpleNamespace(name=name, userDisable=True, softDisable=soft, immediateDisable=False) for name in events or (EventName.pedalPressed,)]
+  owner: Any = SimpleNamespace(CP=SimpleNamespace(brand=brand, pcmCruise=pcm, openpilotLongitudinalControl=op_long),
+                               enabled=enabled, active=enabled, events_prev=list(prev), events=SimpleNamespace(to_msg=lambda: rows),
+                               CS_prev=SimpleNamespace(brakePressed=brake[0]))
+  cs: Any = SimpleNamespace(brakePressed=brake[1], gasPressed=gas, cruiseState=SimpleNamespace(enabled=cruise))
+  previous = SimpleNamespace(**({'lateral_active': True, 'longitudinal_active': False, 'desired_longitudinal': False} | axis))
+  return SelfdriveD.held_brake_lateral_only(owner, cs, previous, overrun_ns)
+
+
+class TestHeldBrakeOpenpilotLongitudinal:
+  def test_held_brake_a_few_ms_late(self):
+    assert held_brake_users()
+    assert held_brake_users(overrun_ns=15_000_000)
+
+  def test_past_the_tolerance_still_alerts(self):
+    assert not held_brake_users(overrun_ns=15_000_001)
+
+  def test_a_new_brake_press_still_alerts(self):
+    assert not held_brake_users(prev=())
+    assert not held_brake_users(brake=(False, True))
+    assert not held_brake_users(brake=(True, False))
+
+  def test_any_other_driver_request_still_alerts(self):
+    assert not held_brake_users(EventName.pedalPressed, EventName.buttonCancel)
+    assert not held_brake_users(EventName.pedalPressed, EventName.steerDisengage, prev=(EventName.pedalPressed, EventName.steerDisengage))
+    assert not held_brake_users(gas=True)
+    assert not held_brake_users(soft=True)
+
+  def test_engaged_or_longitudinal_still_alerts(self):
+    assert not held_brake_users(enabled=True)
+    assert not held_brake_users(cruise=True)
+    assert not held_brake_users(longitudinal_active=True)
+    assert not held_brake_users(desired_longitudinal=True)
+    assert not held_brake_users(lateral_active=False)
+
+  def test_other_cars_are_unchanged(self):
+    assert not held_brake_users(brand='toyota')
+    assert not held_brake_users(pcm=True)
+    assert not held_brake_users(op_long=False)

@@ -1684,6 +1684,21 @@ class SelfdriveD:
     return all(event.name == stock_user or held_brake and event.name == EventName.pedalPressed and
                event.name in self.events_prev for event in standing)
 
+  def held_brake_lateral_only(self, CS, previous, overrun_ns):
+    """openpilot-longitudinal Honda: a brake already held is not a new request to stop steering.
+
+    The brake edge ended longitudinal earlier; pedalPressed then repeats on every frame. One SelfdriveD step a few
+    ms past its lease turned that into controlsMismatch and dropped the AOL latch (route 000001d8 segment 0: 3.2 ms).
+    The caller still needs a fresh carState and current native LAT permission; the expired output is not renewed."""
+    if (self.CP.brand != 'honda' or self.CP.pcmCruise or not self.CP.openpilotLongitudinalControl or
+        overrun_ns > AOL_LEASE_LATE_TOLERANCE_NS or self.enabled or self.active or CS.cruiseState.enabled or
+        previous.longitudinal_active or previous.desired_longitudinal or not previous.lateral_active or
+        not (CS.brakePressed and self.CS_prev.brakePressed) or CS.gasPressed):
+      return False
+    return all(event.name == EventName.pedalPressed and event.name in self.events_prev and
+               not event.softDisable and not event.immediateDisable
+               for event in self.events.to_msg() if event.userDisable)
+
   def _expire_axis_source(self, CS, now_ns):
     if REPLAY or not self.aol_replay or not self.axis_transport_required:
       return
@@ -1971,7 +1986,8 @@ class SelfdriveD:
           for sample, valid in getattr(self, 'car_state_samples', ())))
       user_disable = any(event.userDisable and event.name != EventName.pedalPressed and not
         (stock_already_off and event.name == EventName.pcmDisable) for event in self.events.to_msg())
-    if user_disable and fresh_successor and self.standing_lateral_only_users(CS, decision, self.enabled):
+    if user_disable and fresh_successor and (self.standing_lateral_only_users(CS, decision, self.enabled) or
+                                             self.held_brake_lateral_only(CS, decision, now_ns - proof[3])):
       # Our own late step let the lease lapse; the fresh source below still has to prove native LAT.
       user_disable = False
     if fresh_successor and not user_disable:
