@@ -10,9 +10,8 @@ from openpilot.selfdrive.controls.lib.ldw import LaneDepartureWarning
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner, NATIVE_PLAN_INPUTS
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
-from openpilot.starpilot.speed_limits.planner_host import (
-  SLC_ACTIONS, SavedSlcLifecycle, action_from_message, cruise_event_from_message, current_cruise_event, receive_slc_events,
-)
+from openpilot.starpilot.speed_limits.event_queue import queue_cruise_event, queue_ui_action
+from openpilot.starpilot.speed_limits.planner_host import SavedSlcLifecycle, current_cruise_event, receive_slc_events
 from openpilot.starpilot.longitudinal.profile_runtime import ProfileHost
 from openpilot.starpilot.longitudinal.drive_mode import capable as drive_mode_capable, observe as observe_drive_mode
 from openpilot.starpilot.longitudinal.lane_change_gap import LaneGapPreferences
@@ -31,7 +30,7 @@ from openpilot.starpilot.conditional_mode.runtime_settings import ConditionalSet
 from openpilot.starpilot.conditional_mode.projection import ObservedBool
 from openpilot.starpilot.conditional_mode.traffic import TrafficOwner, TrafficVerdict
 from openpilot.starpilot.controllers.coast import CoastRuntime
-from openpilot.starpilot.controllers.mode_actions import ModeActionOwner, KINDS as CONTROLLER_MODE_KINDS, publish_switchback, apply_switchback_gesture
+from openpilot.starpilot.controllers.mode_actions import ModeActionOwner, publish_switchback, apply_switchback_gesture
 import secrets
 from openpilot.starpilot.feature_capabilities import longitudinal_supported
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
@@ -155,37 +154,6 @@ def update_curve_frame(planner: LongitudinalPlanner, sm, CP, now_ns: int, *, hos
                    takeoff_drive_id=drive_id, now_ns=now_ns, drive_id=drive_id, experimental_speed_nudge=experimental_speed_nudge)
   confirm_curve_frame(host, planner, now_ns)
   return results[0] if results else None
-
-
-def queue_cruise_event(event, slc_events, curve_events, traffic_events=None) -> None:
-  """One nonconflated Card stream preserves both physical and cruise changes."""
-  if not event.valid:
-    return
-  cruise = event.slcCruiseEvent
-  kind = str(cruise.kind)
-  if kind == 'conditionalMode':
-    return
-  if kind == 'trafficMode':
-    if traffic_events is not None:
-      traffic_events.append(event)
-  elif kind == 'curveAccelPress':
-    if (not cruise.longPress and str(cruise.button) == 'accel' and
-        not (cruise.sessionId or cruise.decisionId or cruise.presentationId or cruise.commandId)):
-      curve_events.append(CurveDriverEvent(str(cruise.producerSessionId), int(cruise.eventId),
-                                          int(cruise.observedMonoTime), kind, str(cruise.button), int(event.logMonoTime)))
-  else:
-    slc_events.append(cruise_event_from_message(event))
-
-
-def queue_ui_action(event, slc_actions, mode_actions=None) -> None:
-  if not event.valid:
-    return
-  request = event.slcAction
-  kind = str(request.kind)
-  if kind in CONTROLLER_MODE_KINDS and mode_actions is not None:
-    mode_actions.append(event)
-  elif kind in SLC_ACTIONS:
-    slc_actions.append(action_from_message(event))
 
 
 def current_traffic_event(events, now_ns: int, car_state_ns: int):
