@@ -12,12 +12,14 @@ if [ ! -x out/civic-relayd-armv7 ]; then
 fi
 
 echo "=== Deploying civic-relayd-armv7 to Civic HU ==="
-"$ADB" "${ADB_ARGS[@]}" push out/civic-relayd-armv7 /data/local/tmp/civic-relayd
-"$ADB" "${ADB_ARGS[@]}" shell "chmod 755 /data/local/tmp/civic-relayd"
-"$ADB" "${ADB_ARGS[@]}" shell "pkill -x civic-relayd 2>/dev/null || killall civic-relayd 2>/dev/null || true"
-"$ADB" "${ADB_ARGS[@]}" shell "nohup /data/local/tmp/civic-relayd --cstream 192.168.77.1:5290 --feed 47312 --health 127.0.0.1:18777 >/data/local/tmp/civic-relayd.log 2>&1 &"
+# Push to .new first, then stop + mv to avoid ETXTBSY ("Text file busy") on re-deploy.
+"$ADB" "${ADB_ARGS[@]}" push out/civic-relayd-armv7 /data/local/tmp/civic-relayd.new
+"$ADB" "${ADB_ARGS[@]}" shell "chmod 755 /data/local/tmp/civic-relayd.new && (pkill -x civic-relayd 2>/dev/null || killall civic-relayd 2>/dev/null || true) && mv /data/local/tmp/civic-relayd.new /data/local/tmp/civic-relayd"
+# Avoid nohup (missing on stock Android 4.2.2 toolbox) and close stdin/stdout/stderr so adb shell returns immediately.
+"$ADB" "${ADB_ARGS[@]}" shell "(/data/local/tmp/civic-relayd --cstream 192.168.77.1:5290 --feed 47312 --health 127.0.0.1:18777 </dev/null >/data/local/tmp/civic-relayd.log 2>&1 &)"
 sleep 1
 
+trap '"$ADB" "${ADB_ARGS[@]}" forward --remove tcp:18777 >/dev/null 2>&1 || true' EXIT
 "$ADB" "${ADB_ARGS[@]}" forward tcp:18777 tcp:18777 >/dev/null
 python3 - << 'PYEOF'
 import socket
@@ -28,5 +30,4 @@ s.close()
 print(resp.strip())
 assert "200 OK" in resp and "daemon=civic-relayd-rust" in resp, "health check failed"
 PYEOF
-"$ADB" "${ADB_ARGS[@]}" forward --remove tcp:18777 >/dev/null || true
 echo "civic-relayd deployed and healthy."

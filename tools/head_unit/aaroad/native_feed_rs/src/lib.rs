@@ -72,16 +72,10 @@ pub unsafe extern "C" fn Java_com_starpilot_aaroad_NativeFeedRs_nativeInflateSpr
     if raw_len > arr_len {
         return ptr::null_mut();
     }
-    // Zero-copy read via GetPrimitiveArrayCritical; release BEFORE any JNI allocation (NewByteArray).
-    let raw_ptr = ((**env).v1_2.GetPrimitiveArrayCritical)(env, raw, ptr::null_mut());
-    if raw_ptr.is_null() {
-        return ptr::null_mut();
-    }
-    let in_slice = core::slice::from_raw_parts(raw_ptr as *const u8, raw_len as usize);
-    let inflated = sprt::inflate_sprt(in_slice);
-    ((**env).v1_2.ReleasePrimitiveArrayCritical)(env, raw, raw_ptr, JNI_ABORT);
-
-    let Some(out) = inflated else {
+    // Copy the small compressed input before inflating so Dalvik/ART GC is never blocked during decompression.
+    let mut in_buf = alloc::vec![0u8; raw_len as usize];
+    ((**env).v1_2.GetByteArrayRegion)(env, raw, 0, raw_len, in_buf.as_mut_ptr() as *mut jbyte);
+    let Some(out) = sprt::inflate_sprt(&in_buf) else {
         return ptr::null_mut();
     };
     if out.len() > i32::MAX as usize {
