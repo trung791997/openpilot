@@ -2,9 +2,11 @@ package com.starpilot.aaroad;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
@@ -43,6 +45,8 @@ final class CieloClusterCard extends View {
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+  private final Paint artPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+  private final Matrix artMatrix = new Matrix();
   private final Typeface tfBold;
   private final Typeface tfMed;
   private final Typeface tfReg;
@@ -60,6 +64,9 @@ final class CieloClusterCard extends View {
   private long themeAnimStartMs = 0L;
   private int accentRgb = 0xFF8CE0D0;
   private Bitmap lastCoverBmp = null;
+  private Bitmap mediaArtBmp = null;
+  private BitmapShader artShader = null;
+  private Bitmap artShaderBmp = null;
 
   // Navigation state (null = idle)
   private String distanceText = null;
@@ -85,6 +92,8 @@ final class CieloClusterCard extends View {
   private CieloClimateBar.State climate = new CieloClimateBar.State();
   private String headerDriverTemp = null;
   private String headerPassengerTemp = null;
+  private boolean singleZone = true;
+  private long tempPulseUntilMs = 0L;
 
   // Now Playing right-card overlay with directional skip slide animation
   private String mediaTitle = null;
@@ -94,10 +103,12 @@ final class CieloClusterCard extends View {
   private int mediaSlideDir = 0;
   private long mediaSlideStartMs = 0L;
 
-  // Transient volume bar state (morphs bottom progress strip for 2.5 s)
+  // Transient volume / fan bar state (morphs bottom progress strip for 2.5 s)
   private int volLevel = -1;
   private int volMax = HeaderEvent.VOLUME_MAX;
   private long volUntilMs = 0L;
+  private int fanToastLevel = -1;
+  private long fanUntilMs = 0L;
   private int lastObservedVol = -1;
   private boolean seenHeaderVol = false;
   private boolean liveRunning = false;
@@ -196,6 +207,9 @@ final class CieloClusterCard extends View {
           if (pf <= 40f) climate.passTempHalfC = Math.round(pf * 2f);
           else climate.passTempF = Math.round(pf);
         }
+        tempPulseUntilMs = System.currentTimeMillis() + VOL_SHOW_MS;
+        ui.removeCallbacks(volHideTick);
+        ui.postDelayed(volHideTick, VOL_SHOW_MS + 40L);
         postInvalidate();
       }
 
@@ -204,7 +218,7 @@ final class CieloClusterCard extends View {
         climate.connected = true;
         climate.fan = Math.max(0, Math.min(7, level));
         climate.powerOn = (climate.fan > 0 || climate.ac || climate.auto);
-        postInvalidate();
+        showFan(climate.fan);
       }
 
       @Override
@@ -349,10 +363,36 @@ final class CieloClusterCard extends View {
     }
   }
 
+  void setMediaArtwork(Bitmap bmp) {
+    Bitmap clean = (bmp != null && !bmp.isRecycled() && bmp.getWidth() > 0 && bmp.getHeight() > 0) ? bmp : null;
+    this.mediaArtBmp = clean;
+    if (clean != null && clean != lastCoverBmp) {
+      lastCoverBmp = clean;
+      int sampled = sampleSoftAccent(clean);
+      if (sampled != 0) accentRgb = sampled;
+    }
+    postInvalidate();
+  }
+
+  void setSingleZone(boolean single) {
+    this.singleZone = single;
+    postInvalidate();
+  }
+
+  void showFan(int level) {
+    this.fanToastLevel = Math.max(0, Math.min(7, level));
+    this.fanUntilMs = System.currentTimeMillis() + VOL_SHOW_MS;
+    this.volUntilMs = 0L;
+    ui.removeCallbacks(volHideTick);
+    ui.postDelayed(volHideTick, VOL_SHOW_MS + 40L);
+    postInvalidate();
+  }
+
   void showVolume(int level, int max) {
     this.volLevel = Math.max(0, level);
     this.volMax = Math.max(1, max);
     this.volUntilMs = System.currentTimeMillis() + VOL_SHOW_MS;
+    this.fanUntilMs = 0L;
     ui.removeCallbacks(volHideTick);
     ui.postDelayed(volHideTick, VOL_SHOW_MS + 40L);
     postInvalidate();
@@ -442,15 +482,25 @@ final class CieloClusterCard extends View {
       } else {
         mediaProgress = -1f;
       }
-      if (Feed.cover != null && Feed.cover != lastCoverBmp) {
-        lastCoverBmp = Feed.cover;
-        int sampled = sampleSoftAccent(Feed.cover);
-        if (sampled != 0) accentRgb = sampled;
+      if (Feed.cover != null && !Feed.cover.isRecycled()) {
+        if (mediaArtBmp != Feed.cover) {
+          mediaArtBmp = Feed.cover;
+          dirty = true;
+        }
+        if (Feed.cover != lastCoverBmp) {
+          lastCoverBmp = Feed.cover;
+          int sampled = sampleSoftAccent(Feed.cover);
+          if (sampled != 0) accentRgb = sampled;
+          dirty = true;
+        }
+      } else if (Feed.mediaArt == 0 && mediaArtBmp != null) {
+        mediaArtBmp = null;
         dirty = true;
       }
     } else if (!songReader.connected()) {
-      if (mediaTitle != null) {
+      if (mediaTitle != null || mediaArtBmp != null) {
         setMedia(null, null, 0);
+        mediaArtBmp = null;
         mediaProgress = -1f;
         dirty = true;
       }
@@ -475,14 +525,20 @@ final class CieloClusterCard extends View {
               setMedia(s.title, s.artist, dir);
               mediaProgress = (s.durationSeconds > 0 && s.positionSeconds >= 0)
                   ? Math.max(0f, Math.min(1f, s.positionSeconds / (float) s.durationSeconds)) : -1f;
-              if (s.artwork != null && s.artwork != lastCoverBmp) {
-                lastCoverBmp = s.artwork;
-                int sampled = sampleSoftAccent(s.artwork);
+              Bitmap sa = (s.artwork != null && !s.artwork.isRecycled()
+                  && s.artwork.getWidth() > 0 && s.artwork.getHeight() > 0) ? s.artwork : null;
+              mediaArtBmp = sa;
+              if (sa != null && sa != lastCoverBmp) {
+                lastCoverBmp = sa;
+                int sampled = sampleSoftAccent(sa);
                 if (sampled != 0) accentRgb = sampled;
               }
-            } else if (mediaTitle != null) {
+              postInvalidate();
+            } else if (mediaTitle != null || mediaArtBmp != null) {
               setMedia(null, null, 0);
+              mediaArtBmp = null;
               mediaProgress = -1f;
+              postInvalidate();
             }
           }
         });
@@ -700,24 +756,30 @@ final class CieloClusterCard extends View {
     int opFg = opActive ? CieloClimateBar.blendColor(0xFF81C995, 0xFF137333, tb) : fgMuted;
     drawCenteredText(c, vehicleSub, badgePair.centerX() + 25f, badgePair.centerY(), 13.5f, opFg, tfBold);
 
-    // Bottom progress strip — morphs into live Volume Bar on volume change; otherwise route or song progress
-    boolean showingVol = volLevel >= 0 && System.currentTimeMillis() < volUntilMs;
+    // Bottom progress strip — morphs into live Volume / Fan Bar on knob change; otherwise route or song progress
+    long nowWall = System.currentTimeMillis();
+    boolean showingVol = volLevel >= 0 && nowWall < volUntilMs;
+    boolean showingFan = !showingVol && fanToastLevel >= 0 && nowWall < fanUntilMs;
     float barY = navCard.bottom - 16f;
     float barLeft = navCard.left + 22f;
     float barRight = navCard.right - 22f;
-    if (showingVol) {
-      String vLbl = "VOL " + volLevel;
+    if (showingVol || showingFan) {
+      String vLbl = showingVol ? ("VOL " + volLevel) : (fanToastLevel == 0 ? "FAN OFF" : ("FAN " + fanToastLevel));
+      float frac = showingVol
+          ? Math.max(0f, Math.min(1f, volLevel / (float) volMax))
+          : Math.max(0f, Math.min(1f, fanToastLevel / 7f));
       paint.setTypeface(tfBold);
-      paint.setTextSize(11f);
+      paint.setTextSize(12.5f);
       paint.setTextAlign(Paint.Align.LEFT);
       paint.setColor(activePill);
       c.drawText(vLbl, barLeft, barY + 6f, paint);
       float vlW = paint.measureText(vLbl) + 10f;
       tmpRect.set(barLeft + vlW, barY, barRight, barY + 6f);
       fillPill(c, tmpRect, 3f, trackBg);
-      float frac = Math.max(0f, Math.min(1f, volLevel / (float) volMax));
-      tmpRect.right = tmpRect.left + (tmpRect.right - tmpRect.left) * frac;
-      fillPill(c, tmpRect, 3f, activePill);
+      if (frac > 0.01f) {
+        tmpRect.right = tmpRect.left + (tmpRect.right - tmpRect.left) * frac;
+        fillPill(c, tmpRect, 3f, activePill);
+      }
     } else {
       float showProg = hasNav && progress > 0f ? progress : (mediaProgress >= 0f ? mediaProgress : 0f);
       tmpRect.set(barLeft, barY, barRight, barY + 5f);
@@ -737,15 +799,66 @@ final class CieloClusterCard extends View {
     c.drawRoundRect(rightCard, r, r, paint);
     paint.setShader(null);
 
+    // Synced Climate pill nested cleanly at bottom of right card (dual-zone aware)
+    float pillW = rightCard.width() * 0.84f;
+    float pillH = Math.min(46f, cardH * 0.24f);
+    RectF climPill = new RectF(rightCard.centerX() - pillW * 0.5f, rightCard.bottom - 18f - pillH,
+                               rightCard.centerX() + pillW * 0.5f, rightCard.bottom - 18f);
+
     if (mediaTitle != null) {
+      float mediaTop = rightCard.top + 12f;
+      float mediaBot = climPill.top - 10f;
+      float mediaH = Math.max(24f, mediaBot - mediaTop);
+      float mediaCy = (mediaTop + mediaBot) * 0.5f;
       c.save();
       c.clipRect(rightCard);
       float dx = mediaSlide * rightCard.width() * 0.45f;
-      drawCenteredText(c, ellipsize(mediaTitle, 20), rightCard.centerX() + dx, rightCard.top + cardH * 0.28f,
-          Math.min(20f, cardH * 0.12f), fgPrimary, tfBold);
-      if (mediaArtist != null) {
-        drawCenteredText(c, ellipsize(mediaArtist, 18), rightCard.centerX() + dx, rightCard.top + cardH * 0.46f,
-            Math.min(16f, cardH * 0.095f), fgMuted, tfReg);
+      Bitmap art = (mediaArtBmp != null && !mediaArtBmp.isRecycled()
+          && mediaArtBmp.getWidth() > 0 && mediaArtBmp.getHeight() > 0) ? mediaArtBmp : null;
+      if (art != null) {
+        float padIn = Math.max(12f, rightCard.width() * 0.065f);
+        float artS = Math.min(mediaH * 0.84f, rightCard.width() * 0.34f);
+        float artL = rightCard.left + padIn + dx;
+        float artT = mediaCy - artS * 0.5f;
+        tmpRect.set(artL, artT, artL + artS, artT + artS);
+        float artR = Math.max(8f, artS * 0.18f);
+        if (art != artShaderBmp) {
+          artShader = new BitmapShader(art, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+          artShaderBmp = art;
+          artPaint.setShader(artShader);
+        }
+        float bw = art.getWidth();
+        float bh = art.getHeight();
+        float sc = Math.max(artS / bw, artS / bh);
+        float ox = tmpRect.left + (artS - bw * sc) * 0.5f;
+        float oy = tmpRect.top + (artS - bh * sc) * 0.5f;
+        artMatrix.reset();
+        artMatrix.setScale(sc, sc);
+        artMatrix.postTranslate(ox, oy);
+        artShader.setLocalMatrix(artMatrix);
+        c.drawRoundRect(tmpRect, artR, artR, artPaint);
+        strokePaint.setColor(CieloClimateBar.blendColor(0x28FFFFFF, 0x1E000000, tb));
+        strokePaint.setStrokeWidth(1.5f);
+        c.drawRoundRect(tmpRect, artR, artR, strokePaint);
+
+        float textGap = Math.max(10f, rightCard.width() * 0.045f);
+        float textL = tmpRect.right + textGap;
+        float textMaxW = Math.max(24f, (rightCard.right - padIn + dx) - textL);
+        float titleCy = (mediaArtist != null) ? (mediaCy - Math.min(12f, cardH * 0.068f)) : mediaCy;
+        drawLeftText(c, mediaTitle, textL, titleCy, textMaxW,
+            Math.min(18.5f, cardH * 0.105f), fgPrimary, tfBold);
+        if (mediaArtist != null) {
+          drawLeftText(c, mediaArtist, textL, mediaCy + Math.min(14f, cardH * 0.080f), textMaxW,
+              Math.min(14.5f, cardH * 0.085f), fgMuted, tfReg);
+        }
+      } else {
+        float maxW = Math.max(24f, rightCard.width() - 24f);
+        drawCenteredTextFit(c, mediaTitle, rightCard.centerX() + dx, rightCard.top + cardH * 0.28f, maxW,
+            Math.min(20f, cardH * 0.12f), fgPrimary, tfBold);
+        if (mediaArtist != null) {
+          drawCenteredTextFit(c, mediaArtist, rightCard.centerX() + dx, rightCard.top + cardH * 0.46f, maxW,
+              Math.min(16f, cardH * 0.095f), fgMuted, tfReg);
+        }
       }
       c.restore();
     } else if (etaText != null) {
@@ -762,12 +875,14 @@ final class CieloClusterCard extends View {
           Math.min(15f, cardH * 0.09f), fgMuted, tfReg);
     }
 
-    // Synced Climate pill nested cleanly at bottom of right card (dual-zone aware)
-    float pillW = rightCard.width() * 0.84f;
-    float pillH = Math.min(46f, cardH * 0.24f);
-    RectF climPill = new RectF(rightCard.centerX() - pillW * 0.5f, rightCard.bottom - 18f - pillH,
-                               rightCard.centerX() + pillW * 0.5f, rightCard.bottom - 18f);
-    fillPill(c, climPill, pillH * 0.5f, activePill);
+    boolean tempHot = System.currentTimeMillis() < tempPulseUntilMs;
+    int pillBg = tempHot ? CieloClimateBar.blendColor(activePill, 0xFFFFFFFF, 0.25f) : activePill;
+    fillPill(c, climPill, pillH * 0.5f, pillBg);
+    if (tempHot) {
+      strokePaint.setColor(CieloClimateBar.blendColor(0x99FFFFFF, 0x66000000, tb));
+      strokePaint.setStrokeWidth(2f);
+      c.drawRoundRect(climPill, pillH * 0.5f, pillH * 0.5f, strokePaint);
+    }
     drawCenteredText(c, formatClimatePill(), climPill.centerX(), climPill.centerY(),
         Math.min(17.5f, pillH * 0.41f), activeInk, tfMed);
   }
@@ -779,17 +894,19 @@ final class CieloClusterCard extends View {
         : (climate.celsius
             ? ((climate.tempHalfC % 2 == 0) ? (climate.tempHalfC / 2 + "°") : (climate.tempHalfC / 2 + ".5°"))
             : (climate.tempF <= 57 ? "LO" : (climate.tempF >= 87 ? "HI" : (climate.tempF + "°"))));
-    String pass = headerPassengerTemp != null ? formatHeaderTemp(headerPassengerTemp) : null;
-    if (pass == null) {
-      if (climate.celsius && climate.passTempHalfC >= 30 && climate.passTempHalfC <= 64) {
-        pass = (climate.passTempHalfC % 2 == 0)
-            ? (climate.passTempHalfC / 2 + "°") : (climate.passTempHalfC / 2 + ".5°");
-      } else if (!climate.celsius && climate.passTempF >= 57 && climate.passTempF <= 87) {
-        pass = climate.passTempF <= 57 ? "LO" : (climate.passTempF >= 87 ? "HI" : (climate.passTempF + "°"));
+    if (!singleZone) {
+      String pass = headerPassengerTemp != null ? formatHeaderTemp(headerPassengerTemp) : null;
+      if (pass == null) {
+        if (climate.celsius && climate.passTempHalfC >= 30 && climate.passTempHalfC <= 64) {
+          pass = (climate.passTempHalfC % 2 == 0)
+              ? (climate.passTempHalfC / 2 + "°") : (climate.passTempHalfC / 2 + ".5°");
+        } else if (!climate.celsius && climate.passTempF >= 57 && climate.passTempF <= 87) {
+          pass = climate.passTempF <= 57 ? "LO" : (climate.passTempF >= 87 ? "HI" : (climate.passTempF + "°"));
+        }
       }
-    }
-    if (pass != null && !pass.equals(drv)) {
-      return drv + " / " + pass;
+      if (pass != null && !pass.equals(drv)) {
+        return drv + " / " + pass;
+      }
     }
     return drv + "  ·  " + (climate.ac ? "A/C" : (climate.auto ? "Auto" : ("F" + climate.fan)));
   }
@@ -909,10 +1026,42 @@ final class CieloClusterCard extends View {
     return s.substring(0, Math.max(1, max - 1)) + "…";
   }
 
+  private static String fitText(String s, Paint p, float maxW) {
+    if (s == null || s.length() == 0) return "";
+    if (p.measureText(s) <= maxW) return s;
+    int end = s.length();
+    while (end > 1) {
+      end--;
+      String cand = s.substring(0, end).trim() + "…";
+      if (p.measureText(cand) <= maxW) return cand;
+    }
+    return s.substring(0, 1) + "…";
+  }
+
   private void fillPill(Canvas c, RectF r, float radius, int fillColor) {
     paint.setStyle(Paint.Style.FILL);
     paint.setColor(fillColor);
     c.drawRoundRect(r, radius, radius, paint);
+  }
+
+  private void drawLeftText(Canvas c, String text, float x, float cy, float maxW, float sizePx, int color, Typeface tf) {
+    paint.setStyle(Paint.Style.FILL);
+    paint.setTypeface(tf);
+    paint.setTextSize(sizePx);
+    paint.setTextAlign(Paint.Align.LEFT);
+    paint.setColor(color);
+    Paint.FontMetrics fm = paint.getFontMetrics();
+    c.drawText(fitText(text, paint, maxW), x, cy - (fm.ascent + fm.descent) * 0.5f, paint);
+  }
+
+  private void drawCenteredTextFit(Canvas c, String text, float cx, float cy, float maxW, float sizePx, int color, Typeface tf) {
+    paint.setStyle(Paint.Style.FILL);
+    paint.setTypeface(tf);
+    paint.setTextSize(sizePx);
+    paint.setTextAlign(Paint.Align.CENTER);
+    paint.setColor(color);
+    Paint.FontMetrics fm = paint.getFontMetrics();
+    c.drawText(fitText(text, paint, maxW), cx, cy - (fm.ascent + fm.descent) * 0.5f, paint);
   }
 
   private void drawCenteredText(Canvas c, String text, float cx, float cy, float sizePx, int color, Typeface tf) {

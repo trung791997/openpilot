@@ -25,6 +25,7 @@ final class ClimateBridge {
   static final String SVC = PKG + ".VehicleCoordinationService";
   static final String SOCKET = "aaroad.climate";
   private static final String AA_PKG = "com.mitsubishielectric.ada.app.androidauto";
+  private static final String AIRCON_PKG = "com.mitsubishielectric.ada.app.aircon";
   private static final String EXT_PKG = "com.mitsubishielectric.ada.app.externaldisplay";
   private static final String BRIDGE_PKG = "com.starpilot.waabridge";
   private static final String EMU_PKG = "com.starpilot.aaroad.emu";
@@ -103,7 +104,7 @@ final class ClimateBridge {
       if (pkgs != null) {
         boolean readOnly = false;
         for (String p : pkgs) {
-          if (AA_PKG.equals(p) || EMU_PKG.equals(p)) return ACCESS_READ_WRITE;
+          if (AA_PKG.equals(p) || AIRCON_PKG.equals(p) || EMU_PKG.equals(p)) return ACCESS_READ_WRITE;
           if (EXT_PKG.equals(p) || BRIDGE_PKG.equals(p)) readOnly = true;
         }
         if (readOnly) return ACCESS_READ_ONLY;

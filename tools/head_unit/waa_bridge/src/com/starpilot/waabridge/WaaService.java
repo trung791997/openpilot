@@ -593,6 +593,8 @@ public class WaaService extends Service {
   }
 
   private static final String CLUSTER_MODE_PATH = "/data/local/tmp/cluster_mode.properties";
+  static final String CIELO_PROPS_PATH = "/data/local/tmp/cielo_ultra.properties";
+  static final String CIELO_CLIMATE_KILL = "/data/local/tmp/waa_no_cielo_climate";
 
   private void handleClusterHttp(Socket sock, String method, String query) throws IOException {
     if (!"GET".equalsIgnoreCase(method) && !"POST".equalsIgnoreCase(method)) {
@@ -719,10 +721,18 @@ public class WaaService extends Service {
   }
 
   private String[] loadClusterConfig() {
+    return loadClusterConfig(this);
+  }
+
+  private void saveClusterConfig(String[] c) throws IOException {
+    saveClusterConfig(this, c);
+  }
+
+  static String[] loadClusterConfig(Context ctx) {
     String[] c = new String[] {"map", "bar"};
     File f = new File(CLUSTER_MODE_PATH);
     if (!f.isFile() || !f.canRead()) {
-      File fb = new File(getFilesDir(), "cluster_mode.properties");
+      File fb = new File(ctx.getFilesDir(), "cluster_mode.properties");
       if (fb.isFile()) f = fb;
     }
     if (!f.isFile()) return c;
@@ -742,16 +752,77 @@ public class WaaService extends Service {
     return c;
   }
 
-  private void saveClusterConfig(String[] c) throws IOException {
+  static void saveClusterConfig(Context ctx, String[] c) throws IOException {
     byte[] bytes = formatClusterProps(c).getBytes("UTF-8");
     File target = new File(CLUSTER_MODE_PATH);
     try {
       writeAtomically(target, bytes);
       try { target.setReadable(true, false); } catch (Throwable ignored) {}
     } catch (IOException e) {
-      File fb = new File(getFilesDir(), "cluster_mode.properties");
+      File fb = new File(ctx.getFilesDir(), "cluster_mode.properties");
       writeAtomically(fb, bytes);
     }
+  }
+
+  // Returns [theme ("dark"|"light"), dualZone ("false"|"true")].
+  static String[] loadCieloUiConfig(Context ctx) {
+    String[] cfg = new String[] {"dark", "false"};
+    File f = new File(CIELO_PROPS_PATH);
+    if (!f.isFile() || !f.canRead()) {
+      File fb = new File(ctx.getFilesDir(), "cielo_ultra.properties");
+      if (fb.isFile()) f = fb;
+    }
+    if (!f.isFile()) return cfg;
+    FileInputStream in = null;
+    try {
+      Properties p = new Properties();
+      in = new FileInputStream(f);
+      p.load(in);
+      String t = p.getProperty("theme", "dark").trim().toLowerCase();
+      if ("light".equals(t) || "dark".equals(t)) cfg[0] = t;
+      String dz = p.getProperty("dual_zone", "false").trim().toLowerCase();
+      cfg[1] = "true".equals(dz) ? "true" : "false";
+    } catch (Throwable ignored) {
+    } finally {
+      closeQuietly(in);
+    }
+    return cfg;
+  }
+
+  static void saveCieloUiConfig(Context ctx, String theme, boolean dualZone) throws IOException {
+    String t = "light".equalsIgnoreCase(theme) ? "light" : "dark";
+    String body = "# Cielo Ultra UI configuration\n"
+        + "enabled=true\n"
+        + "theme=" + t + "\n"
+        + "dual_zone=" + (dualZone ? "true" : "false") + "\n";
+    byte[] bytes = body.getBytes("UTF-8");
+    File target = new File(CIELO_PROPS_PATH);
+    try {
+      writeAtomically(target, bytes);
+      try { target.setReadable(true, false); } catch (Throwable ignored) {}
+    } catch (IOException e) {
+      File fb = new File(ctx.getFilesDir(), "cielo_ultra.properties");
+      writeAtomically(fb, bytes);
+    }
+  }
+
+  static String quickHealthSummary(Context ctx) {
+    boolean apUp = hasLocalIp("192.168.77.1");
+    boolean waaGalUp = hasAbstractSocket(LOCAL_SOCKET_NAME);
+    boolean climateUp = hasAbstractSocket("aaroad.climate");
+    boolean climateConn = climateUp && probeClimateConn();
+    boolean cstreamUp = hasAbstractSocket("aaroad.cstream");
+    BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+    String btAdapter = a != null ? adapterStateName(a.getState()) : "none";
+    boolean bridgeAlive = waaGalUp || apUp || new File("/data/local/tmp/waa_bridge.pid").exists();
+    return "ap_up=" + (apUp ? "1" : "0")
+        + " waa_gal=" + (waaGalUp ? "1" : "0")
+        + " bt=" + btAdapter
+        + " climate_sock=" + (climateUp ? "1" : "0")
+        + " climate_conn=" + (climateConn ? "1" : "0")
+        + " cstream_sock=" + (cstreamUp ? "1" : "0")
+        + " bridge=" + (bridgeAlive ? "1" : "0")
+        + " switch_kill=" + (new File(SwitchActivity.KILL_FILE).exists() ? "1" : "0");
   }
 
   // Pure helpers (package-private for WaaAuditTest): cfg = [mode, bar].

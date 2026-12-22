@@ -97,6 +97,11 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
     } catch (Throwable t) {
       Xlog.log("aaroad: climate bridge failed: " + t);
     }
+    try {
+      CieloAirconHost.install(lpparam.packageName, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("aaroad: cielo aircon host failed: " + t);
+    }
     if (!PKG.equals(lpparam.packageName)) return;
     try {
       CieloUltraHost.install(lpparam.packageName, lpparam.classLoader);

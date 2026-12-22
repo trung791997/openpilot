@@ -107,18 +107,20 @@ final class CieloUltraHost {
     try { barH = Integer.parseInt(props.getProperty("bar_height", String.valueOf(DEFAULT_BAR_H))); }
     catch (Throwable ignored) {}
     boolean light = "light".equalsIgnoreCase(props.getProperty("theme", "dark"));
+    boolean dualZone = "true".equalsIgnoreCase(props.getProperty("dual_zone", "false"));
 
     final CieloClimateBar bar = new CieloClimateBar(act);
     bar.setLightMode(light);
-    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+    bar.setSingleZone(!dualZone);
+    final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, barH, Gravity.BOTTOM);
     root.addView(bar, lp);
 
-    watchBarMode(bar);
+    watchBarMode(bar, lp, barH);
     Xlog.log("aaroad: cielo ultra climate bar attached (" + barH + "px, light=" + light + ")");
   }
 
-  private static void watchBarMode(final CieloClimateBar bar) {
+  private static void watchBarMode(final CieloClimateBar bar, final FrameLayout.LayoutParams lp, final int normalBarH) {
     final Handler ui = new Handler(Looper.getMainLooper());
     final long[] lastMtime = new long[] {-1L};
     final String[] lastMode = new String[] {""};
@@ -138,9 +140,13 @@ final class CieloUltraHost {
             if ("off".equals(mode)) {
               bar.setVisibility(View.GONE);
             } else if ("bubbles".equals(mode)) {
+              lp.height = 72;
+              bar.setLayoutParams(lp);
               bar.setVisibility(View.VISIBLE);
               bar.setBubbleMode(true);
             } else {
+              lp.height = normalBarH;
+              bar.setLayoutParams(lp);
               bar.setVisibility(View.VISIBLE);
               bar.setBubbleMode(false);
             }

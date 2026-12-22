@@ -90,9 +90,15 @@ final class CieloClimateBar extends View {
   private int accentRgb = 0xFFFFD8B5; // warm Cielo peach default (overrides via album art)
   private volatile boolean collapsed = false;
   private volatile boolean bubbleMode = false;
+  private volatile boolean singleZone = true;
+  private volatile long bubbleStartMs = 0L;
   private volatile long bubbleUntilMs = 0L;
+  private volatile int bubbleKind = 0; // 0=none, 1=temp, 2=fan, 3=volume
+  private volatile int bubbleLevel = 0;
+  private volatile int bubbleMax = 40;
   private volatile String bubbleCenterText = null;
   private volatile boolean bubbleShowTemps = true;
+  private final Path speakerPath = new Path();
   private volatile String headerDriverTemp = null;
   private volatile String headerPassengerTemp = null;
   private volatile boolean seenHeaderVol = false;
@@ -128,6 +134,13 @@ final class CieloClimateBar extends View {
   CieloClimateBar(Context ctx) {
     super(ctx);
     strokePaint.setStyle(Paint.Style.STROKE);
+    speakerPath.moveTo(-7f, -3.5f);
+    speakerPath.lineTo(-3f, -3.5f);
+    speakerPath.lineTo(2f, -8f);
+    speakerPath.lineTo(2f, 8f);
+    speakerPath.lineTo(-3f, 3.5f);
+    speakerPath.lineTo(-7f, 3.5f);
+    speakerPath.close();
     setClickable(true);
     try { audioMgr = (android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE); }
     catch (Throwable ignored) {}
@@ -150,7 +163,7 @@ final class CieloClimateBar extends View {
             else state.passTempF = Math.round(pf);
           }
         }
-        triggerBubble(null, true);
+        triggerTempBubble();
       }
 
       @Override
@@ -160,15 +173,20 @@ final class CieloClimateBar extends View {
           state.fan = Math.max(0, Math.min(7, level));
           state.powerOn = (state.fan > 0 || state.ac || state.auto);
         }
-        triggerBubble("Fan " + level, false);
+        triggerFanBubble(Math.max(0, Math.min(7, level)));
       }
 
       @Override
       public void onVolume(int level) {
         seenHeaderVol = true;
-        triggerBubble("Vol " + level + " / " + HeaderEvent.VOLUME_MAX, false);
+        triggerVolBubble(Math.max(0, Math.min(HeaderEvent.VOLUME_MAX, level)), HeaderEvent.VOLUME_MAX);
       }
     });
+  }
+
+  void setSingleZone(boolean single) {
+    this.singleZone = single;
+    postInvalidate();
   }
 
   void setBubbleMode(boolean enabled) {
@@ -176,6 +194,7 @@ final class CieloClimateBar extends View {
       this.bubbleMode = enabled;
       if (enabled) {
         bubbleUntilMs = 0L;
+        bubbleKind = 0;
         lastVol = -1;
       }
       postInvalidate();
@@ -186,14 +205,62 @@ final class CieloClimateBar extends View {
     @Override public void run() { invalidate(); }
   };
 
-  private void triggerBubble(String centerText, boolean includeTemps) {
+  private void triggerTempBubble() {
     if (!bubbleMode) return;
-    bubbleCenterText = centerText;
-    bubbleShowTemps = includeTemps;
-    bubbleUntilMs = System.currentTimeMillis() + BUBBLE_HOLD_MS;
+    long now = System.currentTimeMillis();
+    bubbleKind = 1;
+    bubbleCenterText = null;
+    bubbleShowTemps = true;
+    if (now > bubbleUntilMs) bubbleStartMs = now;
+    bubbleUntilMs = now + BUBBLE_HOLD_MS;
     ui.removeCallbacks(bubbleHideTick);
     ui.postDelayed(bubbleHideTick, BUBBLE_HOLD_MS + 40L);
     postInvalidate();
+  }
+
+  private void triggerFanBubble(int level) {
+    if (!bubbleMode) return;
+    long now = System.currentTimeMillis();
+    bubbleKind = 2;
+    bubbleLevel = Math.max(0, Math.min(7, level));
+    bubbleMax = 7;
+    bubbleCenterText = "Fan " + bubbleLevel;
+    bubbleShowTemps = false;
+    if (now > bubbleUntilMs) bubbleStartMs = now;
+    bubbleUntilMs = now + BUBBLE_HOLD_MS;
+    ui.removeCallbacks(bubbleHideTick);
+    ui.postDelayed(bubbleHideTick, BUBBLE_HOLD_MS + 40L);
+    postInvalidate();
+  }
+
+  private void triggerVolBubble(int level, int max) {
+    if (!bubbleMode) return;
+    long now = System.currentTimeMillis();
+    bubbleKind = 3;
+    bubbleLevel = Math.max(0, level);
+    bubbleMax = Math.max(1, max);
+    bubbleCenterText = "Vol " + bubbleLevel;
+    bubbleShowTemps = false;
+    if (now > bubbleUntilMs) bubbleStartMs = now;
+    bubbleUntilMs = now + BUBBLE_HOLD_MS;
+    ui.removeCallbacks(bubbleHideTick);
+    ui.postDelayed(bubbleHideTick, BUBBLE_HOLD_MS + 40L);
+    postInvalidate();
+  }
+
+  private void triggerBubble(String centerText, boolean includeTemps) {
+    if (!bubbleMode) return;
+    if (includeTemps) triggerTempBubble();
+    else if (centerText != null && centerText.startsWith("Fan ")) {
+      try { triggerFanBubble(Integer.parseInt(centerText.substring(4).trim())); }
+      catch (Throwable ignored) {}
+    } else if (centerText != null && centerText.startsWith("Vol ")) {
+      try {
+        String rest = centerText.substring(4).trim();
+        int sp = rest.indexOf(' ');
+        triggerVolBubble(Integer.parseInt(sp >= 0 ? rest.substring(0, sp) : rest), HeaderEvent.VOLUME_MAX);
+      } catch (Throwable ignored) {}
+    }
   }
 
   void setDemoMode(boolean demo) {
@@ -313,7 +380,7 @@ final class CieloClimateBar extends View {
         int vol = audioMgr.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
         int max = Math.max(1, audioMgr.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
         if (lastVol >= 0 && vol != lastVol) {
-          triggerBubble("Vol " + vol + " / " + max, false);
+          triggerVolBubble(vol, max);
         }
         lastVol = vol;
       } catch (Throwable ignored) {}
@@ -534,50 +601,164 @@ final class CieloClimateBar extends View {
     float pillR = innerH * 0.5f;
 
     if (bubbleMode) {
-      if (System.currentTimeMillis() > bubbleUntilMs) return;
-      // Compact auto-fading dual-zone Cielo bubbles over Android Auto (no full-width bar)
-      float bPadY = Math.max(4f, h * 0.10f);
-      float bH = h - bPadY * 2f;
+      long nowMs = System.currentTimeMillis();
+      if (nowMs > bubbleUntilMs) return;
+      long age = Math.max(0L, nowMs - bubbleStartMs);
+      long rem = Math.max(0L, bubbleUntilMs - nowMs);
+      float enterT = age < 320L ? (age / 320f) : 1f;
+      // Ease-out-back spring entrance
+      float c1 = 1.70158f;
+      float c3 = c1 + 1f;
+      float em1 = enterT - 1f;
+      float spring = enterT >= 1f ? 1f : (1f + c3 * em1 * em1 * em1 + c1 * em1 * em1);
+      float exitT = rem < 220L ? (rem / 220f) : 1f;
+      float alpha = Math.min(1f, Math.min(enterT * 1.4f, exitT));
+      float shiftY = (1f - spring) * 18f + (1f - exitT) * 14f;
+      boolean animating = (age < 320L || rem < 220L);
+
+      float bH = Math.min(54f, Math.max(40f, h - 10f));
       float bR = bH * 0.5f;
+      float bTop = (h - bH) * 0.5f + shiftY;
+      float bBot = bTop + bH;
+      int glassBg = applyAlpha(blendColor(0xEE181C24, 0xF5FFFFFF, tb), alpha);
+      int glassEdge = applyAlpha(blendColor(0x28FFFFFF, 0x1A000000, tb), alpha);
+      int textCol = applyAlpha(blendColor(0xFFF6F8FB, 0xFF1A1D24, tb), alpha);
+      int mutedCol = applyAlpha(blendColor(0xFF9AA3B2, 0xFF5A6270, tb), alpha);
+      int coolCol = applyAlpha(blendColor(0xFF9CE4F5, 0xFF007B9E, tb), alpha);
+      int peachCol = applyAlpha(blendColor(0xFFFFD8B5, 0xFFC26A1B, tb), alpha);
+      int warmCol = applyAlpha(blendColor(0xFFFFB478, 0xFFC94B1A, tb), alpha);
+      int trackCol = applyAlpha(blendColor(0x33FFFFFF, 0x22000000, tb), alpha);
+
       String drvLabel = headerDriverTemp != null ? formatHeaderTemp(headerDriverTemp) : formatTemp(s);
       String passLabel = headerPassengerTemp != null ? formatHeaderTemp(headerPassengerTemp) : formatPassTemp(s);
 
-      if (bubbleShowTemps) {
+      if (bubbleKind == 2) {
+        // Cielo Fan capsule: rotating 4-blade fan icon + "Fan N" + 7-step pill bar
+        float cw = Math.min(w * 0.56f, 252f);
+        RectF pill = new RectF((w - cw) * 0.5f, bTop, (w + cw) * 0.5f, bBot);
+        fillPill(c, pill, bR, glassBg);
+        strokePill(c, pill, bR, 1f, glassEdge);
+        float icX = pill.left + bH * 0.52f;
+        float icY = pill.centerY();
+        c.save();
+        c.rotate(bubbleLevel * 45f + age * 0.12f, icX, icY);
+        drawFanIcon(c, icX, icY, bH * 0.24f, bubbleLevel > 0 ? coolCol : mutedCol);
+        c.restore();
+        float trL = pill.left + bH * 0.96f;
+        float trR = pill.right - 74f;
+        float trH = 7f;
+        tmpRect.set(trL, icY - trH * 0.5f, trR, icY + trH * 0.5f);
+        fillPill(c, tmpRect, trH * 0.5f, trackCol);
+        if (bubbleLevel > 0) {
+          float frac = Math.max(0.14f, Math.min(1f, bubbleLevel / 7f));
+          tmpRect.right = trL + (trR - trL) * frac;
+          fillPill(c, tmpRect, trH * 0.5f, coolCol);
+        }
+        drawCenteredText(c, bubbleLevel == 0 ? "Off" : ("Fan " + bubbleLevel),
+            pill.right - 39f, icY, Math.min(16f, bH * 0.34f), textCol, tfBold);
+        if (bubbleLevel > 0 && age < 900L) animating = true;
+      } else if (bubbleKind == 3) {
+        // Cielo Volume capsule: vector speaker + smooth 0..40 bar + readout
+        float cw = Math.min(w * 0.58f, 268f);
+        RectF pill = new RectF((w - cw) * 0.5f, bTop, (w + cw) * 0.5f, bBot);
+        fillPill(c, pill, bR, glassBg);
+        strokePill(c, pill, bR, 1f, glassEdge);
+        float icX = pill.left + bH * 0.52f;
+        float icY = pill.centerY();
+        c.save();
+        c.translate(icX, icY);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(coolCol);
+        c.drawPath(speakerPath, paint);
+        strokePaint.setColor(coolCol);
+        strokePaint.setStrokeWidth(2f);
+        strokePaint.setStrokeCap(Paint.Cap.ROUND);
+        if (bubbleLevel > 0) {
+          tmpRect.set(-2f, -5f, 8f, 5f);
+          c.drawArc(tmpRect, -45f, 90f, false, strokePaint);
+        }
+        if (bubbleLevel >= bubbleMax / 2) {
+          tmpRect.set(-4f, -8f, 12f, 8f);
+          c.drawArc(tmpRect, -45f, 90f, false, strokePaint);
+        }
+        c.restore();
+        float trL = pill.left + bH * 0.96f;
+        float trR = pill.right - 68f;
+        float trH = 7f;
+        tmpRect.set(trL, icY - trH * 0.5f, trR, icY + trH * 0.5f);
+        fillPill(c, tmpRect, trH * 0.5f, trackCol);
+        float frac = Math.max(0f, Math.min(1f, bubbleLevel / (float) Math.max(1, bubbleMax)));
+        if (frac > 0.01f) {
+          tmpRect.right = trL + (trR - trL) * frac;
+          fillPill(c, tmpRect, trH * 0.5f, coolCol);
+        }
+        drawCenteredText(c, "Vol " + bubbleLevel, pill.right - 36f, icY, Math.min(15.5f, bH * 0.33f), textCol, tfBold);
+      } else if (singleZone) {
+        // Single-zone Civic Cabin Temp capsule: mini thermal circular arc + readout + status caption
+        int raw = s.celsius ? s.tempHalfC : s.tempF;
+        int eqF = tempEqF(s, raw, headerDriverTemp);
+        int arcCol = !s.powerOn ? mutedCol : (eqF <= 68 ? coolCol : (eqF >= 75 ? warmCol : peachCol));
+        String status = !s.powerOn ? "Off" : (s.auto ? "Auto" : ("F" + s.fan));
+        if (s.powerOn && s.ac) status = status + " · A/C";
+        if (s.powerOn && s.defrost) status = status + " · Defrost";
+
+        float cw = Math.min(w * 0.62f, 260f + Math.max(0, status.length() - 8) * 7f);
+        RectF pill = new RectF((w - cw) * 0.5f, bTop, (w + cw) * 0.5f, bBot);
+        fillPill(c, pill, bR, glassBg);
+        strokePill(c, pill, bR, 1f, glassEdge);
+
+        float dialR = bH * 0.33f;
+        float dialX = pill.left + bH * 0.56f;
+        float dialY = pill.centerY();
+        tmpRect.set(dialX - dialR, dialY - dialR, dialX + dialR, dialY + dialR);
+        strokePaint.setStrokeWidth(3.5f);
+        strokePaint.setStrokeCap(Paint.Cap.ROUND);
+        strokePaint.setColor(trackCol);
+        c.drawArc(tmpRect, 135f, 270f, false, strokePaint);
+        if (s.powerOn) {
+          float frac = Math.max(0.08f, Math.min(1f, (eqF - 57f) / 30f));
+          strokePaint.setColor(arcCol);
+          c.drawArc(tmpRect, 135f, 270f * frac, false, strokePaint);
+        }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(arcCol);
+        c.drawCircle(dialX, dialY, 3f, paint);
+
+        paint.setStyle(Paint.Style.FILL);
+        paint.setTypeface(tfBold);
+        paint.setTextSize(Math.min(22f, bH * 0.44f));
+        paint.setTextAlign(Paint.Align.LEFT);
+        paint.setColor(textCol);
+        Paint.FontMetrics fm = paint.getFontMetrics();
+        float tx = dialX + dialR + 12f;
+        c.drawText(drvLabel, tx, dialY - (fm.ascent + fm.descent) * 0.5f, paint);
+
+        float tw = paint.measureText(drvLabel);
+        paint.setTypeface(tfMed);
+        paint.setTextSize(Math.min(13.5f, bH * 0.28f));
+        paint.setColor(mutedCol);
+        Paint.FontMetrics fm2 = paint.getFontMetrics();
+        c.drawText("Cabin · " + status, tx + tw + 12f, dialY - (fm2.ascent + fm2.descent) * 0.5f, paint);
+      } else {
+        // Optional dual-zone fallback when dual_zone=true
         int drvBg = tempPillBg(s, s.celsius ? s.tempHalfC : s.tempF, headerDriverTemp,
             activePeachBg, activeCoolBg, activeWarmBg, softSurface);
         int drvFg = tempPillFg(s, s.celsius ? s.tempHalfC : s.tempF, headerDriverTemp,
             activePeachFg, activeCoolFg, activeWarmFg, fgMuted);
-        RectF leftBub = new RectF(padX, bPadY, padX + 98f, h - bPadY);
-        fillPill(c, leftBub, bR, drvBg);
-        drawCenteredText(c, drvLabel, leftBub.centerX(), leftBub.centerY(), bH * 0.44f, drvFg, tfBold);
-
+        RectF leftBub = new RectF(padX, bTop, padX + 98f, bBot);
+        fillPill(c, leftBub, bR, applyAlpha(drvBg, alpha));
+        drawCenteredText(c, drvLabel, leftBub.centerX(), leftBub.centerY(), bH * 0.44f, applyAlpha(drvFg, alpha), tfBold);
         if (passLabel != null) {
           int pBg = tempPillBg(s, s.celsius ? s.passTempHalfC : s.passTempF, headerPassengerTemp,
               activePeachBg, activeCoolBg, activeWarmBg, softSurface);
           int pFg = tempPillFg(s, s.celsius ? s.passTempHalfC : s.passTempF, headerPassengerTemp,
               activePeachFg, activeCoolFg, activeWarmFg, fgMuted);
-          RectF rightBub = new RectF(w - padX - 98f, bPadY, w - padX, h - bPadY);
-          fillPill(c, rightBub, bR, pBg);
-          drawCenteredText(c, passLabel, rightBub.centerX(), rightBub.centerY(), bH * 0.44f, pFg, tfBold);
+          RectF rightBub = new RectF(w - padX - 98f, bTop, w - padX, bBot);
+          fillPill(c, rightBub, bR, applyAlpha(pBg, alpha));
+          drawCenteredText(c, passLabel, rightBub.centerX(), rightBub.centerY(), bH * 0.44f, applyAlpha(pFg, alpha), tfBold);
         }
       }
-
-      String centerLbl = bubbleCenterText;
-      boolean isVol = (centerLbl != null && centerLbl.startsWith("Vol "));
-      if (centerLbl == null) {
-        if (!s.powerOn) centerLbl = "Climate Off";
-        else {
-          StringBuilder sb = new StringBuilder();
-          sb.append(s.auto ? "Auto" : ("Fan " + s.fan));
-          if (s.ac) sb.append(" · A/C");
-          if (s.defrost) sb.append(" · Defrost");
-          centerLbl = sb.toString();
-        }
-      }
-      float cW = Math.min(w * 0.42f, Math.max(150f, centerLbl.length() * 11.5f + 36f));
-      RectF midBub = new RectF((w - cW) * 0.5f, bPadY, (w + cW) * 0.5f, h - bPadY);
-      fillPill(c, midBub, bR, isVol ? activeCoolBg : frostedBg);
-      drawCenteredText(c, centerLbl, midBub.centerX(), midBub.centerY(), bH * 0.42f, isVol ? activeCoolFg : fgPrimary, tfMed);
+      if (animating) postInvalidateOnAnimation();
       return;
     }
 
@@ -774,10 +955,21 @@ final class CieloClimateBar extends View {
     return peach;
   }
 
+  private static int applyAlpha(int argb, float factor) {
+    int a = Math.round(((argb >>> 24) & 0xFF) * Math.max(0f, Math.min(1f, factor)));
+    return (a << 24) | (argb & 0x00FFFFFF);
+  }
+
   private void fillPill(Canvas c, RectF r, float radius, int fillColor) {
     paint.setStyle(Paint.Style.FILL);
     paint.setColor(fillColor);
     c.drawRoundRect(r, radius, radius, paint);
+  }
+
+  private void strokePill(Canvas c, RectF r, float radius, float width, int strokeColor) {
+    strokePaint.setStrokeWidth(width);
+    strokePaint.setColor(strokeColor);
+    c.drawRoundRect(r, radius, radius, strokePaint);
   }
 
   private void drawCenteredText(Canvas c, String text, float cx, float cy, float sizePx, int color, Typeface tf) {
