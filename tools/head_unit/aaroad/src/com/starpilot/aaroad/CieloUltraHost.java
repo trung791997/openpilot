@@ -27,7 +27,7 @@ final class CieloUltraHost {
   private static boolean installed;
   private static volatile boolean aaResumed;
   private static volatile BarBan barBan;
-  private static volatile String activeBarMode = "bar";
+  private static volatile String activeBarMode = "bubbles";
 
   static synchronized void install(String pkg, ClassLoader cl) {
     if (installed || !PKG.equals(pkg)) return;
@@ -112,15 +112,34 @@ final class CieloUltraHost {
     final CieloClimateBar bar = new CieloClimateBar(act);
     bar.setLightMode(light);
     bar.setSingleZone(!dualZone);
+    bar.setBubbleMode(true);
     final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, barH, Gravity.BOTTOM);
+        ViewGroup.LayoutParams.MATCH_PARENT, 72, Gravity.BOTTOM);
     root.addView(bar, lp);
 
-    watchBarMode(bar, lp, barH);
-    Xlog.log("aaroad: cielo ultra climate bar attached (" + barH + "px, light=" + light + ")");
+    watchBarMode(act, bar, lp, barH);
+    Xlog.log("aaroad: cielo ultra climate bar attached (bubbles default, barH=" + barH + "px, light=" + light + ")");
   }
 
-  private static void watchBarMode(final CieloClimateBar bar, final FrameLayout.LayoutParams lp, final int normalBarH) {
+  private static void setAaBottomInset(Activity act, int bottomPx) {
+    try {
+      View content = act.findViewById(android.R.id.content);
+      if (content == null) return;
+      ViewGroup.LayoutParams clp = content.getLayoutParams();
+      if (clp instanceof ViewGroup.MarginLayoutParams) {
+        ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) clp;
+        if (mlp.bottomMargin != bottomPx) {
+          mlp.bottomMargin = bottomPx;
+          content.setLayoutParams(mlp);
+          content.requestLayout();
+        }
+      }
+    } catch (Throwable t) {
+      Xlog.log("aaroad: cielo inset failed: " + t);
+    }
+  }
+
+  private static void watchBarMode(final Activity act, final CieloClimateBar bar, final FrameLayout.LayoutParams lp, final int normalBarH) {
     final Handler ui = new Handler(Looper.getMainLooper());
     final long[] lastMtime = new long[] {-1L};
     final String[] lastMode = new String[] {""};
@@ -133,22 +152,25 @@ final class CieloUltraHost {
         if (mt != lastMtime[0]) {
           lastMtime[0] = mt;
           Properties p = loadProps(Meter.CLUSTER_MODE_PATH);
-          String mode = p.getProperty("bar", "bar").trim().toLowerCase();
+          String mode = p.getProperty("bar", "bubbles").trim().toLowerCase();
           if (!mode.equals(lastMode[0])) {
             lastMode[0] = mode;
             activeBarMode = mode;
             if ("off".equals(mode)) {
               bar.setVisibility(View.GONE);
+              setAaBottomInset(act, 0);
             } else if ("bubbles".equals(mode)) {
               lp.height = 72;
               bar.setLayoutParams(lp);
               bar.setVisibility(View.VISIBLE);
               bar.setBubbleMode(true);
+              setAaBottomInset(act, 0);
             } else {
               lp.height = normalBarH;
               bar.setLayoutParams(lp);
               bar.setVisibility(View.VISIBLE);
               bar.setBubbleMode(false);
+              setAaBottomInset(act, normalBarH);
             }
             Xlog.log("aaroad: cielo bar mode -> " + mode);
           }
@@ -162,6 +184,7 @@ final class CieloUltraHost {
       @Override public void onViewDetachedFromWindow(View v) {
         alive[0] = false;
         ui.removeCallbacks(tick);
+        setAaBottomInset(act, 0);
         BarBan bb = barBan;
         if (bb != null) bb.release();
       }
