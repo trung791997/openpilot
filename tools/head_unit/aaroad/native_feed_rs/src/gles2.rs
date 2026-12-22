@@ -110,7 +110,7 @@ impl LineGroupConfig {
     pub fn is_valid(&self) -> bool {
         self.l_seg >= 0
             && self.l_c >= 0
-            && self.l_e >= 0
+            && self.l_e >= -1
             && self.stride >= 36
             && self.max_quads > 0
             && self.max_quads <= 16384
@@ -162,7 +162,9 @@ pub fn dispatch_line_runs<B: GlBackend>(
                 };
                 gl.vertex_attrib_pointer(cfg.l_seg as u32, 4, GL_FLOAT, 0, stride, base);
                 gl.vertex_attrib_pointer(cfg.l_c as u32, 3, GL_FLOAT, 0, stride, base + 16);
-                gl.vertex_attrib_pointer(cfg.l_e as u32, 2, GL_FLOAT, 0, stride, base + 28);
+                if cfg.l_e >= 0 {
+                    gl.vertex_attrib_pointer(cfg.l_e as u32, 2, GL_FLOAT, 0, stride, base + 28);
+                }
                 *ptr_page = page;
                 stats.ptrs = stats.ptrs.saturating_add(1);
             }
@@ -363,6 +365,8 @@ mod tests {
         assert!(!cfg.is_valid());
         cfg.stride = 36;
         cfg.l_e = -1;
+        assert!(cfg.is_valid());
+        cfg.l_e = -2;
         assert!(!cfg.is_valid());
 
         let valid = sample_cfg();

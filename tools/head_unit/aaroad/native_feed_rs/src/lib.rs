@@ -4,6 +4,7 @@ extern crate alloc;
 
 mod gles2;
 mod pose;
+mod simplify;
 mod sprt;
 mod sys;
 
@@ -12,8 +13,8 @@ use core::ptr;
 #[cfg(target_os = "android")]
 use jni_sys::jfloat;
 use jni_sys::{
-    jboolean, jbyte, jbyteArray, jclass, jdoubleArray, jfloatArray, jint, jintArray, jstring,
-    JNIEnv, JNI_ABORT, JNI_FALSE, JNI_TRUE,
+    jboolean, jbyte, jbyteArray, jclass, jdouble, jdoubleArray, jfloatArray, jint, jintArray,
+    jstring, JNIEnv, JNI_ABORT, JNI_FALSE, JNI_TRUE,
 };
 
 #[no_mangle]
@@ -225,4 +226,42 @@ pub unsafe extern "C" fn Java_com_starpilot_aaroad_NativeFeedRs_nativeDrawLineGr
     state[3] = stats.quads;
     ((**env).v1_2.SetIntArrayRegion)(env, state_out4, 0, 4, state.as_ptr());
     JNI_TRUE
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_starpilot_aaroad_NativeFeedRs_nativeSimplifyPolyline(
+    env: *mut JNIEnv,
+    _cls: jclass,
+    pts: jfloatArray,
+    n: jint,
+    tol: jdouble,
+) -> jfloatArray {
+    if pts.is_null() || n < 0 {
+        return ptr::null_mut();
+    }
+    let arr_len = ((**env).v1_2.GetArrayLength)(env, pts) as i64;
+    let need = (n as i64) * 2;
+    if need > arr_len || need > i32::MAX as i64 {
+        return ptr::null_mut();
+    }
+    let n_u = n as usize;
+    let need_i32 = need as jint;
+    let make_jfloat = |out: &[f32]| -> jfloatArray {
+        let jout = ((**env).v1_2.NewFloatArray)(env, out.len() as jint);
+        if !jout.is_null() && !out.is_empty() {
+            ((**env).v1_2.SetFloatArrayRegion)(env, jout, 0, out.len() as jint, out.as_ptr());
+        }
+        jout
+    };
+    if n_u <= 256 {
+        let mut in_buf = [0f32; 512];
+        if need_i32 > 0 {
+            ((**env).v1_2.GetFloatArrayRegion)(env, pts, 0, need_i32, in_buf.as_mut_ptr());
+        }
+        simplify::simplify_with(&in_buf[..n_u * 2], n_u, tol, make_jfloat)
+    } else {
+        let mut in_buf = alloc::vec![0f32; n_u * 2];
+        ((**env).v1_2.GetFloatArrayRegion)(env, pts, 0, need_i32, in_buf.as_mut_ptr());
+        simplify::simplify_with(&in_buf, n_u, tol, make_jfloat)
+    }
 }

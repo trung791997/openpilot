@@ -102,9 +102,20 @@ final class FreeView {
     return true;
   }
 
+  interface SimplifyOps {
+    float[] simplify(float[] p, int n, double tol);
+  }
+
+  static volatile SimplifyOps nativeOps;
+
   // Douglas-Peucker on a run of x, y pairs (n points): the points kept, in order, ends always kept.
   static float[] simplify(float[] p, int n, double tol) {
     if (n <= 2) return java.util.Arrays.copyOf(p, 2 * n);
+    SimplifyOps ops = nativeOps;
+    if (ops != null) {
+      float[] out = ops.simplify(p, n, tol);
+      if (out != null) return out;
+    }
     boolean[] keep = new boolean[n];
     keep[0] = keep[n - 1] = true;
     int[] stack = new int[2 * n];

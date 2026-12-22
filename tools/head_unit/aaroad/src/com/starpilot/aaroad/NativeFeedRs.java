@@ -203,6 +203,24 @@ final class NativeFeedRs {
     }
   }
 
+  static FreeView.SimplifyOps simplifyOps() {
+    return new FreeView.SimplifyOps() {
+      @Override
+      public float[] simplify(float[] p, int n, double tol) {
+        return simplifyPolyline(p, n, tol);
+      }
+    };
+  }
+
+  static float[] simplifyPolyline(float[] p, int n, double tol) {
+    if (!available || p == null || n < 0 || n * 2 > p.length) return null;
+    try {
+      return nativeSimplifyPolyline(p, n, tol);
+    } catch (Throwable ignored) {
+      return null;
+    }
+  }
+
   private static native String nativeProbe();
   private static native boolean nativeParsePose(byte[] data, int len, double[] out5, int[] outFlags);
   private static native byte[] nativeInflateSprt(byte[] raw, int rawLen);
@@ -213,6 +231,7 @@ final class NativeFeedRs {
       float halfWidth, float r, float g, float b, float a,
       int[] rStart, int[] rLen, int runFrom, int runTo,
       int[] stateOut4);
+  private static native float[] nativeSimplifyPolyline(float[] p, int n, double tol);
 
   private NativeFeedRs() {}
 }

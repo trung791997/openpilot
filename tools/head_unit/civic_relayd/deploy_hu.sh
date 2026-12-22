@@ -5,14 +5,22 @@ cd "$(dirname "$0")"
 ADB="${ADB:-$HOME/Library/Android/sdk/platform-tools/adb}"
 SERIAL=""
 TUNE_HU=0
+PERF_HU=0
 for arg in "$@"; do
   case "$arg" in
     --tune-hu) TUNE_HU=1 ;;
+    --perf) PERF_HU=1 ;;
     *) SERIAL="$arg" ;;
   esac
 done
 ADB_ARGS=()
 [ -n "$SERIAL" ] && ADB_ARGS=(-s "$SERIAL")
+
+if [ "$PERF_HU" = "1" ]; then
+  echo "=== Capturing aaroad GL parts & GC profiler lines from Civic HU ==="
+  "$ADB" "${ADB_ARGS[@]}" logcat -d | grep -E "aaroad: (gl parts|gpu roads|opaque GL|FreeView|GlCull)" | tail -n 25 || true
+  exit 0
+fi
 
 if [ ! -x out/civic-relayd-armv7 ]; then
   ./build.sh

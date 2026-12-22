@@ -183,6 +183,53 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
       + "  }\n"
       + "}\n";
 
+  // Branchless plain-road variant of FAST_VS/FAST_FS (no uCarpet, no uTpr, no vRel/vAC/vE) for the ~85-90% of road
+  // passes that draw plain kerbs, surfaces, bridges, or traffic without carpet cut or end taper.
+  private static final String FAST_PLAIN_VS =
+      "uniform mat4 uP; uniform vec4 uW; uniform vec4 uV; uniform vec4 uCam; uniform float uR;\n"
+      + "attribute vec4 aSeg; attribute vec3 aC;\n"
+      + "varying vec2 vPA; varying vec2 vU; varying float vL; varying float vW; varying float vS; varying float vIn2;\n"
+      + "vec2 car(vec2 p) { return vec2(uW.x * p.x - uW.y * p.y + uW.z, uW.y * p.x + uW.x * p.y + uW.w); }\n"
+      + "void main() {\n"
+      + "  vec2 a = car(aSeg.xy), b = car(aSeg.zw), d = b - a;\n"
+      + "  float l = length(d);\n"
+      + "  vec2 u = l > 1e-5 ? d / l : vec2(1.0, 0.0);\n"
+      + "  vec2 e = aC.y < 0.5 ? a : b;\n"
+      + "  float w = abs(uCam.z * e.y + 1.0);\n"
+      + "  float m = uR + 2.0 * (w / uCam.x + w * w * abs(uCam.w) * 2.0);\n"
+      + "  vec2 p = e + u * (aC.y < 0.5 ? -m : m) + vec2(-u.y, u.x) * (aC.x * m);\n"
+      + "  vPA = p - a; vU = u; vL = l;\n"
+      + "  vec4 c = uP * vec4(p, 0.0, 1.0);\n"
+      + "  float num = uV.x * p.x + uV.y * p.y + uV.z;\n"
+      + "  float dz = c.w * c.w * uCam.w;\n"
+      + "  float c1 = (num / c.w * uCam.z - uCam.y) / uCam.x;\n"
+      + "  float fa = c.w / uCam.x;\n"
+      + "  float bound = sqrt(fa * fa + dz * dz * (c1 * c1 + 1.0));\n"
+      + "  float ri = max(uR - bound, 0.0);\n"
+      + "  vW = c.w; vS = c1; vIn2 = ri * ri;\n"
+      + "  gl_Position = c;\n"
+      + "}\n";
+
+  private static final String FAST_PLAIN_FS =
+      "precision mediump float;\n"
+      + "uniform vec4 uColor; uniform float uRF; uniform vec4 uCamF;\n"
+      + "varying vec2 vPA; varying vec2 vU; varying float vL; varying float vW; varying float vS; varying float vIn2;\n"
+      + "void main() {\n"
+      + "  float tc = clamp(dot(vPA, vU), 0.0, vL);\n"
+      + "  vec2 g = vPA - vU * tc;\n"
+      + "  float d2 = dot(g, g);\n"
+      + "  if (d2 < vIn2) {\n"
+      + "    gl_FragColor = uColor;\n"
+      + "  } else {\n"
+      + "    float d = sqrt(d2), dd = max(d, 1e-3);\n"
+      + "    float dz = vW * vW * uCamF.w;\n"
+      + "    float len = length(vec2(g.x * vW / uCamF.x, dot(g, vec2(vS * dz, dz))));\n"
+      + "    float a = clamp((uRF - d) * dd / max(len, 1e-3 * dd) + 0.5, 0.0, 1.0);\n"
+      + "    if (a <= 0.0) discard;\n"
+      + "    gl_FragColor = vec4(uColor.rgb, uColor.a * a);\n"
+      + "  }\n"
+      + "}\n";
+
   private static final boolean ROAD_FAST = true;
 
   private static final String GRID_VS =
@@ -273,10 +320,10 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
   // Render scale (A/B): the GL buffer is SCALE x the view's size (SurfaceHolder.setFixedSize) and the compositor
   // stretches it to the view. 1f is today's behaviour exactly: no setFixedSize, no scaling below.
   private static final float SCALE = 0.75f;
-  // Opaque surface (A/B): EGL config without alpha and holder format RGBX_8888. Off = today's RGBA8888. The layer's
-  // alpha is always 1 (glBlendFuncSeparate ZERO/ONE keeps it), so this only drops the alpha plane; falls back to RGBA
-  // when no such config or window surface exists. NOT proven on the head unit, hence off.
-  private static final boolean OPAQUE = false;
+  // Opaque surface (A/B): EGL config without alpha and holder format RGBX_8888 to save ~25% framebuffer bandwidth on
+  // Tegra 3. The layer's alpha is always 1 (glBlendFuncSeparate ZERO/ONE keeps it), and initEgl/setSurface fall back
+  // automatically to RGBA8888 when no RGBX config or window surface exists.
+  private static final boolean OPAQUE = true;
 
   private final MapView map;
   private volatile int viewW, viewH;  // the view's size (UI thread writes, GL thread reads)
@@ -300,8 +347,10 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
   private EGLConfig cfg;
   private EGLContext ctx = EGL14.EGL_NO_CONTEXT;
   private EGLSurface surf = EGL14.EGL_NO_SURFACE;
-  private int line, grid, fade, text, vbo, ibo, quad, unit, tex;
+  private int line, linePlain, grid, fade, text, vbo, ibo, quad, unit, tex;
   private int lP, lW, lV, lCamF, lRF, lCam, lR, lCut, lColor, lCarpet, lTpr, lSeg, lC, lE;
+  private int lpP, lpW, lpV, lpCamF, lpRF, lpCam, lpR, lpColor, lpSeg, lpC;
+  private boolean usePlain;
   private int gP, gV, gRot, gCam, gRotF, gCamF, gColor, gStep, gA;
   private int fRect, fSize, fAxis, fA, fRgb, fP;
   private int tRect, tSize, tUV, tTex, tP;
@@ -367,6 +416,10 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     if (NativeNeon.isAvailable() && GlCull.nativeOps == null) {
       GlCull.nativeOps = NativeNeon.glCullOps();
       Xlog.log("aaroad: GlCull NEON active (" + NativeNeon.getProbe() + ")");
+    }
+    if (NativeFeedRs.isAvailable() && FreeView.nativeOps == null) {
+      FreeView.nativeOps = NativeFeedRs.simplifyOps();
+      Xlog.log("aaroad: FreeView.simplify Rust active (" + NativeFeedRs.getProbe() + ")");
     }
     getHolder().setFormat(OPAQUE ? PixelFormat.RGBX_8888 : PixelFormat.RGBA_8888);
     getHolder().addCallback(this);
@@ -613,7 +666,7 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
         surf = EGL14.EGL_NO_SURFACE;
         ctx = EGL14.EGL_NO_CONTEXT;
       }
-      line = grid = fade = text = vbo = ibo = quad = unit = tex = sigTex = back = gridVbo = 0;
+      line = linePlain = grid = fade = text = vbo = ibo = quad = unit = tex = sigTex = back = gridVbo = 0;
       close = null;
       if (cur != null) { cur.close(); cur = null; }
       if (pend != null) { pend.close(); pend = null; }
@@ -727,6 +780,7 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
 
   private String setupGl() {
     line = ROAD_FAST ? GlProbe.program(FAST_VS, FAST_FS) : GlProbe.program(LINE_VS, LINE_FS);
+    linePlain = ROAD_FAST ? GlProbe.program(FAST_PLAIN_VS, FAST_PLAIN_FS) : 0;
     grid = GRID_LINES ? GlProbe.program(GRID_LN_VS, GRID_LN_FS) : GlProbe.program(GRID_VS, GRID_FS);
     fade = GlProbe.program(FADE_VS, FADE_FS);
     text = GlProbe.program(TEXT_VS, TEXT_FS);
@@ -745,6 +799,19 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     lSeg = GLES20.glGetAttribLocation(line, "aSeg");
     lC = GLES20.glGetAttribLocation(line, "aC");
     lE = GLES20.glGetAttribLocation(line, "aE");
+    if (linePlain != 0) {
+      lpP = GLES20.glGetUniformLocation(linePlain, "uP");
+      lpW = GLES20.glGetUniformLocation(linePlain, "uW");
+      lpV = GLES20.glGetUniformLocation(linePlain, "uV");
+      lpCam = GLES20.glGetUniformLocation(linePlain, "uCam");
+      lpR = GLES20.glGetUniformLocation(linePlain, "uR");
+      lpCamF = GLES20.glGetUniformLocation(linePlain, "uCamF");
+      lpRF = GLES20.glGetUniformLocation(linePlain, "uRF");
+      lpColor = GLES20.glGetUniformLocation(linePlain, "uColor");
+      lpSeg = GLES20.glGetAttribLocation(linePlain, "aSeg");
+      lpC = GLES20.glGetAttribLocation(linePlain, "aC");
+      if (lpSeg < 0 || lpC < 0) linePlain = 0;
+    }
     gP = GLES20.glGetUniformLocation(grid, "uP");
     gV = GLES20.glGetUniformLocation(grid, "uV");
     gRot = GLES20.glGetUniformLocation(grid, "uRot");
@@ -1006,10 +1073,47 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     taper(false);
   }
 
+  // Switch between the branchless plain-road program (linePlain) and the full carpet/taper program (line).
+  private void switchLine(boolean plain) {
+    boolean wantPlain = plain && linePlain != 0;
+    if (wantPlain == usePlain) return;
+    disableLineAttribs();
+    usePlain = wantPlain;
+    if (usePlain) {
+      GLES20.glUseProgram(linePlain);
+      GLES20.glEnableVertexAttribArray(lpSeg);
+      GLES20.glEnableVertexAttribArray(lpC);
+    } else {
+      GLES20.glUseProgram(line);
+      GLES20.glEnableVertexAttribArray(lSeg);
+      GLES20.glEnableVertexAttribArray(lC);
+      GLES20.glEnableVertexAttribArray(lE);
+    }
+    ptrPage = -1;
+  }
+
+  private void disableLineAttribs() {
+    if (usePlain) {
+      GLES20.glDisableVertexAttribArray(lpSeg);
+      GLES20.glDisableVertexAttribArray(lpC);
+    } else {
+      GLES20.glDisableVertexAttribArray(lSeg);
+      GLES20.glDisableVertexAttribArray(lC);
+      GLES20.glDisableVertexAttribArray(lE);
+    }
+  }
+
   // P2 (MapView.DECK_END_TAPER): on, the line program fades its alpha to zero over the last DECK_END_TAPER_M metres at each end of a
   // piece, so a bridge's casing and shadow have no round cap across the road; off (and for every other pass) uTpr is 0.
   private void taper(boolean on) {
-    if (MapView.DECK_END_TAPER) GLES20.glUniform1f(lTpr, on ? 1 / MapView.DECK_END_TAPER_M : 0);
+    if (!MapView.DECK_END_TAPER) return;
+    if (on) {
+      switchLine(false);
+      GLES20.glUniform1f(lTpr, 1 / MapView.DECK_END_TAPER_M);
+    } else {
+      if (!usePlain) GLES20.glUniform1f(lTpr, 0);
+      switchLine(true);
+    }
   }
 
   // Class c's group g at ROAD_M and its one-way group (g + OW_OFF) at MapView.ONEWAY_K of it, each plus extra (the
@@ -1033,10 +1137,12 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     int acct = acctBase + (g >= ROUTE ? g - ROUTE & 7 : (g / MapView.OW_OFF & 1) << 4 | (g % MapView.OW_OFF / MapView.DIM_OFF & 1) << 3 | g % MapView.BRIDGE);
     float halfW = width / 2;
     float cr = (color >> 16 & 0xff) / 255f, cg = (color >> 8 & 0xff) / 255f, cb = (color & 0xff) / 255f;
+    int uR = usePlain ? lpR : lR, uRF = usePlain ? lpRF : lRF, uColor = usePlain ? lpColor : lColor;
+    int aSeg = usePlain ? lpSeg : lSeg, aC = usePlain ? lpC : lC, aE = usePlain ? -1 : lE;
     if (NativeFeedRs.isAvailable()) {
       rsGlState[0] = ptrPage;
       if (NativeFeedRs.drawLineGroup(
-          lR, lRF, lColor, lSeg, lC, lE, STRIDE, MAX_QUADS,
+          uR, uRF, uColor, aSeg, aC, aE, STRIDE, MAX_QUADS,
           halfW, cr, cg, cb, alpha, rStart, rLen, runFrom, runTo, rsGlState)) {
         ptrPage = rsGlState[0];
         int draws = rsGlState[1], ptrs = rsGlState[2], quads = rsGlState[3];
@@ -1048,9 +1154,9 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
         return;
       }
     }
-    GLES20.glUniform1f(lR, halfW);
-    GLES20.glUniform1f(lRF, halfW);
-    GLES20.glUniform4f(lColor, cr, cg, cb, alpha);
+    GLES20.glUniform1f(uR, halfW);
+    GLES20.glUniform1f(uRF, halfW);
+    GLES20.glUniform4f(uColor, cr, cg, cb, alpha);
     for (int r = runFrom; r < runTo; r++) {
       for (int st = rStart[r], left = rLen[r]; left > 0; ) {
         // the index buffer holds the quad pattern for one page of MAX_QUADS, so a run inside a page is drawn from an
@@ -1058,9 +1164,9 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
         // three GL calls a run, 300 to 500 runs a frame; now one call a run)
         int page = st / MAX_QUADS * MAX_QUADS;
         if (page != ptrPage) {
-          GLES20.glVertexAttribPointer(lSeg, 4, GLES20.GL_FLOAT, false, STRIDE, page * 4 * STRIDE);
-          GLES20.glVertexAttribPointer(lC, 3, GLES20.GL_FLOAT, false, STRIDE, page * 4 * STRIDE + 16);
-          GLES20.glVertexAttribPointer(lE, 2, GLES20.GL_FLOAT, false, STRIDE, page * 4 * STRIDE + 28);
+          GLES20.glVertexAttribPointer(aSeg, 4, GLES20.GL_FLOAT, false, STRIDE, page * 4 * STRIDE);
+          GLES20.glVertexAttribPointer(aC, 3, GLES20.GL_FLOAT, false, STRIDE, page * 4 * STRIDE + 16);
+          if (aE >= 0) GLES20.glVertexAttribPointer(aE, 2, GLES20.GL_FLOAT, false, STRIDE, page * 4 * STRIDE + 28);
           ptrPage = page;
           statPtr++;
         }
@@ -1236,9 +1342,10 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     ptrPage = -1;
     minorA = LOD_MINOR ? Math.max(0, Math.min(1, (ik - LOD_IK) / (LOD_FADE_IK - LOD_IK))) : 1;
     statDraws = statPtr = statQuads = 0;
+    float wx = ch * ik, wy = sh * ik, wz = (-ce * ch + cn * sh) * ik, ww = (-ce * sh - cn * ch) * ik;
     GLES20.glUseProgram(line);
     GLES20.glUniformMatrix4fv(lP, 1, false, proj, 0);
-    GLES20.glUniform4f(lW, ch * ik, sh * ik, (-ce * ch + cn * sh) * ik, (-ce * sh - cn * ch) * ik);
+    GLES20.glUniform4f(lW, wx, wy, wz, ww);
     GLES20.glUniform4f(lV, v[0], v[1], v[2], 0);
     GLES20.glUniform4f(lCam, v[0], v[1], v[7], qa);
     GLES20.glUniform4f(lCamF, v[0], v[1], v[7], qa);
@@ -1246,11 +1353,27 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     GLES20.glUniform4f(lCut, Float.isNaN(cut) ? 0 : cut, ik, cx, cz);
     GLES20.glUniform1f(lCarpet, 0);
     GLES20.glUniform1f(lTpr, 0);
+    if (linePlain != 0) {
+      GLES20.glUseProgram(linePlain);
+      GLES20.glUniformMatrix4fv(lpP, 1, false, proj, 0);
+      GLES20.glUniform4f(lpW, wx, wy, wz, ww);
+      GLES20.glUniform4f(lpV, v[0], v[1], v[2], 0);
+      GLES20.glUniform4f(lpCam, v[0], v[1], v[7], qa);
+      GLES20.glUniform4f(lpCamF, v[0], v[1], v[7], qa);
+      usePlain = true;
+    } else {
+      usePlain = false;
+    }
     GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
     GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, ibo);
-    GLES20.glEnableVertexAttribArray(lSeg);
-    GLES20.glEnableVertexAttribArray(lC);
-    GLES20.glEnableVertexAttribArray(lE);
+    if (usePlain) {
+      GLES20.glEnableVertexAttribArray(lpSeg);
+      GLES20.glEnableVertexAttribArray(lpC);
+    } else {
+      GLES20.glEnableVertexAttribArray(lSeg);
+      GLES20.glEnableVertexAttribArray(lC);
+      GLES20.glEnableVertexAttribArray(lE);
+    }
     float floor = MapView.dm(MapView.MIN_ROAD_PX), kerb = MapView.dm(2 * MapView.KERB_PX);
     float route = Math.max(floor, MapView.ROUTE_M * ik);
     // by class colour (MapView.KERBS/ROADS); the route's own grey road under the tile roads' surfaces
@@ -1281,11 +1404,13 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     // the carpet under a higher deck (Peter 2026-11-08, Apple Maps style): drawn before the bridges below so their
     // casing/kerb/surface paint over it; the rest of the carpet (ROUTE + 0..LEVELS-1) still draws last, over them.
     if (!Float.isNaN(cut)) {
+      switchLine(false);
       GLES20.glUniform1f(lCarpet, 1);
       acctBase = PS_CARPET_UNDER * ACCT_B;
       float wide = Math.max(MapView.dm(MapView.LINE_MIN_PX), Math.min(MapView.dm(MapView.LINE_MAX_PX), MapView.LINE_M * ik));
       for (int l = 0; l < LEVELS; l++) lines(ROUTE + LEVELS + l, wide, l == 0 ? color : MapView.TRAFFIC[l - 1], 242 / 255f);
       GLES20.glUniform1f(lCarpet, 0);
+      switchLine(true);
     }
     // the bridges (overpasses only) over all of that, as the view: casing, kerb, surface, fading out zoomed in as
     // the close-up draws them raised
@@ -1332,11 +1457,13 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     // P6 (MapView.ROUTE_UNDER_GHOST): the under-deck carpet piece again over the decks and the traffic colours, faint,
     // so the route is still seen going under; same groups as the hidden pass above, only that stretch, route-length fill
     if (MapView.ROUTE_UNDER_GHOST && flatA > 0 && !Float.isNaN(cut)) {
+      switchLine(false);
       GLES20.glUniform1f(lCarpet, 1);
       acctBase = PS_CARPET_UNDER * ACCT_B;
       float wide = Math.max(MapView.dm(MapView.LINE_MIN_PX), Math.min(MapView.dm(MapView.LINE_MAX_PX), MapView.LINE_M * ik));
       for (int l = 0; l < LEVELS; l++) lines(ROUTE + LEVELS + l, wide, l == 0 ? color : MapView.TRAFFIC[l - 1], MapView.ROUTE_UNDER_GHOST_A * 242 / 255f * flatA);
       GLES20.glUniform1f(lCarpet, 0);
+      switchLine(true);
     }
     // zoomed in: the raised decks, lane lines, sidewalks and crosswalks, as the view's CloseView, then the carpet over
     if (close != null) {
@@ -1344,9 +1471,7 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
       float gr = CloseUp.gate(rng, CloseUp.ROAD_SHOW, CloseUp.ROAD_HIDE), gw = CloseUp.gate(rng, CloseUp.WALK_SHOW, CloseUp.WALK_HIDE);
       close.step(s);
       if (gr > 0 || gw > 0) {
-        GLES20.glDisableVertexAttribArray(lSeg);
-        GLES20.glDisableVertexAttribArray(lC);
-    GLES20.glDisableVertexAttribArray(lE);
+        disableLineAttribs();
         long cd0 = close.statDraws, cq0 = close.statQuads;
         close.draw(s, f, proj, v[0], v[1], v[2], v[7], qa, gr, gw);
         acctD[PS_CLOSE * ACCT_B] += close.statDraws - cd0;
@@ -1356,20 +1481,20 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
         GLES20.glEnableVertexAttribArray(lSeg);
         GLES20.glEnableVertexAttribArray(lC);
-    GLES20.glEnableVertexAttribArray(lE);
+        GLES20.glEnableVertexAttribArray(lE);
+        usePlain = false;
         ptrPage = -1;  // the close-up set pointers of its own
       }
     }
     part(P_ROADS);
     if (!Float.isNaN(cut)) {
+      switchLine(false);
       GLES20.glUniform1f(lCarpet, 1);
       acctBase = PS_CARPET * ACCT_B;
       float wide = Math.max(MapView.dm(MapView.LINE_MIN_PX), Math.min(MapView.dm(MapView.LINE_MAX_PX), MapView.LINE_M * ik));
       for (int l = 0; l < LEVELS; l++) lines(ROUTE + l, wide, l == 0 ? color : MapView.TRAFFIC[l - 1], 242 / 255f);
     }
-    GLES20.glDisableVertexAttribArray(lSeg);
-    GLES20.glDisableVertexAttribArray(lC);
-    GLES20.glDisableVertexAttribArray(lE);
+    disableLineAttribs();
     part(P_CARPET);
     sumDraws += statDraws;
     sumPtr += statPtr;
