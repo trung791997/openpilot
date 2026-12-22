@@ -16,7 +16,7 @@ mkdir -p ../native/libs/armeabi-v7a ../native/libs/arm64-v8a
 
 echo "=== Building Rust no_std cdylib: armv7-linux-androideabi (API 17 ABI gate) ==="
 CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$CC_ARM32" \
-RUSTFLAGS="-C force-unwind-tables=no -C link-arg=-Wl,--hash-style=sysv -C link-arg=-Wl,--pack-dyn-relocs=none -C link-arg=-Wl,--no-rosegment -C link-arg=-Wl,-z,noexecstack -C link-arg=-Wl,-soname,libaaroad_feed_rs.so -C link-arg=-Wl,--no-as-needed -C link-arg=-lc -C link-arg=-Wl,--as-needed -C link-arg=-U_FORTIFY_SOURCE -C link-arg=-D_FORTIFY_SOURCE=0 -C link-arg=-fno-stack-protector" \
+RUSTFLAGS="-C target-cpu=cortex-a9 -C force-unwind-tables=no -C link-arg=-Wl,--hash-style=sysv -C link-arg=-Wl,--pack-dyn-relocs=none -C link-arg=-Wl,--no-rosegment -C link-arg=-Wl,-z,noexecstack -C link-arg=-Wl,-soname,libaaroad_feed_rs.so -C link-arg=-Wl,--no-as-needed -C link-arg=-lc -C link-arg=-Wl,--as-needed -C link-arg=-U_FORTIFY_SOURCE -C link-arg=-D_FORTIFY_SOURCE=0 -C link-arg=-fno-stack-protector" \
   cargo build --release --target armv7-linux-androideabi
 cp target/armv7-linux-androideabi/release/libaaroad_feed_rs.so ../native/libs/armeabi-v7a/libaaroad_feed_rs.so
 

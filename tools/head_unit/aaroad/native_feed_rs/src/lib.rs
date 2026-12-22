@@ -6,10 +6,11 @@ mod pose;
 mod sprt;
 mod sys;
 
+use core::ffi::c_void;
 use core::ptr;
 use jni_sys::{
     jboolean, jbyte, jbyteArray, jclass, jdoubleArray, jfloatArray, jint, jintArray, jstring,
-    JNIEnv, JNI_FALSE, JNI_TRUE,
+    JNIEnv, JNI_ABORT, JNI_FALSE, JNI_TRUE,
 };
 
 #[no_mangle]
@@ -71,9 +72,16 @@ pub unsafe extern "C" fn Java_com_starpilot_aaroad_NativeFeedRs_nativeInflateSpr
     if raw_len > arr_len {
         return ptr::null_mut();
     }
-    let mut in_buf = alloc::vec![0u8; raw_len as usize];
-    ((**env).v1_2.GetByteArrayRegion)(env, raw, 0, raw_len, in_buf.as_mut_ptr() as *mut jbyte);
-    let Some(out) = sprt::inflate_sprt(&in_buf) else {
+    // Zero-copy read via GetPrimitiveArrayCritical; release BEFORE any JNI allocation (NewByteArray).
+    let raw_ptr = ((**env).v1_2.GetPrimitiveArrayCritical)(env, raw, ptr::null_mut());
+    if raw_ptr.is_null() {
+        return ptr::null_mut();
+    }
+    let in_slice = core::slice::from_raw_parts(raw_ptr as *const u8, raw_len as usize);
+    let inflated = sprt::inflate_sprt(in_slice);
+    ((**env).v1_2.ReleasePrimitiveArrayCritical)(env, raw, raw_ptr, JNI_ABORT);
+
+    let Some(out) = inflated else {
         return ptr::null_mut();
     };
     if out.len() > i32::MAX as usize {
@@ -108,20 +116,24 @@ pub unsafe extern "C" fn Java_com_starpilot_aaroad_NativeFeedRs_nativeUnpackDelt
     if need_bytes > body_len || out_len < (count as i64) * 2 {
         return JNI_FALSE;
     }
-    const CHUNK_PAIRS: usize = 512;
-    let mut in_chunk = [0u8; CHUNK_PAIRS * 8];
-    let mut out_chunk = [0f32; CHUNK_PAIRS * 2];
+    let src_ptr = ((**env).v1_2.GetPrimitiveArrayCritical)(env, body, ptr::null_mut());
+    if src_ptr.is_null() {
+        return JNI_FALSE;
+    }
+    let dst_ptr = ((**env).v1_2.GetPrimitiveArrayCritical)(env, out_pts, ptr::null_mut());
+    if dst_ptr.is_null() {
+        ((**env).v1_2.ReleasePrimitiveArrayCritical)(env, body, src_ptr, JNI_ABORT);
+        return JNI_FALSE;
+    }
+    let src_slice = core::slice::from_raw_parts(
+        (src_ptr as *const u8).add(offset as usize),
+        (count as usize) * 8,
+    );
+    let dst_slice = core::slice::from_raw_parts_mut(dst_ptr as *mut f32, (count as usize) * 2);
     let mut ax = 0i32;
     let mut ay = 0i32;
-    let mut done = 0i32;
-    while done < count {
-        let n = (count - done).min(CHUNK_PAIRS as jint);
-        let src_off = offset + done * 8;
-        let n_bytes = n * 8;
-        ((**env).v1_2.GetByteArrayRegion)(env, body, src_off, n_bytes, in_chunk.as_mut_ptr() as *mut jbyte);
-        sprt::unpack_delta_chunk(&in_chunk[..n_bytes as usize], &mut ax, &mut ay, &mut out_chunk[..(n * 2) as usize]);
-        ((**env).v1_2.SetFloatArrayRegion)(env, out_pts, done * 2, n * 2, out_chunk.as_ptr());
-        done += n;
-    }
+    sprt::unpack_delta_chunk(src_slice, &mut ax, &mut ay, dst_slice);
+    ((**env).v1_2.ReleasePrimitiveArrayCritical)(env, out_pts, dst_ptr as *mut c_void, 0);
+    ((**env).v1_2.ReleasePrimitiveArrayCritical)(env, body, src_ptr, JNI_ABORT);
     JNI_TRUE
 }

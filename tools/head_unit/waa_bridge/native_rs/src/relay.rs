@@ -1,5 +1,4 @@
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::mem;
@@ -186,12 +185,19 @@ impl DirState {
             to_fd,
             pipe,
             p_bytes: 0,
-            buf: vec![0u8; RELAY_BUF_SIZE],
+            buf: Vec::new(),
             off: 0,
             len: 0,
             eof_in: false,
             closed_out: false,
             is_up,
+        }
+    }
+
+    #[inline]
+    fn ensure_buf(&mut self) {
+        if self.buf.is_empty() {
+            self.buf.resize(RELAY_BUF_SIZE, 0);
         }
     }
 
@@ -234,6 +240,7 @@ impl DirState {
     }
 
     fn pump_buf(&mut self, srv: &WaaRelayServer) -> Step {
+        self.ensure_buf();
         match self.flush_buf(srv) {
             Step::Ok => {}
             other => return other,
@@ -245,7 +252,7 @@ impl DirState {
             }
             return Step::Ok;
         }
-        for _ in 0..4 {
+        for _ in 0..16 {
             let r = unsafe {
                 sys::recv(self.from_fd, self.buf.as_mut_ptr() as *mut c_void, self.buf.len(), 0)
             };
@@ -308,30 +315,32 @@ impl DirState {
             }
             return Step::Ok;
         }
-        for _ in 0..4 {
+        for _ in 0..16 {
             let r = unsafe {
                 sys::splice(self.from_fd, core::ptr::null_mut(), pw, core::ptr::null_mut(), RELAY_BUF_SIZE, flags)
             };
             if r > 0 {
                 self.p_bytes += r as usize;
                 srv.splice_used.store(true, Ordering::Relaxed);
-                let w = unsafe {
-                    sys::splice(pr, core::ptr::null_mut(), self.to_fd, core::ptr::null_mut(), self.p_bytes, flags)
-                };
-                if w > 0 {
-                    self.p_bytes -= w as usize;
-                    self.add_bytes(srv, w as i64);
-                } else if w < 0 {
-                    let e = sys::errno();
-                    if e == sys::EAGAIN || e == sys::EWOULDBLOCK {
-                        return Step::Blocked;
+                while self.p_bytes > 0 {
+                    let w = unsafe {
+                        sys::splice(pr, core::ptr::null_mut(), self.to_fd, core::ptr::null_mut(), self.p_bytes, flags)
+                    };
+                    if w > 0 {
+                        self.p_bytes -= w as usize;
+                        self.add_bytes(srv, w as i64);
+                    } else if w < 0 {
+                        let e = sys::errno();
+                        if e == sys::EAGAIN || e == sys::EWOULDBLOCK {
+                            return Step::Blocked;
+                        }
+                        if e == sys::EINVAL || e == sys::ENOSYS || e == sys::EOPNOTSUPP {
+                            return Step::DisableSplice;
+                        }
+                        return Step::Closed;
+                    } else {
+                        return Step::Closed;
                     }
-                    if e == sys::EINVAL || e == sys::ENOSYS || e == sys::EOPNOTSUPP {
-                        return Step::DisableSplice;
-                    }
-                    return Step::Closed;
-                } else {
-                    return Step::Closed;
                 }
             } else if r == 0 {
                 self.eof_in = true;
@@ -360,6 +369,7 @@ impl DirState {
     }
 
     fn drain_pipe_to_buf(&mut self, srv: &WaaRelayServer) -> bool {
+        self.ensure_buf();
         let pr = match self.pipe.as_ref() {
             Some((r, _)) => r.raw(),
             None => return true,
