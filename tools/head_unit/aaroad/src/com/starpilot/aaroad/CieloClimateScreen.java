@@ -43,7 +43,7 @@ final class CieloClimateScreen extends View {
   private static final int INPUT_AC_ON = 1;
   private static final int INPUT_AC_OFF = 2;
 
-  private static final long POLL_MS = 850L;
+  private static final long POLL_MS = 150L;
   private static final long PENDING_HOLD_MS = 3500L;
   private static final long THEME_ANIM_MS = 260L;
   private static final long VOL_HOLD_MS = 2500L;
@@ -189,10 +189,18 @@ final class CieloClimateScreen extends View {
         synchronized (state) {
           state.connected = true;
           state.powerOn = true;
-          float df = HeaderEvent.degrees(driver);
-          if (!Float.isNaN(df)) {
-            if (df <= 40f) { state.celsius = true; state.tempHalfC = Math.round(df * 2f); }
-            else { state.celsius = false; state.tempF = Math.round(df); }
+          if ("LO".equalsIgnoreCase(driver)) {
+            state.tempF = 57;
+            state.tempHalfC = 30;
+          } else if ("HI".equalsIgnoreCase(driver)) {
+            state.tempF = 87;
+            state.tempHalfC = 64;
+          } else {
+            float df = HeaderEvent.degrees(driver);
+            if (!Float.isNaN(df)) {
+              if (df <= 40f) { state.celsius = true; state.tempHalfC = Math.round(df * 2f); }
+              else { state.celsius = false; state.tempF = Math.round(df); }
+            }
           }
         }
         tempPulseUntilMs = SystemClock.uptimeMillis() + TEMP_PULSE_MS;
@@ -331,9 +339,13 @@ final class CieloClimateScreen extends View {
         state.powerOn = (fan > 0 || temp > 0 || ac > 0 || auto > 0);
         state.celsius = (step == 1);
         if (state.celsius) {
-          if (temp >= 30 && temp <= 64) state.tempHalfC = temp;
+          if (temp == 1) state.tempHalfC = 30;
+          else if (temp == 2) state.tempHalfC = 64;
+          else if (temp >= 30 && temp <= 64) state.tempHalfC = temp;
         } else {
-          if (temp > 2) state.tempF = temp + 26;
+          if (temp == 1) state.tempF = 57;
+          else if (temp == 2) state.tempF = 87;
+          else if (temp > 2) state.tempF = temp + 26;
         }
         state.fan = Math.max(0, Math.min(7, fan));
         state.ac = (ac == 2);
@@ -602,6 +614,8 @@ final class CieloClimateScreen extends View {
     if (!s.connected && !demoMode) return "--";
     if (!s.powerOn) return "Off";
     if (s.celsius) {
+      if (s.tempHalfC <= 30) return "LO";
+      if (s.tempHalfC >= 64) return "HI";
       int whole = s.tempHalfC / 2;
       return (s.tempHalfC % 2 == 0) ? (whole + "°") : (whole + ".5°");
     }

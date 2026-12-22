@@ -477,6 +477,7 @@ final class MapView extends View {
 
   MapView(Context context, ViewGroup navi, String pkg) {
     super(context);
+    NativeFeedRs.ensureLoaded(context);
     this.navi = navi;
     this.pkg = pkg;
     // the SD card first; the meter process's own files dir when it may not write there, then its cache dir. Each

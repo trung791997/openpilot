@@ -51,6 +51,8 @@ final class ClusterStreamView extends FrameLayout {
   private final AtomicInteger pendingPackets = new AtomicInteger(0);
 
   // Owned exclusively by codecThread (no cross-thread MediaCodec access).
+  private long nativeH264;
+  private boolean nativeFirstFrameLogged;
   private MediaCodec decoder;
   private ByteBuffer[] inputBuffers;
   private ByteBuffer[] outputBuffers;
@@ -81,7 +83,7 @@ final class ClusterStreamView extends FrameLayout {
   private final Runnable drainTick = new Runnable() {
     @Override
     public void run() {
-      if (decoder == null) return;
+      if (nativeH264 != 0L || decoder == null) return;
       if (drainOutputsOnCodecThread() > 0) {
         idleDrainTicks = 0;
         codecHandler.postDelayed(this, 4);
@@ -116,6 +118,7 @@ final class ClusterStreamView extends FrameLayout {
     super(ctx);
     setBackgroundColor(Color.BLACK);
     setVisibility(View.GONE);
+    NativeNeon.ensureLoaded(ctx);
 
     codecThread = new HandlerThread("cstream-codec");
     codecThread.setDaemon(true);
@@ -302,9 +305,38 @@ final class ClusterStreamView extends FrameLayout {
     return false;
   }
 
+  private static boolean containsNalType(byte[] d, int len, int target) {
+    int i = 0;
+    while (i < len - 4) {
+      int sc = startCodeLen(d, i, len);
+      if (sc > 0) {
+        if ((d[i + sc] & 0x1F) == target) return true;
+        i += sc;
+      } else {
+        i++;
+      }
+    }
+    return false;
+  }
+
   private void handleH264PacketOnCodecThread(byte[] data, int len) {
     extractSpsPps(data, len);
     boolean configOnly = isConfigOnly(data, len);
+
+    if (nativeH264 != 0L) {
+      int rc = NativeNeon.h264Decode(nativeH264, data, len);
+      if (rc > 0) {
+        renderedFrames++;
+        if (!nativeFirstFrameLogged) {
+          nativeFirstFrameLogged = true;
+          Xlog.log("aaroad: cstream NEON H264 first frame uploaded directly to GPU!");
+        }
+        glView.setNativeFrameReady(nativeH264);
+      } else if (rc < 0 && !configOnly) {
+        Xlog.log("aaroad: cstream NEON H264 decode rc=" + rc);
+      }
+      return;
+    }
 
     if (decoder != null && cachedSps != null && cachedPps != null
         && (!java.util.Arrays.equals(cachedSps, activeSps) || !java.util.Arrays.equals(cachedPps, activePps))) {
@@ -312,9 +344,30 @@ final class ClusterStreamView extends FrameLayout {
       releaseDecoderOnCodecThread();
     }
 
-    if (decoder == null) {
+    if (decoder == null && nativeH264 == 0L) {
       if (cachedSps == null || cachedPps == null) return;
       if (!initDecoderOnCodecThread()) return;
+      if (nativeH264 != 0L) {
+        // Feed cached SPS/PPS only when not already present in the first packet.
+        if (!containsNalType(data, len, 7) && cachedSps != null) {
+          NativeNeon.h264Decode(nativeH264, cachedSps, cachedSps.length);
+        }
+        if (!containsNalType(data, len, 8) && cachedPps != null) {
+          NativeNeon.h264Decode(nativeH264, cachedPps, cachedPps.length);
+        }
+        if (!configOnly) {
+          int rc = NativeNeon.h264Decode(nativeH264, data, len);
+          if (rc > 0) {
+            renderedFrames++;
+            if (!nativeFirstFrameLogged) {
+              nativeFirstFrameLogged = true;
+              Xlog.log("aaroad: cstream NEON H264 first frame uploaded directly to GPU!");
+            }
+            glView.setNativeFrameReady(nativeH264);
+          }
+        }
+        return;
+      }
       if (configOnly) return;
     } else if (configOnly) {
       try {
@@ -358,7 +411,22 @@ final class ClusterStreamView extends FrameLayout {
   }
 
   private boolean initDecoderOnCodecThread() {
-    if (decoder != null) return true;
+    if (nativeH264 != 0L || decoder != null) return true;
+
+    if (NativeNeon.isAvailable()) {
+      long h = NativeNeon.h264Create(2);
+      if (h != 0L) {
+        nativeH264 = h;
+        nativeFirstFrameLogged = false;
+        activeSps = cachedSps != null ? cachedSps.clone() : null;
+        activePps = cachedPps != null ? cachedPps.clone() : null;
+        renderedFrames = 0;
+        idleDrainTicks = 0;
+        Xlog.log("aaroad: cstream NEON H264 decoder active (threads=2)");
+        return true;
+      }
+      Xlog.log("aaroad: cstream NEON H264 init failed -> falling back to OMX.google.h264.decoder");
+    }
 
     MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", VIDEO_W, VIDEO_H);
     fmt.setByteBuffer("csd-0", ByteBuffer.wrap(cachedSps));
@@ -489,6 +557,13 @@ final class ClusterStreamView extends FrameLayout {
 
   private void releaseDecoderOnCodecThread() {
     codecHandler.removeCallbacks(drainTick);
+    if (nativeH264 != 0L) {
+      long h = nativeH264;
+      nativeH264 = 0L;
+      nativeFirstFrameLogged = false;
+      glView.clearNativeHandle();
+      NativeNeon.h264Destroy(h);
+    }
     MediaCodec c = decoder;
     decoder = null;
     inputBuffers = null;
@@ -512,10 +587,13 @@ final class ClusterStreamView extends FrameLayout {
         "attribute vec2 aPos;\n" +
         "attribute vec2 aTex;\n" +
         "uniform float uScaleX;\n" +
-        "varying vec2 vTex;\n" +
+        "uniform float uScaleUvX;\n" +
+        "varying vec2 vTexY;\n" +
+        "varying vec2 vTexUv;\n" +
         "void main() {\n" +
         "  gl_Position = vec4(aPos, 0.0, 1.0);\n" +
-        "  vTex = vec2(aTex.x * uScaleX, aTex.y);\n" +
+        "  vTexY = vec2(aTex.x * uScaleX, aTex.y);\n" +
+        "  vTexUv = vec2(aTex.x * uScaleUvX, aTex.y);\n" +
         "}\n";
 
     private static final String FS =
@@ -524,15 +602,16 @@ final class ClusterStreamView extends FrameLayout {
         "uniform sampler2D sU;\n" +
         "uniform sampler2D sV;\n" +
         "uniform float uSemiPlanar;\n" +
-        "varying vec2 vTex;\n" +
+        "varying vec2 vTexY;\n" +
+        "varying vec2 vTexUv;\n" +
         "void main() {\n" +
-        "  float y = (texture2D(sY, vTex).r - 0.062745) * 1.16438;\n" +
+        "  float y = (texture2D(sY, vTexY).r - 0.062745) * 1.16438;\n" +
         "  vec2 uv;\n" +
         "  if (uSemiPlanar > 0.5) {\n" +
-        "    vec4 c = texture2D(sU, vTex);\n" +
+        "    vec4 c = texture2D(sU, vTexUv);\n" +
         "    uv = vec2(c.r, c.a) - 0.5;\n" +
         "  } else {\n" +
-        "    uv = vec2(texture2D(sU, vTex).r, texture2D(sV, vTex).r) - 0.5;\n" +
+        "    uv = vec2(texture2D(sU, vTexUv).r, texture2D(sV, vTexUv).r) - 0.5;\n" +
         "  }\n" +
         "  float r = y + 1.59603 * uv.y;\n" +
         "  float g = y - 0.39176 * uv.x - 0.81297 * uv.y;\n" +
@@ -550,12 +629,16 @@ final class ClusterStreamView extends FrameLayout {
     private final Object frameLock = new Object();
     private final FloatBuffer quadBuf;
     private ByteBuffer yBuf, uBuf, vBuf;
-    private int frameW, frameH, frameStride;
+    private int frameW, frameH, frameStride, frameUvStride;
     private boolean frameSemiPlanar;
     private boolean frameDirty;
+    private long nativeHandle;
+    private boolean nativeDirty;
+    private boolean nativeForceRealloc;
+    private final int[] nativeDims = new int[4];
 
     private int prog;
-    private int aPosLoc, aTexLoc, uScaleXLoc, uSemiLoc, sYLoc, sULoc, sVLoc;
+    private int aPosLoc, aTexLoc, uScaleXLoc, uScaleUvXLoc, uSemiLoc, sYLoc, sULoc, sVLoc;
     private final int[] texIds = new int[3];
     private int texStride, texH;
     private boolean texSemiPlanar;
@@ -571,6 +654,21 @@ final class ClusterStreamView extends FrameLayout {
       setEGLContextClientVersion(2);
       setRenderer(this);
       setRenderMode(RENDERMODE_WHEN_DIRTY);
+    }
+
+    void setNativeFrameReady(long handle) {
+      synchronized (frameLock) {
+        nativeHandle = handle;
+        nativeDirty = true;
+      }
+      requestRender();
+    }
+
+    void clearNativeHandle() {
+      synchronized (frameLock) {
+        nativeHandle = 0L;
+        nativeDirty = false;
+      }
     }
 
     void updateYuv(byte[] src, int w, int h, int stride, boolean semiPlanar,
@@ -633,6 +731,7 @@ final class ClusterStreamView extends FrameLayout {
       aPosLoc = GLES20.glGetAttribLocation(prog, "aPos");
       aTexLoc = GLES20.glGetAttribLocation(prog, "aTex");
       uScaleXLoc = GLES20.glGetUniformLocation(prog, "uScaleX");
+      uScaleUvXLoc = GLES20.glGetUniformLocation(prog, "uScaleUvX");
       uSemiLoc = GLES20.glGetUniformLocation(prog, "uSemiPlanar");
       sYLoc = GLES20.glGetUniformLocation(prog, "sY");
       sULoc = GLES20.glGetUniformLocation(prog, "sU");
@@ -648,6 +747,9 @@ final class ClusterStreamView extends FrameLayout {
       }
       texStride = 0;
       texH = 0;
+      synchronized (frameLock) {
+        nativeForceRealloc = true;
+      }
       glWindowStartMs = System.currentTimeMillis();
       glWindowFrames = 0;
       glDrawNs = 0;
@@ -666,62 +768,85 @@ final class ClusterStreamView extends FrameLayout {
         return;
       }
       long t0 = System.nanoTime();
-      int w, h, stride;
+      int w, h, stride, uvStride;
       boolean semi;
+      long usedNative = 0L;
       synchronized (frameLock) {
-        if (yBuf == null || frameW <= 0 || frameH <= 0) {
-          GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-          return;
-        }
-        w = frameW;
-        h = frameH;
-        stride = frameStride;
-        semi = frameSemiPlanar;
-        if (frameDirty) {
-          boolean realloc = (stride != texStride || h != texH || semi != texSemiPlanar);
-          int uvW = stride >> 1;
-          int uvH = h >> 1;
-
-          GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-          GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0]);
-          yBuf.position(0);
-          if (realloc) {
-            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, stride, h, 0,
-                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, yBuf);
-          } else {
-            GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, stride, h,
-                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, yBuf);
+        if (nativeHandle != 0L) {
+          usedNative = nativeHandle;
+          int rc = NativeNeon.h264UploadGl(nativeHandle, texIds[0], texIds[1], texIds[2],
+              nativeForceRealloc, nativeDims);
+          nativeForceRealloc = false;
+          nativeDirty = false;
+          if (rc <= 0 || nativeDims[0] <= 0 || nativeDims[1] <= 0) {
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            return;
           }
-
-          GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
-          GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[1]);
-          uBuf.position(0);
-          int uFmt = semi ? GLES20.GL_LUMINANCE_ALPHA : GLES20.GL_LUMINANCE;
-          if (realloc) {
-            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, uFmt, uvW, uvH, 0,
-                uFmt, GLES20.GL_UNSIGNED_BYTE, uBuf);
-          } else {
-            GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, uvW, uvH,
-                uFmt, GLES20.GL_UNSIGNED_BYTE, uBuf);
+          w = nativeDims[0];
+          h = nativeDims[1];
+          stride = nativeDims[2];
+          uvStride = nativeDims[3];
+          semi = false;
+          frameW = w;
+          frameH = h;
+          frameStride = stride;
+          frameUvStride = uvStride;
+        } else {
+          if (yBuf == null || frameW <= 0 || frameH <= 0) {
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            return;
           }
+          w = frameW;
+          h = frameH;
+          stride = frameStride;
+          uvStride = Math.max(1, stride >> 1);
+          semi = frameSemiPlanar;
+          if (frameDirty) {
+            boolean realloc = (stride != texStride || h != texH || semi != texSemiPlanar);
+            int uvW = stride >> 1;
+            int uvH = h >> 1;
 
-          if (!semi && vBuf != null) {
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[2]);
-            vBuf.position(0);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0]);
+            yBuf.position(0);
             if (realloc) {
-              GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, uvW, uvH, 0,
-                  GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, vBuf);
+              GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, stride, h, 0,
+                  GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, yBuf);
+            } else {
+              GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, stride, h,
+                  GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, yBuf);
+            }
+
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[1]);
+            uBuf.position(0);
+            int uFmt = semi ? GLES20.GL_LUMINANCE_ALPHA : GLES20.GL_LUMINANCE;
+            if (realloc) {
+              GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, uFmt, uvW, uvH, 0,
+                  uFmt, GLES20.GL_UNSIGNED_BYTE, uBuf);
             } else {
               GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, uvW, uvH,
-                  GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, vBuf);
+                  uFmt, GLES20.GL_UNSIGNED_BYTE, uBuf);
             }
-          }
 
-          texStride = stride;
-          texH = h;
-          texSemiPlanar = semi;
-          frameDirty = false;
+            if (!semi && vBuf != null) {
+              GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+              GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[2]);
+              vBuf.position(0);
+              if (realloc) {
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, uvW, uvH, 0,
+                    GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, vBuf);
+              } else {
+                GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, uvW, uvH,
+                    GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, vBuf);
+              }
+            }
+
+            texStride = stride;
+            texH = h;
+            texSemiPlanar = semi;
+            frameDirty = false;
+          }
         }
       }
 
@@ -736,7 +861,8 @@ final class ClusterStreamView extends FrameLayout {
       GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[2]);
       GLES20.glUniform1i(sVLoc, 2);
 
-      GLES20.glUniform1f(uScaleXLoc, (float) w / (float) stride);
+      GLES20.glUniform1f(uScaleXLoc, (float) w / (float) Math.max(1, stride));
+      GLES20.glUniform1f(uScaleUvXLoc, (float) (w * 0.5f) / (float) Math.max(1, uvStride));
       GLES20.glUniform1f(uSemiLoc, semi ? 1.0f : 0.0f);
 
       quadBuf.position(0);
@@ -756,7 +882,12 @@ final class ClusterStreamView extends FrameLayout {
       if (nowMs - glWindowStartMs >= 5000 && glWindowFrames > 0) {
         float fps = glWindowFrames * 1000f / (nowMs - glWindowStartMs);
         float avgMs = (glDrawNs / 1e6f) / glWindowFrames;
-        Xlog.log(String.format("aaroad: cstream GLES2 %.1f fps (gl %.1f ms/frame)", fps, avgMs));
+        if (usedNative != 0L) {
+          float decMs = NativeNeon.h264AvgDecodeUs(usedNative) / 1000f;
+          Xlog.log(String.format("aaroad: cstream NEON H264 %.1f fps (dec %.2f ms, gl %.1f ms/frame)", fps, decMs, avgMs));
+        } else {
+          Xlog.log(String.format("aaroad: cstream GLES2 %.1f fps (gl %.1f ms/frame)", fps, avgMs));
+        }
         glWindowStartMs = nowMs;
         glWindowFrames = 0;
         glDrawNs = 0;

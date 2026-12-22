@@ -201,6 +201,8 @@ final class Feed {
 
   private static boolean started;
   private static final Object HANDLE_LOCK = new Object();
+  private static final double[] poseVals = new double[5];
+  private static final int[] poseFlags = new int[1];
   private static volatile Relayed aaLink;
   private static volatile long aaSeenAt;
   private static final Map<String, Chunks> tileParts = new HashMap<String, Chunks>();
@@ -451,6 +453,24 @@ final class Feed {
 
   private static void handleBytes(byte[] buf, int n) {
     try {
+      if (NativeFeedRs.isAvailable()) {
+        synchronized (HANDLE_LOCK) {
+          if (NativeFeedRs.parsePose(buf, n, poseVals, poseFlags)) {
+            long now = SystemClock.uptimeMillis();
+            commaAt = now;
+            lat = poseVals[0];
+            lon = poseVals[1];
+            hdg = poseVals[2];
+            spd = poseVals[3];
+            poseAt = now;
+            fixAt = now - (long) (poseVals[4] * 1000);
+            pose = new Pose(lat, lon, hdg, spd, poseAt);
+            int fl = poseFlags[0];
+            applyFlagBits((fl & 1) != 0, (fl & 2) != 0, (fl & 4) != 0, (fl & 8) != 0, (fl & 16) != 0, now);
+            return;
+          }
+        }
+      }
       JSONObject m = new JSONObject(new String(buf, 0, n, "UTF-8"));
       synchronized (HANDLE_LOCK) {
         handle(m);
@@ -550,9 +570,12 @@ final class Feed {
   // b / bl,br / tl,tr: brake, blind spot, turn signals; left out unless set, and by a comma from before 2026-10-31 /
   // 2026-11-08 / 2026-11-14. They come in the pose and (fl) the 1 Hz state datagram; the newest wins, stamped flagsAt.
   private static void applyFlags(JSONObject m, long now) {
-    brake = m.optInt("b", 0) == 1;
-    boolean bl = m.optInt("bl", 0) == 1, br = m.optInt("br", 0) == 1;
-    boolean tl = m.optInt("tl", 0) == 1, tr = m.optInt("tr", 0) == 1;
+    applyFlagBits(m.optInt("b", 0) == 1, m.optInt("bl", 0) == 1, m.optInt("br", 0) == 1,
+        m.optInt("tl", 0) == 1, m.optInt("tr", 0) == 1, now);
+  }
+
+  private static void applyFlagBits(boolean brk, boolean bl, boolean br, boolean tl, boolean tr, long now) {
+    brake = brk;
     if (bl != blindLeft || br != blindRight || tl != turnLeft || tr != turnRight) {
       // evidence for "the dash never glowed" (2026-11-14): when each flag flipped and how old the pose it came on was
       Xlog.log("aaroad: flags blind " + blindLeft + "/" + blindRight + " -> " + bl + "/" + br
@@ -714,21 +737,25 @@ final class Feed {
     }
     int version = raw[4];
     int classes = raw[5] & 0xff;
-    Inflater inflater = new Inflater();
-    ByteArrayOutputStream body = new ByteArrayOutputStream(raw.length * 4);
-    try {
-      inflater.setInput(raw, 6, raw.length - 6);
-      byte[] buf = new byte[16384];
-      while (!inflater.finished()) {
-        int n = inflater.inflate(buf);
-        if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) throw new IllegalArgumentException("truncated road tile");
-        body.write(buf, 0, n);
-        if (body.size() > 64 * 1024 * 1024) throw new IllegalArgumentException("oversized road tile");
+    byte[] bodyBytes = NativeFeedRs.inflateSprt(raw, raw.length);
+    if (bodyBytes == null) {
+      Inflater inflater = new Inflater();
+      ByteArrayOutputStream body = new ByteArrayOutputStream(raw.length * 4);
+      try {
+        inflater.setInput(raw, 6, raw.length - 6);
+        byte[] buf = new byte[16384];
+        while (!inflater.finished()) {
+          int n = inflater.inflate(buf);
+          if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) throw new IllegalArgumentException("truncated road tile");
+          body.write(buf, 0, n);
+          if (body.size() > 64 * 1024 * 1024) throw new IllegalArgumentException("oversized road tile");
+        }
+      } finally {
+        inflater.end();
       }
-    } finally {
-      inflater.end();
+      bodyBytes = body.toByteArray();
     }
-    ByteBuffer b = ByteBuffer.wrap(body.toByteArray()).order(ByteOrder.LITTLE_ENDIAN);
+    ByteBuffer b = ByteBuffer.wrap(bodyBytes).order(ByteOrder.LITTLE_ENDIAN);
     Tile tile = new Tile(x, y);
     String[] table = new String[0];
     if (version >= 2) {
@@ -775,12 +802,16 @@ final class Feed {
         }
       }
       float[] pts = new float[total * 2];
-      int ax = 0, ay = 0;
-      for (int p = 0; p < total; p++) {
-        ax += b.getInt();
-        ay += b.getInt();
-        pts[2 * p] = ax;
-        pts[2 * p + 1] = ay;
+      if (!NativeFeedRs.unpackDeltas(bodyBytes, b.position(), total, pts)) {
+        int ax = 0, ay = 0;
+        for (int p = 0; p < total; p++) {
+          ax += b.getInt();
+          ay += b.getInt();
+          pts[2 * p] = ax;
+          pts[2 * p + 1] = ay;
+        }
+      } else {
+        b.position(b.position() + total * 8);
       }
       tile.pts[cls] = pts;
       tile.starts[cls] = starts;
@@ -828,12 +859,16 @@ final class Feed {
     byte[] kind = new byte[n];
     b.get(kind);
     float[] pts = new float[total * 2];
-    int ax = 0, ay = 0;
-    for (int p = 0; p < total; p++) {
-      ax += b.getInt();
-      ay += b.getInt();
-      pts[2 * p] = ax;
-      pts[2 * p + 1] = ay;
+    if (!NativeFeedRs.unpackDeltas(b.array(), b.position(), total, pts)) {
+      int ax = 0, ay = 0;
+      for (int p = 0; p < total; p++) {
+        ax += b.getInt();
+        ay += b.getInt();
+        pts[2 * p] = ax;
+        pts[2 * p + 1] = ay;
+      }
+    } else {
+      b.position(b.position() + total * 8);
     }
     out.pts = pts;
     out.starts = starts;

@@ -362,6 +362,11 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
   GlRoads(Context context, MapView map) {
     super(context);
     this.map = map;
+    NativeNeon.ensureLoaded(context);
+    if (NativeNeon.isAvailable() && GlCull.nativeOps == null) {
+      GlCull.nativeOps = NativeNeon.glCullOps();
+      Xlog.log("aaroad: GlCull NEON active (" + NativeNeon.getProbe() + ")");
+    }
     getHolder().setFormat(OPAQUE ? PixelFormat.RGBX_8888 : PixelFormat.RGBA_8888);
     getHolder().addCallback(this);
     setVisibility(INVISIBLE);  // shown with the map; INVISIBLE leaves no hole in the window
@@ -609,8 +614,8 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
       }
       line = grid = fade = text = vbo = ibo = quad = unit = tex = sigTex = back = gridVbo = 0;
       close = null;
-      cur = null;
-      pend = null;
+      if (cur != null) { cur.close(); cur = null; }
+      if (pend != null) { pend.close(); pend = null; }
       pendOff = 0;
       glScene = null;
       asked = null;
@@ -624,7 +629,7 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
       java.util.Arrays.fill(atlasText, null);
       synchronized (packLock) {
         packAsk = null;
-        packDone = null;
+        if (packDone != null) { packDone.close(); packDone = null; }
       }
       MapView.say("aaroad: gpu roads stopped: view detached");
     } finally {
@@ -880,7 +885,9 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
     // the old scene's storage let go now, not at the next upload; the driver keeps it while a frame still reads it
     GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, back);
     GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, 4, null, GLES20.GL_STATIC_DRAW);
+    GlCull oldCur = cur;
     cur = pend;
+    if (oldCur != null && oldCur != cur) oldCur.close();
     tickLog = 0;  // the new scene's cull counts start from zero
     forcedLog = framesLog = rebuildLog = 0;
     glScene = (MapView.Scene) pend.scene;
@@ -977,8 +984,12 @@ final class GlRoads extends SurfaceView implements SurfaceHolder.Callback, MapVi
       }
       synchronized (packLock) {
         bytes = b;
-        if (g != null) packDone = g;
-        else packBusy = false;  // the GL thread asks again only for a newer scene
+        if (g != null) {
+          if (packDone != null && packDone != g) packDone.close();
+          packDone = g;
+        } else {
+          packBusy = false;  // the GL thread asks again only for a newer scene
+        }
       }
       if (g != null) poke();
     }

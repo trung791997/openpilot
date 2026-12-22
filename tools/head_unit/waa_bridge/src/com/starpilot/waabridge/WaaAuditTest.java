@@ -62,6 +62,27 @@ public final class WaaAuditTest {
     check(!WaaService.unixSocketListed(null, "aaroad.cstream"), "null proc text");
     check(!WaaService.unixSocketListed("", "aaroad.cstream"), "empty proc text");
 
+    // parseWifiMode
+    check("debug".equals(WaaService.parseWifiMode("mode=debug")), "wifi debug");
+    check("debug".equals(WaaService.parseWifiMode("mode=on")), "wifi on");
+    check("debug".equals(WaaService.parseWifiMode("mode=1")), "wifi 1");
+    check("driving".equals(WaaService.parseWifiMode("mode=driving")), "wifi driving");
+    check("driving".equals(WaaService.parseWifiMode("mode=off")), "wifi off");
+    check("driving".equals(WaaService.parseWifiMode("mode=0")), "wifi 0");
+    check(WaaService.parseWifiMode("mode=bogus") == null, "wifi bogus ignored");
+    check(WaaService.parseWifiMode("") == null, "wifi empty ignored");
+
+    // HotspotGuard.desiredAction (Driving vs Debug)
+    check(HotspotGuard.desiredAction(false, false, "DISCONNECTED") == HotspotGuard.ACTION_DISCONNECT, "driving disconnects when not dropped");
+    check(HotspotGuard.desiredAction(false, true, "COMPLETED") == HotspotGuard.ACTION_DISCONNECT, "driving disconnects if wpa reconnected");
+    check(HotspotGuard.desiredAction(false, true, "ASSOCIATING") == HotspotGuard.ACTION_DISCONNECT, "driving disconnects if associating");
+    check(HotspotGuard.desiredAction(false, true, "DISCONNECTED") == HotspotGuard.ACTION_NONE, "driving stays disconnected");
+    check(HotspotGuard.desiredAction(false, true, "INACTIVE") == HotspotGuard.ACTION_NONE, "driving stays inactive");
+    check(HotspotGuard.desiredAction(true, true, "COMPLETED") == HotspotGuard.ACTION_RECONNECT, "debug clears dropped flag via reconnect");
+    check(HotspotGuard.desiredAction(true, false, "DISCONNECTED") == HotspotGuard.ACTION_RECONNECT, "debug reconnects when disconnected");
+    check(HotspotGuard.desiredAction(true, false, "INACTIVE") == HotspotGuard.ACTION_RECONNECT, "debug reconnects when inactive");
+    check(HotspotGuard.desiredAction(true, false, "COMPLETED") == HotspotGuard.ACTION_NONE, "debug stays connected");
+
     System.out.println("WaaAuditTest: ALL PASSED");
   }
 }

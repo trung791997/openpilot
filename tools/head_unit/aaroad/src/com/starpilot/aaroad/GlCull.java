@@ -14,6 +14,21 @@ import java.nio.FloatBuffer;
 // frame a candidate's centre is turned into the car's frame and dropped if its reach misses the view box; the old
 // corner test, written without the calls, runs on the rest, in buffer order, so the runs drawn are the same as before.
 final class GlCull {
+  // Optional ARM NEON backend (zero Android imports so desktop GlCullTest stays pure Java).
+  interface NativeOps {
+    long create(int groups, int count, int[] gFrom,
+                float[] bx0, float[] by0, float[] bx1, float[] by1,
+                float[] cx, float[] cy, float[] cr,
+                int[] cStart, int[] cCount);
+    int cull(long handle, float ce, float cn, float ch, float sh, float ik,
+             float x0, float x1, float z0, float z1, int gap,
+             int[] rStart, int[] rLen, int[] rFrom, int[] meta3);
+    boolean pack(ByteBuffer directBuf, float[][] pts, float[] at, float[] len, int count);
+    void destroy(long handle);
+  }
+
+  static volatile NativeOps nativeOps;
+
   // per corner: a.e, a.n, b.e, b.n, across, end, along at a, then (P2 DECK_END_TAPER) metres from the piece's start to a and from a to its end
   static final int FLOATS = 9, STRIDE = FLOATS * 4;
   // display metres past the view box's circle; more than half the widest road plus the float error of the tests
@@ -54,6 +69,13 @@ final class GlCull {
   private final int[] cand, candFrom;
   private boolean candOk;
   private float candE, candN, candR;
+  private final Object nativeLock = new Object();
+  private long nativeHandle;
+  private NativeOps boundOps;
+  private boolean nativeClosed;
+  private boolean nativeFailed;
+  private int nativeCandCount;
+  private final int[] nativeMeta = new int[3];
 
   // Pieces in the order drawn: groups 0 to roadGroups - 1 the roads of that class, then routeGroups of the route,
   // route piece i in group roadGroups + routeGroup[i] (all in the first if routeGroup is null).
@@ -167,6 +189,11 @@ final class GlCull {
 
   // Every segment as one quad of four corners into b from 0, a few thousand floats at a time.
   void pack(ByteBuffer b, float[] tmp) {
+    NativeOps ops = nativeOps;
+    if (ops != null && b != null && b.isDirect() && ops.pack(b, pts, at, len, count)) {
+      b.position(0);
+      return;
+    }
     FloatBuffer fb = b.asFloatBuffer();
     int per = 4 * FLOATS, room = tmp.length / per * per, o = 0;
     for (int i = 0; i < count; i++) {
@@ -199,6 +226,27 @@ final class GlCull {
 
   // The pieces in view of a car at (ce, cn) heading (ch, sh) at zoom ik, the view box x0..x1, z0..z1 in its frame.
   void cull(float ce, float cn, float ch, float sh, float ik, float x0, float x1, float z0, float z1) {
+    NativeOps ops = boundOps != null ? boundOps : nativeOps;
+    if (ops != null && !nativeFailed) {
+      synchronized (nativeLock) {
+        if (!nativeClosed) {
+          if (nativeHandle == 0L) {
+            nativeHandle = ops.create(groups, count, gFrom, bx0, by0, bx1, by1, cx, cy, cr, cStart, cCount);
+            if (nativeHandle != 0L) {
+              boundOps = ops;
+            } else {
+              nativeFailed = true;
+            }
+          }
+          if (nativeHandle != 0L && boundOps != null) {
+            boundOps.cull(nativeHandle, ce, cn, ch, sh, ik, x0, x1, z0, z1, GAP, rStart, rLen, rFrom, nativeMeta);
+            rebuilds = nativeMeta[1];
+            nativeCandCount = nativeMeta[2];
+            return;
+          }
+        }
+      }
+    }
     float k = 1 / ik, mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
     float rv = (float) Math.hypot(x1 - x0, z1 - z0) / 2 + MARGIN;
     // the view circle's centre back in the world: de = (x ch + z sh) k, dn = (z ch - x sh) k
@@ -321,6 +369,28 @@ final class GlCull {
   }
 
   int candidateCount() {
-    return candFrom[groups];
+    return boundOps != null ? nativeCandCount : candFrom[groups];
+  }
+
+  void close() {
+    long h;
+    NativeOps ops;
+    synchronized (nativeLock) {
+      nativeClosed = true;
+      h = nativeHandle;
+      ops = boundOps;
+      nativeHandle = 0L;
+      boundOps = null;
+    }
+    if (h != 0L && ops != null) ops.destroy(h);
+  }
+
+  @Override
+  protected void finalize() throws Throwable {
+    try {
+      close();
+    } finally {
+      super.finalize();
+    }
   }
 }

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedHelpers;
@@ -55,6 +56,11 @@ final class CieloAirconHost {
   }
 
   private static void attach(Activity act) {
+    if (act.getWindow() != null) {
+      act.getWindow().addFlags(
+          WindowManager.LayoutParams.FLAG_FULLSCREEN
+              | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+    }
     if (barBan == null) {
       barBan = new BarBan(act);
       barBan.recover();

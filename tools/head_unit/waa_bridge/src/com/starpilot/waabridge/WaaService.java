@@ -101,6 +101,8 @@ public class WaaService extends Service {
   private volatile boolean running;
   private boolean started;
   private volatile ServerSocket tcpServer;
+  private final Object nativeRelayLock = new Object();
+  private volatile long nativeRelayHandle;
   private volatile ServerSocket switchHttpServer;
   private volatile boolean switchHttpStarted;
   private volatile Socket activeTcpClient;
@@ -213,6 +215,7 @@ public class WaaService extends Service {
     logI("waa: service destroyed");
     closeQuietly(activeTcpClient);
     closeQuietly(tcpServer);
+    stopNativeRelay();
     closeQuietly(switchHttpServer);
     super.onDestroy();
   }
@@ -345,7 +348,126 @@ public class WaaService extends Service {
     return t.length() == 0 ? null : t;
   }
 
+  private boolean isNativeRelayListening() {
+    synchronized (nativeRelayLock) {
+      return nativeRelayHandle != 0L && WaaNativeRelay.isListening(nativeRelayHandle);
+    }
+  }
+
+  private boolean readNativeRelayStats(long[] out5) {
+    synchronized (nativeRelayLock) {
+      if (nativeRelayHandle == 0L) return false;
+      WaaNativeRelay.getStats(nativeRelayHandle, out5);
+      return true;
+    }
+  }
+
+  private void stopNativeRelay() {
+    synchronized (nativeRelayLock) {
+      if (nativeRelayHandle != 0L) WaaNativeRelay.stop(nativeRelayHandle);
+    }
+  }
+
+  private void runNativeTcpLoop(final Config cfg) {
+    long lastLogMs = 0L;
+    while (running) {
+      boolean haveIp = hasLocalIp(cfg.ip);
+      if (!haveIp && cfg.apScript != null) {
+        logI("waa: config ip " + cfg.ip + " absent; running ap_script");
+        runApScript(cfg.apScript);
+      }
+      final long h = WaaNativeRelay.start(cfg.ip, cfg.port, LOCAL_SOCKET_NAME);
+      if (h == 0L) {
+        long now = SystemClock.elapsedRealtime();
+        if (lastLogMs == 0L || now - lastLogMs >= BIND_LOG_INTERVAL_MS) {
+          lastLogMs = now;
+          logW("waa: native TCP bind failed on " + cfg.ip + ":" + cfg.port + ", retrying");
+        }
+        if (!sleepWatchdog(BIND_RETRY_INTERVAL_MS)) return;
+        continue;
+      }
+      lastLogMs = 0L;
+      synchronized (nativeRelayLock) {
+        nativeRelayHandle = h;
+      }
+      startSwitchHttpServerOnce(cfg.ip);
+      logI("waa: native relay (" + WaaNativeRelay.backend() + ") listening on " + cfg.ip + ":" + cfg.port + " -> @" + LOCAL_SOCKET_NAME);
+      final WaaNativeRelay.AcceptListener listener = new WaaNativeRelay.AcceptListener() {
+        @Override
+        public void onPeerAccepted(String peerIp) {
+          try {
+            String pb = pendingBt;
+            if (pb != null) {
+              SwitchActivity.classifyPeer(WaaService.this, pb, peerIp);
+              pendingBt = null;
+            }
+          } catch (Throwable t) {
+            logW("waa: switch peer check failed: " + t);
+          }
+          logI("waa: native relay accept from " + peerIp + " on " + cfg.port);
+        }
+      };
+      Thread reporter = new Thread(new Runnable() {
+        @Override
+        public void run() {
+          long[] st = new long[5];
+          long lastUp = 0L;
+          long lastDown = 0L;
+          boolean wasActive = false;
+          while (running) {
+            try {
+              Thread.sleep(RELAY_REPORT_INTERVAL_MS);
+            } catch (InterruptedException e) {
+              return;
+            }
+            synchronized (nativeRelayLock) {
+              if (nativeRelayHandle != h) return;
+              WaaNativeRelay.getStats(h, st);
+            }
+            boolean active = st[3] != 0L;
+            if (active || st[0] != lastUp || st[1] != lastDown) {
+              logI("waa: relay (native splice=" + st[4] + ") tcp->local " + st[0]
+                  + " B (+" + (st[0] - lastUp) + "), local->tcp " + st[1]
+                  + " B (+" + (st[1] - lastDown) + ") in last "
+                  + (RELAY_REPORT_INTERVAL_MS / 1000) + "s");
+              lastUp = st[0];
+              lastDown = st[1];
+            }
+            if (wasActive && !active) {
+              logI("waa: relay (native) closed total tcp->local " + st[0]
+                  + " B, local->tcp " + st[1] + " B");
+            }
+            wasActive = active;
+          }
+        }
+      }, "waa-native-report");
+      reporter.setDaemon(true);
+      reporter.start();
+
+      try {
+        while (running) {
+          int rc = WaaNativeRelay.runOnce(h, listener);
+          if (rc == 0) break;
+          if (rc < 0) {
+            logW("waa: native relay session error (localabstract:" + LOCAL_SOCKET_NAME + "?)");
+            if (!sleepWatchdog(250)) break;
+          }
+        }
+      } finally {
+        reporter.interrupt();
+        synchronized (nativeRelayLock) {
+          if (nativeRelayHandle == h) nativeRelayHandle = 0L;
+          WaaNativeRelay.destroy(h);
+        }
+      }
+    }
+  }
+
   private void runTcpLoop(Config cfg) {
+    if (WaaNativeRelay.isAvailable()) {
+      runNativeTcpLoop(cfg);
+      return;
+    }
     long lastLogMs = 0L;
     while (running) {
       ServerSocket ss = null;
@@ -485,6 +607,10 @@ public class WaaService extends Service {
       }
       if ("/cluster".equals(path)) {
         handleClusterHttp(sock, method, query);
+        return;
+      }
+      if ("/wifi".equals(path)) {
+        handleWifiHttp(sock, method, query);
         return;
       }
       if ("/health".equals(path)) {
@@ -646,6 +772,32 @@ public class WaaService extends Service {
     writeHttpResponse(sock, 200, formatClusterProps(cfg));
   }
 
+  static String parseWifiMode(String query) {
+    String m = queryParam(query, "mode");
+    if (m == null) return null;
+    m = m.trim().toLowerCase();
+    if ("debug".equals(m) || "on".equals(m) || "1".equals(m)) return "debug";
+    if ("driving".equals(m) || "off".equals(m) || "0".equals(m)) return "driving";
+    return null;
+  }
+
+  private void handleWifiHttp(Socket sock, String method, String query) throws IOException {
+    if (!"GET".equalsIgnoreCase(method) && !"POST".equalsIgnoreCase(method)) {
+      writeHttpResponse(sock, 405, "method not allowed\n");
+      return;
+    }
+    if ("POST".equalsIgnoreCase(method)) {
+      String m = parseWifiMode(query);
+      if (m == null) {
+        writeHttpResponse(sock, 400, "usage: POST /wifi?mode=debug|driving\n");
+        return;
+      }
+      HotspotGuard.setDebugWifiMode("debug".equals(m));
+      logI("waa: wifi mode updated via HTTP wifi_mode=" + m);
+    }
+    writeHttpResponse(sock, 200, "wifi_mode=" + (HotspotGuard.isDebugWifiMode() ? "debug" : "driving") + "\n");
+  }
+
   private void handleHealthHttp(Socket sock, String method) throws IOException {
     if (!"GET".equalsIgnoreCase(method)) {
       writeHttpResponse(sock, 405, "method not allowed\n");
@@ -654,8 +806,11 @@ public class WaaService extends Service {
     String[] ccfg = loadClusterConfig();
     int[] tcfg = loadTuneConfig();
     Socket tcp = activeTcpClient;
-    boolean tcpUp = tcp != null && !tcp.isClosed();
-    boolean tcpListening = tcpServer != null && !tcpServer.isClosed();
+    long[] nrStats = new long[5];
+    boolean nativeActive = readNativeRelayStats(nrStats);
+    boolean tcpUp = (tcp != null && !tcp.isClosed()) || (nrStats[3] != 0L);
+    boolean tcpListening = (tcpServer != null && !tcpServer.isClosed())
+        || isNativeRelayListening();
     boolean waaGalUp = hasAbstractSocket(LOCAL_SOCKET_NAME);
     boolean waaStateUp = hasAbstractSocket("waa_state");
     boolean climateUp = hasAbstractSocket("aaroad.climate");
@@ -689,6 +844,9 @@ public class WaaService extends Service {
         + "bonded_count=" + bonded + "\n"
         + "aa_tcp_listening=" + (tcpListening ? "1" : "0") + "\n"
         + "aa_tcp_client=" + (tcpUp ? "1" : "0") + "\n"
+        + "native_relay=" + (nativeActive ? "1" : "0") + "\n"
+        + "native_relay_backend=" + (nativeActive ? WaaNativeRelay.backend() : "java") + "\n"
+        + "native_relay_splice=" + (nrStats[4] != 0L ? "1" : "0") + "\n"
         + "waa_gal_sock=" + (waaGalUp ? "1" : "0") + "\n"
         + "waa_state_sock=" + (waaStateUp ? "1" : "0") + "\n"
         + "climate_sock=" + (climateUp ? "1" : "0") + "\n"
@@ -700,6 +858,7 @@ public class WaaService extends Service {
         + "dpi=" + tcfg[1] + "\n"
         + "vtime=" + tcfg[2] + "\n"
         + "switch_kill=" + (new File(SwitchActivity.KILL_FILE).exists() ? "1" : "0") + "\n"
+        + "wifi_mode=" + (HotspotGuard.isDebugWifiMode() ? "debug" : "driving") + "\n"
         + "comma_ip=" + (commaIp != null ? commaIp : "none") + "\n";
     writeHttpResponse(sock, 200, body);
   }
@@ -788,14 +947,49 @@ public class WaaService extends Service {
     return c;
   }
 
-  static void saveClusterConfig(Context ctx, String[] c) throws IOException {
-    byte[] bytes = formatClusterProps(c).getBytes("UTF-8");
-    File target = new File(CLUSTER_MODE_PATH);
+  static boolean writeSharedConfig(File target, byte[] bytes) {
     try {
       writeAtomically(target, bytes);
       try { target.setReadable(true, false); } catch (Throwable ignored) {}
-    } catch (IOException e) {
-      File fb = new File(ctx.getFilesDir(), "cluster_mode.properties");
+      return true;
+    } catch (Throwable ignored) {}
+    FileOutputStream out = null;
+    try {
+      out = new FileOutputStream(target, false);
+      out.write(bytes);
+      out.flush();
+      return true;
+    } catch (Throwable ignored) {
+    } finally {
+      if (out != null) try { out.close(); } catch (Throwable ignored) {}
+    }
+    String abs = target.getAbsolutePath();
+    if (abs.startsWith("/data/local/tmp/") && new File("/system/xbin/su").exists()) {
+      Process p = null;
+      try {
+        p = Runtime.getRuntime().exec(new String[] {
+            "/system/xbin/su", "-c", "cat > " + abs + " && chmod 666 " + abs
+        });
+        OutputStream sin = p.getOutputStream();
+        sin.write(bytes);
+        sin.flush();
+        sin.close();
+        return p.waitFor() == 0;
+      } catch (Throwable ignored) {
+      } finally {
+        if (p != null) try { p.destroy(); } catch (Throwable ignored) {}
+      }
+    }
+    return false;
+  }
+
+  static void saveClusterConfig(Context ctx, String[] c) throws IOException {
+    byte[] bytes = formatClusterProps(c).getBytes("UTF-8");
+    File target = new File(CLUSTER_MODE_PATH);
+    File fb = new File(ctx.getFilesDir(), "cluster_mode.properties");
+    if (writeSharedConfig(target, bytes)) {
+      if (fb.exists()) fb.delete();
+    } else {
       writeAtomically(fb, bytes);
     }
   }
@@ -833,11 +1027,10 @@ public class WaaService extends Service {
         + "dual_zone=" + (dualZone ? "true" : "false") + "\n";
     byte[] bytes = body.getBytes("UTF-8");
     File target = new File(CIELO_PROPS_PATH);
-    try {
-      writeAtomically(target, bytes);
-      try { target.setReadable(true, false); } catch (Throwable ignored) {}
-    } catch (IOException e) {
-      File fb = new File(ctx.getFilesDir(), "cielo_ultra.properties");
+    File fb = new File(ctx.getFilesDir(), "cielo_ultra.properties");
+    if (writeSharedConfig(target, bytes)) {
+      if (fb.exists()) fb.delete();
+    } else {
       writeAtomically(fb, bytes);
     }
   }
@@ -1727,7 +1920,7 @@ public class WaaService extends Service {
     while (running) {
       try {
         BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
-        boolean tcpUp = tcpServer != null;
+        boolean tcpUp = (tcpServer != null && !tcpServer.isClosed()) || isNativeRelayListening();
         boolean rfUp;
         synchronized (rfcommLock) {
           rfUp = rfcommServer != null;

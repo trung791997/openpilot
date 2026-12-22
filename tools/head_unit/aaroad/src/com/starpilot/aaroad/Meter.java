@@ -31,6 +31,7 @@ final class Meter {
   private static ClusterPageReader pageReader;
   private static final Handler modeUi = new Handler(Looper.getMainLooper());
   private static Runnable activeWatcher;
+  private static volatile Runnable reviveWatcher;
 
   static synchronized void install(String process) {
     if (installed || process == null || !process.contains("externaldisplay")) return;
@@ -50,7 +51,13 @@ final class Meter {
           }
 
           ViewGroup navi = navi(v);
-          if (navi == null || mapped.containsKey(navi)) return;
+          if (navi == null) return;
+          if (mapped.containsKey(navi)) {
+            if (activeWatcher == null && reviveWatcher != null) {
+              modeUi.post(reviveWatcher);
+            }
+            return;
+          }
           if (!(navi.getParent() instanceof ViewGroup)) return;  // not attached yet: retry on a later text
           ViewGroup root = (ViewGroup) navi.getParent();
           String pkg = v.getResources().getResourcePackageName(v.getId());
@@ -148,8 +155,21 @@ final class Meter {
       }
     };
     activeWatcher = tick;
+    final Runnable revive = new Runnable() {
+      @Override public void run() {
+        if (activeWatcher != null) return;
+        activeWatcher = tick;
+        lastMtime[0] = -1L;
+        pageReader = reader;
+        reader.start();
+        modeUi.post(tick);
+      }
+    };
+    reviveWatcher = revive;
     map.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-      @Override public void onViewAttachedToWindow(View v) {}
+      @Override public void onViewAttachedToWindow(View v) {
+        if (activeWatcher == null) revive.run();
+      }
       @Override public void onViewDetachedFromWindow(View v) {
         if (activeWatcher == tick) {
           modeUi.removeCallbacks(tick);

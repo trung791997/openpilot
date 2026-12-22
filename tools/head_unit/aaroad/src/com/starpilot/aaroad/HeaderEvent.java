@@ -62,10 +62,17 @@ final class HeaderEvent {
   }
 
   private static HeaderEvent temperatures(String[] parts, boolean interrupt) {
-    if (parts.length < 4 || !is(parts, 0, "0") || !is(parts, 2, "1")) return null;
-    String passenger = parts[1] == null ? "" : parts[1].trim();
-    String driver = parts[3] == null ? "" : parts[3].trim();
-    if (passenger.length() == 0 || driver.length() == 0) return null;
+    String passenger = "";
+    String driver = "";
+    for (int i = 0; i + 1 < parts.length; i += 2) {
+      String val = parts[i + 1] == null ? "" : parts[i + 1].trim();
+      if (val.length() == 0) continue;
+      if ("0".equals(parts[i])) passenger = val;
+      else if ("1".equals(parts[i])) driver = val;
+    }
+    if (passenger.length() == 0 && driver.length() == 0) return null;
+    if (driver.length() == 0) driver = passenger;
+    if (passenger.length() == 0) passenger = driver;
     return new HeaderEvent(TEMPS, interrupt, passenger, driver, 0);
   }
 

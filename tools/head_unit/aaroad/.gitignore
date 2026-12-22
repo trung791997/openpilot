@@ -1,2 +1,6 @@
 out/
+emu/out/
 debug.keystore
+
+native/libs/
+native_feed_rs/target/

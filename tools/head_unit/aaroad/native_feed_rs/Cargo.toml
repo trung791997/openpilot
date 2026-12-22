@@ -1,0 +1,19 @@
+[package]
+name = "aaroad_feed_rs"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "aaroad_feed_rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni-sys = "0.4"
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

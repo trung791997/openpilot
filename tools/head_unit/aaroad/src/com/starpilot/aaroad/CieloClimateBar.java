@@ -69,7 +69,7 @@ final class CieloClimateBar extends View {
   private static final int INPUT_AC_ON = 1;
   private static final int INPUT_AC_OFF = 2;
 
-  private static final long POLL_MS = 850L;
+  private static final long POLL_MS = 150L;
   private static final long PENDING_HOLD_MS = 3500L;
   private static final long THEME_ANIM_MS = 260L;
 
@@ -152,28 +152,47 @@ final class CieloClimateBar extends View {
         synchronized (state) {
           state.connected = true;
           state.powerOn = true;
-          float df = HeaderEvent.degrees(driver);
-          if (!Float.isNaN(df)) {
-            if (df <= 40f) { state.celsius = true; state.tempHalfC = Math.round(df * 2f); }
-            else { state.celsius = false; state.tempF = Math.round(df); }
+          if ("LO".equalsIgnoreCase(driver)) {
+            state.tempF = 57;
+            state.tempHalfC = 30;
+          } else if ("HI".equalsIgnoreCase(driver)) {
+            state.tempF = 87;
+            state.tempHalfC = 64;
+          } else {
+            float df = HeaderEvent.degrees(driver);
+            if (!Float.isNaN(df)) {
+              if (df <= 40f) { state.celsius = true; state.tempHalfC = Math.round(df * 2f); }
+              else { state.celsius = false; state.tempF = Math.round(df); }
+            }
           }
-          float pf = HeaderEvent.degrees(passenger);
-          if (!Float.isNaN(pf)) {
-            if (pf <= 40f) state.passTempHalfC = Math.round(pf * 2f);
-            else state.passTempF = Math.round(pf);
+          if ("LO".equalsIgnoreCase(passenger)) {
+            state.passTempF = 57;
+            state.passTempHalfC = 30;
+          } else if ("HI".equalsIgnoreCase(passenger)) {
+            state.passTempF = 87;
+            state.passTempHalfC = 64;
+          } else {
+            float pf = HeaderEvent.degrees(passenger);
+            if (!Float.isNaN(pf)) {
+              if (pf <= 40f) state.passTempHalfC = Math.round(pf * 2f);
+              else state.passTempF = Math.round(pf);
+            }
           }
+          lastTempF = state.celsius ? state.tempHalfC : state.tempF;
         }
         triggerTempBubble();
       }
 
       @Override
       public void onFan(int level) {
+        int lv = Math.max(0, Math.min(7, level));
         synchronized (state) {
           state.connected = true;
-          state.fan = Math.max(0, Math.min(7, level));
+          state.fan = lv;
           state.powerOn = (state.fan > 0 || state.ac || state.auto);
+          lastFan = lv;
         }
-        triggerFanBubble(Math.max(0, Math.min(7, level)));
+        triggerFanBubble(lv);
       }
 
       @Override
@@ -400,35 +419,51 @@ final class CieloClimateBar extends View {
     int defrost = parseInt(resp, "defrost", 0);
     int auto = parseInt(resp, "auto", 0);
     int step = parseInt(resp, "step", 0);
-    boolean climateChanged = false;
+    boolean tempChanged = false;
+    boolean fanChanged = false;
+    boolean otherChanged = false;
+    int newFan = 0;
     synchronized (state) {
       state.connected = (conn != 0);
       if (!hold && state.connected) {
         state.powerOn = (fan > 0 || temp > 0 || ac > 0 || auto > 0);
         state.celsius = (step == 1);
         if (state.celsius) {
-          if (temp >= 30 && temp <= 64) state.tempHalfC = temp;
-          if (pass >= 30 && pass <= 64) state.passTempHalfC = pass;
+          if (temp == 1) state.tempHalfC = 30;
+          else if (temp == 2) state.tempHalfC = 64;
+          else if (temp >= 30 && temp <= 64) state.tempHalfC = temp;
+          if (pass == 1) state.passTempHalfC = 30;
+          else if (pass == 2) state.passTempHalfC = 64;
+          else if (pass >= 30 && pass <= 64) state.passTempHalfC = pass;
         } else {
-          if (temp > 2) state.tempF = temp + 26;
-          if (pass > 2) state.passTempF = pass + 26;
+          if (temp == 1) state.tempF = 57;
+          else if (temp == 2) state.tempF = 87;
+          else if (temp > 2) state.tempF = temp + 26;
+          if (pass == 1) state.passTempF = 57;
+          else if (pass == 2) state.passTempF = 87;
+          else if (pass > 2) state.passTempF = pass + 26;
         }
         state.fan = Math.max(0, Math.min(7, fan));
         state.ac = (ac == 2);
         state.auto = (auto == 1);
         state.defrost = (defrost == 1);
         int curTemp = state.celsius ? state.tempHalfC : state.tempF;
-        if (lastTempF >= 0 && (curTemp != lastTempF || state.fan != lastFan
-            || state.ac != lastAc || state.powerOn != lastPower)) {
-          climateChanged = true;
-        }
+        tempChanged = (lastTempF >= 0 && curTemp != lastTempF);
+        fanChanged = (lastFan >= 0 && state.fan != lastFan);
+        otherChanged = (lastTempF >= 0 && (state.ac != lastAc || state.powerOn != lastPower));
+        newFan = state.fan;
         lastTempF = curTemp;
         lastFan = state.fan;
         lastAc = state.ac;
         lastPower = state.powerOn;
       }
     }
-    if (climateChanged) triggerBubble(null, true);
+    if (tempChanged) {
+      headerDriverTemp = null;
+      headerPassengerTemp = null;
+    }
+    if (fanChanged && !tempChanged) triggerFanBubble(newFan);
+    else if (tempChanged || otherChanged) triggerTempBubble();
     postInvalidate();
   }
 
@@ -899,6 +934,8 @@ final class CieloClimateBar extends View {
     if (!s.connected && !demoMode) return "--";
     if (!s.powerOn) return "Off";
     if (s.celsius) {
+      if (s.tempHalfC <= 30) return "LO";
+      if (s.tempHalfC >= 64) return "HI";
       int whole = s.tempHalfC / 2;
       return (s.tempHalfC % 2 == 0) ? (whole + "°") : (whole + ".5°");
     }
@@ -911,6 +948,8 @@ final class CieloClimateBar extends View {
     if (!s.connected || !s.powerOn) return null;
     if (s.celsius) {
       if (s.passTempHalfC < 30 || s.passTempHalfC > 64) return null;
+      if (s.passTempHalfC <= 30) return "LO";
+      if (s.passTempHalfC >= 64) return "HI";
       int whole = s.passTempHalfC / 2;
       return (s.passTempHalfC % 2 == 0) ? (whole + "°") : (whole + ".5°");
     }

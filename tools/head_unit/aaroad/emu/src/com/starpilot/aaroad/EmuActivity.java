@@ -41,6 +41,14 @@ public class EmuActivity extends Activity {
   protected void onCreate(Bundle b) {
     super.onCreate(b);
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    if (getIntent().getBooleanExtra("bench_feed_rs", false)) {
+      runFeedRsBench();
+      return;
+    }
+    if (getIntent().getBooleanExtra("bench_cull", false)) {
+      runGlCullBench();
+      return;
+    }
     if (getIntent().getBooleanExtra("climate_screen", false)) {
       setupClimateScreenShowcase(getIntent().getBooleanExtra("light", false),
           getIntent().getBooleanExtra("demo_vol", false));
@@ -78,7 +86,13 @@ public class EmuActivity extends Activity {
         }
       }
       Feed.start();
-      ClusterStreamRelay.install(Relay.PKG, Relay.PKG);
+      if (getIntent().getBooleanExtra("no_cstream_relay", false)) {
+        MapView.say("aaroad: skipping Java ClusterStreamRelay (external daemon mode)");
+      } else if (getIntent().getBooleanExtra("cstream_tcp", false)) {
+        startEmuCstreamBridge();
+      } else {
+        ClusterStreamRelay.install(Relay.PKG, Relay.PKG);
+      }
       CieloClusterCard cielo = new CieloClusterCard(root.getContext());
       cielo.setVisibility(View.GONE);
       root.addView(cielo, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -89,6 +103,309 @@ public class EmuActivity extends Activity {
       MapView.say("aaroad: meter map failed: " + t);
       Log.e(TAG, "meter map failed", t);
     }
+  }
+
+  // On-device Rust #![no_std] Feed parser + SPRT zlib/delta benchmark (--ez bench_feed_rs true).
+  private void runFeedRsBench() {
+    android.widget.TextView tv = new android.widget.TextView(this);
+    tv.setBackgroundColor(0xFF0E1117);
+    tv.setTextColor(0xFFE6EDF3);
+    tv.setPadding(24, 24, 24, 24);
+    tv.setTextSize(14f);
+    tv.setText("Running NativeFeedRs benchmark...");
+    setContentView(tv);
+    NativeFeedRs.ensureLoaded(this);
+    StringBuilder sb = new StringBuilder();
+    sb.append("NativeFeedRs probe=").append(NativeFeedRs.getProbe())
+        .append(" avail=").append(NativeFeedRs.isAvailable()).append('\n');
+    try {
+      // 1. Pose JSON benchmark: 5,000 poses Java JSONObject vs Rust zero-alloc parser.
+      final int N_POSE = 5000;
+      byte[] sample = "{\"v\":1,\"t\":\"p\",\"lat\":30.267153,\"lon\":-97.743061,\"hdg\":182.5,\"spd\":19.4,\"age\":0.042,\"b\":1,\"br\":1,\"tl\":1}"
+          .getBytes("UTF-8");
+      double[] vals = new double[5];
+      int[] flags = new int[1];
+      int poseDiff = 0;
+      // Warmup
+      for (int i = 0; i < 200; i++) {
+        NativeFeedRs.parsePose(sample, sample.length, vals, flags);
+        new org.json.JSONObject(new String(sample, 0, sample.length, "UTF-8"));
+      }
+      long t0 = System.nanoTime();
+      double jSum = 0;
+      for (int i = 0; i < N_POSE; i++) {
+        org.json.JSONObject o = new org.json.JSONObject(new String(sample, 0, sample.length, "UTF-8"));
+        jSum += o.getDouble("lat") + o.getDouble("lon") + o.getDouble("hdg")
+            + o.optDouble("spd", 0) + o.optDouble("age", 0);
+        int fl = (o.optInt("b", 0) == 1 ? 1 : 0) | (o.optInt("bl", 0) == 1 ? 2 : 0)
+            | (o.optInt("br", 0) == 1 ? 4 : 0) | (o.optInt("tl", 0) == 1 ? 8 : 0)
+            | (o.optInt("tr", 0) == 1 ? 16 : 0);
+        if (i == 0 && fl != (1 | 4 | 8)) poseDiff++;
+      }
+      long t1 = System.nanoTime();
+      double rSum = 0;
+      for (int i = 0; i < N_POSE; i++) {
+        if (!NativeFeedRs.parsePose(sample, sample.length, vals, flags)) poseDiff++;
+        rSum += vals[0] + vals[1] + vals[2] + vals[3] + vals[4];
+        if (i == 0 && flags[0] != (1 | 4 | 8)) poseDiff++;
+      }
+      long t2 = System.nanoTime();
+      if (Math.abs(jSum - rSum) > 1e-6) poseDiff++;
+      double poseJavaMs = (t1 - t0) / 1e6;
+      double poseRustMs = (t2 - t1) / 1e6;
+
+      // 2. SPRT v6 tile benchmark: 50,000 delta points zlib inflate + unpack.
+      final int N_PTS = 50000;
+      java.nio.ByteBuffer rawBody = java.nio.ByteBuffer.allocate(N_PTS * 8)
+          .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+      java.util.Random rnd = new java.util.Random(42);
+      for (int i = 0; i < N_PTS; i++) {
+        rawBody.putInt(rnd.nextInt(40) - 20);
+        rawBody.putInt(rnd.nextInt(40) - 20);
+      }
+      byte[] plainBody = rawBody.array();
+      java.util.zip.Deflater def = new java.util.zip.Deflater(6);
+      def.setInput(plainBody);
+      def.finish();
+      java.io.ByteArrayOutputStream zout = new java.io.ByteArrayOutputStream();
+      zout.write('S'); zout.write('P'); zout.write('R'); zout.write('T');
+      zout.write(6); zout.write(1);
+      byte[] zbuf = new byte[16384];
+      while (!def.finished()) {
+        int n = def.deflate(zbuf);
+        if (n > 0) zout.write(zbuf, 0, n);
+      }
+      def.end();
+      byte[] sprt = zout.toByteArray();
+
+      long s0 = System.nanoTime();
+      java.util.zip.Inflater inf = new java.util.zip.Inflater();
+      inf.setInput(sprt, 6, sprt.length - 6);
+      java.io.ByteArrayOutputStream jba = new java.io.ByteArrayOutputStream(plainBody.length);
+      while (!inf.finished()) {
+        int n = inf.inflate(zbuf);
+        if (n > 0) jba.write(zbuf, 0, n);
+        else if (inf.needsInput() || inf.needsDictionary()) break;
+      }
+      inf.end();
+      byte[] jBody = jba.toByteArray();
+      java.nio.ByteBuffer jbb = java.nio.ByteBuffer.wrap(jBody).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+      float[] jPts = new float[N_PTS * 2];
+      int ax = 0, ay = 0;
+      for (int p = 0; p < N_PTS; p++) {
+        ax += jbb.getInt();
+        ay += jbb.getInt();
+        jPts[2 * p] = ax;
+        jPts[2 * p + 1] = ay;
+      }
+      long s1 = System.nanoTime();
+
+      byte[] rBody = NativeFeedRs.inflateSprt(sprt, sprt.length);
+      float[] rPts = new float[N_PTS * 2];
+      boolean okUnpack = rBody != null && NativeFeedRs.unpackDeltas(rBody, 0, N_PTS, rPts);
+      long s2 = System.nanoTime();
+
+      int sprtDiff = okUnpack && jBody.length == rBody.length ? 0 : 1;
+      if (sprtDiff == 0) {
+        for (int i = 0; i < rPts.length; i++) {
+          if (jPts[i] != rPts[i]) { sprtDiff++; break; }
+        }
+      }
+      double sprtJavaMs = (s1 - s0) / 1e6;
+      double sprtRustMs = (s2 - s1) / 1e6;
+
+      String msg = String.format(java.util.Locale.US,
+          "FeedRs bench: pose5k java=%.2fms rust=%.2fms (%.2fx) diff=%d | sprt50k java=%.2fms rust=%.2fms (%.2fx) diff=%d",
+          poseJavaMs, poseRustMs, poseJavaMs / Math.max(0.01, poseRustMs), poseDiff,
+          sprtJavaMs, sprtRustMs, sprtJavaMs / Math.max(0.01, sprtRustMs), sprtDiff);
+      sb.append(msg);
+      Log.i(TAG, msg);
+    } catch (Throwable t) {
+      sb.append("ERR: ").append(t);
+      Log.e(TAG, "FeedRs bench failed", t);
+    }
+    tv.setText(sb.toString());
+  }
+
+  // On-device GlCull Java vs ARM NEON parity & latency benchmark (launch with --ez bench_cull true).
+  private void runGlCullBench() {
+    android.widget.TextView tv = new android.widget.TextView(this);
+    tv.setBackgroundColor(0xFF0E1117);
+    tv.setTextColor(0xFFE6EDF3);
+    tv.setPadding(24, 24, 24, 24);
+    tv.setTextSize(14f);
+    tv.setText("Running GlCull NEON benchmark...");
+    setContentView(tv);
+    NativeNeon.ensureLoaded(this);
+    java.util.Random rnd = new java.util.Random(7);
+    java.util.List<float[]> pts = new java.util.ArrayList<float[]>();
+    java.util.List<Integer> cls = new java.util.ArrayList<Integer>();
+    for (int dir = 0; dir < 2; dir++) {
+      for (float u = -4000; u <= 4000; u += 60) {
+        int c = rnd.nextInt(5);
+        for (float v = -4000; v < 4000; v += 150) {
+          float[] p = new float[12];
+          for (int j = 0; j < 6; j++) {
+            float w = v + 30 * j, o = u + (float) rnd.nextGaussian() * 2;
+            p[2 * j] = dir == 0 ? w : o;
+            p[2 * j + 1] = dir == 0 ? o : w;
+          }
+          pts.add(p);
+          cls.add(c);
+        }
+      }
+    }
+    float[][] rp = pts.toArray(new float[0][]);
+    int[] rc = new int[rp.length];
+    for (int i = 0; i < rc.length; i++) rc[i] = cls.get(i);
+    float[] rat = new float[rp.length];
+    float[][] rb = new float[rp.length][];
+    for (int i = 0; i < rp.length; i++) {
+      float x0 = Float.MAX_VALUE, y0 = Float.MAX_VALUE, x1 = -Float.MAX_VALUE, y1 = -Float.MAX_VALUE;
+      float[] p = rp[i];
+      for (int j = 0; j + 1 < p.length; j += 2) {
+        if (p[j] < x0) x0 = p[j]; if (p[j] > x1) x1 = p[j];
+        if (p[j + 1] < y0) y0 = p[j + 1]; if (p[j + 1] > y1) y1 = p[j + 1];
+      }
+      rb[i] = new float[] {x0, y0, x1, y1};
+    }
+    float[][] up = new float[53][];
+    float[][] ub = new float[53][];
+    float[] uat = new float[53];
+    for (int i = 0; i < 53; i++) {
+      float[] p = new float[12];
+      float x0 = Float.MAX_VALUE, y0 = Float.MAX_VALUE, x1 = -Float.MAX_VALUE, y1 = -Float.MAX_VALUE;
+      for (int j = 0; j < 6; j++) {
+        double t = (i * 5 + j) * 30.0;
+        p[2 * j] = (float) (-4000 + t);
+        p[2 * j + 1] = (float) (800 * Math.sin(t / 1500));
+        if (p[2 * j] < x0) x0 = p[2 * j]; if (p[2 * j] > x1) x1 = p[2 * j];
+        if (p[2 * j + 1] < y0) y0 = p[2 * j + 1]; if (p[2 * j + 1] > y1) y1 = p[2 * j + 1];
+      }
+      up[i] = p; ub[i] = new float[] {x0, y0, x1, y1}; uat[i] = i * 150;
+    }
+
+    GlCull.nativeOps = null;
+    GlCull jc = new GlCull(null, 5, 1, rp, rb, rc, rat, up, ub, null, uat);
+    GlCull nc = new GlCull(null, 5, 1, rp, rb, rc, rat, up, ub, null, uat);
+    java.nio.ByteBuffer jb = java.nio.ByteBuffer.allocateDirect(jc.bytes()).order(java.nio.ByteOrder.nativeOrder());
+    java.nio.ByteBuffer nb = java.nio.ByteBuffer.allocateDirect(nc.bytes()).order(java.nio.ByteOrder.nativeOrder());
+    float[] tmp = new float[4088];
+
+    long p0 = System.nanoTime();
+    jc.pack(jb, tmp);
+    long p1 = System.nanoTime();
+    GlCull.nativeOps = NativeNeon.glCullOps();
+    long p2 = System.nanoTime();
+    nc.pack(nb, tmp);
+    long p3 = System.nanoTime();
+    int byteDiff = 0;
+    for (int i = 0; i < jc.bytes(); i++) if (jb.get(i) != nb.get(i)) byteDiff++;
+
+    long javaNs = 0, neonNs = 0;
+    int frameDiff = 0, frames = 0;
+    double along = 0;
+    for (int f = 0; f < 300; f++) {
+      float ce, cn, ch, sh, ik;
+      if (f < 200) {
+        double spd = 10 + 25 * (0.5 + 0.5 * Math.sin(f / 40.0));
+        along += spd / 30;
+        double t = along, h = Math.atan2(1, 800 / 1500.0 * Math.cos(t / 1500));
+        ce = (float) (-4000 + t); cn = (float) (800 * Math.sin(t / 1500));
+        ch = (float) Math.cos(h); sh = (float) Math.sin(h);
+        ik = (float) (70.03 / Math.max(200, Math.min(600, spd * 20)));
+      } else {
+        ce = (rnd.nextFloat() - 0.5f) * 6000; cn = (rnd.nextFloat() - 0.5f) * 6000;
+        double h = rnd.nextDouble() * 2 * Math.PI;
+        ch = (float) Math.cos(h); sh = (float) Math.sin(h);
+        ik = (float) (70.03 / (120 + rnd.nextDouble() * 480));
+      }
+      GlCull.nativeOps = null;
+      long a0 = System.nanoTime();
+      jc.cull(ce, cn, ch, sh, ik, -380f, 240f, -45f, 185f);
+      long a1 = System.nanoTime();
+      GlCull.nativeOps = NativeNeon.glCullOps();
+      long a2 = System.nanoTime();
+      nc.cull(ce, cn, ch, sh, ik, -380f, 240f, -45f, 185f);
+      long a3 = System.nanoTime();
+      if (f >= 20) { javaNs += (a1 - a0); neonNs += (a3 - a2); frames++; }
+      boolean same = true;
+      for (int g = 0; g <= 6 && same; g++) same = jc.rFrom[g] == nc.rFrom[g];
+      for (int r = 0; r < jc.rFrom[6] && same; r++) same = jc.rStart[r] == nc.rStart[r] && jc.rLen[r] == nc.rLen[r];
+      if (!same) frameDiff++;
+    }
+    jc.close();
+    nc.close();
+    double pj = (p1 - p0) / 1e6, pn = (p3 - p2) / 1e6;
+    double cj = (javaNs / (double) frames) / 1000.0, cnUs = (neonNs / (double) frames) / 1000.0;
+    String msg = String.format(java.util.Locale.US,
+        "GlCull bench (%d pieces): pack java=%.1fms neon=%.1fms (%.1fx), cull java=%.1fus neon=%.1fus (%.1fx), byteDiff=%d frameDiff=%d",
+        jc.count, pj, pn, pj / Math.max(0.01, pn), cj, cnUs, cj / Math.max(0.1, cnUs), byteDiff, frameDiff);
+    Log.i(TAG, msg);
+    tv.setText(msg);
+  }
+
+  // Emulator-only loopback H.264 bridge (127.0.0.1:5290 -> @aaroad.cstream) for testing ClusterStreamView.
+  private static boolean emuCstreamStarted;
+  private static void startEmuCstreamBridge() {
+    if (emuCstreamStarted) return;
+    emuCstreamStarted = true;
+    final Object lock = new Object();
+    final java.io.DataOutputStream[] outHolder = new java.io.DataOutputStream[1];
+    Thread localT = new Thread(new Runnable() {
+      @Override public void run() {
+        try {
+          android.net.LocalServerSocket srv = new android.net.LocalServerSocket(ClusterStreamRelay.SOCKET_NAME);
+          Log.i(TAG, "emu cstream bridge listening on @" + ClusterStreamRelay.SOCKET_NAME);
+          while (true) {
+            android.net.LocalSocket s = srv.accept();
+            synchronized (lock) { outHolder[0] = new java.io.DataOutputStream(s.getOutputStream()); }
+            Log.i(TAG, "emu cstream bridge meter connected");
+          }
+        } catch (Throwable t) {
+          Log.w(TAG, "emu cstream local error: " + t);
+        }
+      }
+    }, "emu-cstream-local");
+    localT.setDaemon(true);
+    localT.start();
+    Thread tcpT = new Thread(new Runnable() {
+      @Override public void run() {
+        byte[] buf = new byte[ClusterStreamRelay.MAX_FRAME];
+        try {
+          java.net.ServerSocket ss = new java.net.ServerSocket();
+          ss.setReuseAddress(true);
+          ss.bind(new java.net.InetSocketAddress("127.0.0.1", 5290));
+          Log.i(TAG, "emu cstream bridge listening on 127.0.0.1:5290");
+          while (true) {
+            java.net.Socket c = ss.accept();
+            c.setTcpNoDelay(true);
+            try {
+              java.io.DataInputStream in = new java.io.DataInputStream(c.getInputStream());
+              while (true) {
+                int len = in.readInt();
+                if (len <= 0 || len > ClusterStreamRelay.MAX_FRAME) break;
+                in.readFully(buf, 0, len);
+                synchronized (lock) {
+                  if (outHolder[0] != null) {
+                    outHolder[0].writeInt(len);
+                    outHolder[0].write(buf, 0, len);
+                    outHolder[0].flush();
+                  }
+                }
+              }
+            } catch (Throwable ignored) {
+            } finally {
+              try { c.close(); } catch (Throwable ignored) {}
+            }
+          }
+        } catch (Throwable t) {
+          Log.w(TAG, "emu cstream tcp error: " + t);
+        }
+      }
+    }, "emu-cstream-tcp");
+    tcpT.setDaemon(true);
+    tcpT.start();
   }
 
   // GL_RENDERER / GL_VERSION / extensions / limits from a throwaway pbuffer context, to logcat (tag AaroadEmu).
@@ -338,7 +655,7 @@ public class EmuActivity extends Activity {
     rightCol.addView(title);
 
     final FrameLayout clusterFrame = new FrameLayout(this);
-    clusterFrame.setBackgroundColor(initialLight ? 0xFFE9EEF7 : 0xFF0E121A);
+    clusterFrame.setBackgroundColor(android.graphics.Color.TRANSPARENT);
     final CieloClusterCard clusterCard = new CieloClusterCard(this);
     activeClusterCard = clusterCard;
     clusterCard.setLightMode(initialLight, false);
@@ -352,7 +669,16 @@ public class EmuActivity extends Activity {
       clusterCard.setDemoMode(true);
     }
     if (!liveFeed && demoMedia) {
-      clusterCard.setMedia("Boots on the Ground", "803Fresh", 0);
+      android.graphics.Bitmap demoArt = makeDemoCoverBitmap();
+      clusterCard.setMedia("ocean eyes", "Billie Eilish", 0);
+      try {
+        java.lang.reflect.Field fArt = CieloClusterCard.class.getDeclaredField("mediaArtBmp");
+        fArt.setAccessible(true);
+        fArt.set(clusterCard, demoArt);
+        java.lang.reflect.Field fProg = CieloClusterCard.class.getDeclaredField("mediaProgress");
+        fProg.setAccessible(true);
+        fProg.setFloat(clusterCard, 0.36f);
+      } catch (Throwable ignored) {}
     }
     if (!liveFeed && demoVol) {
       clusterCard.showVolume(22, HeaderEvent.VOLUME_MAX);
@@ -360,8 +686,17 @@ public class EmuActivity extends Activity {
     clusterCard.startLive();
     clusterFrame.addView(clusterCard, new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    final android.widget.LinearLayout.LayoutParams clusterLp = new android.widget.LinearLayout.LayoutParams(clusterW, clusterH);
-    rightCol.addView(clusterFrame, clusterLp);
+
+    final FrameLayout bezelWrap = new FrameLayout(this);
+    final CivicTachBezelView bezelView = new CivicTachBezelView(this);
+    bezelWrap.addView(bezelView, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    final FrameLayout.LayoutParams innerClusterLp = new FrameLayout.LayoutParams(
+        clusterW, clusterH, android.view.Gravity.CENTER);
+    bezelWrap.addView(clusterFrame, innerClusterLp);
+    final int bezelH = Math.round(clusterW * 530f / 780f);
+    final android.widget.LinearLayout.LayoutParams clusterLp = new android.widget.LinearLayout.LayoutParams(clusterW, bezelH);
+    rightCol.addView(bezelWrap, clusterLp);
 
     final android.widget.LinearLayout.LayoutParams rightLp = new android.widget.LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -377,13 +712,20 @@ public class EmuActivity extends Activity {
         int mw = Math.min(1200, Math.round((innerW - gap) * 0.56f));
         int mh = Math.round(mw * 480f / 800f);
         int cw = Math.min(876, innerW - gap - mw);
-        int ch = Math.round(cw * 215f / 584f);
+        int bh = Math.round(cw * 530f / 780f);
+        int icw = Math.round(cw * 584f / 780f);
+        int ich = Math.round(cw * 215f / 780f);
         mainLp.width = mw;
         mainLp.height = mh;
         mainFrame.setLayoutParams(mainLp);
         clusterLp.width = cw;
-        clusterLp.height = ch;
-        clusterFrame.setLayoutParams(clusterLp);
+        clusterLp.height = bh;
+        bezelWrap.setLayoutParams(clusterLp);
+        innerClusterLp.width = icw;
+        innerClusterLp.height = ich;
+        innerClusterLp.topMargin = Math.round(cw * 212f / 780f);
+        innerClusterLp.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
+        clusterFrame.setLayoutParams(innerClusterLp);
         rightLp.width = cw;
         rightCol.setLayoutParams(rightLp);
         root.requestLayout();
@@ -395,7 +737,6 @@ public class EmuActivity extends Activity {
       @Override
       public void onThemeChanged(boolean light) {
         root.setBackgroundColor(light ? 0xFFE3E8F2 : 0xFF0B0E14);
-        clusterFrame.setBackgroundColor(light ? 0xFFE9EEF7 : 0xFF0E121A);
         title.setTextColor(light ? 0xFF334055 : 0xFF9AA6BC);
         if (backdrop != null) backdrop.setLightMode(light, true);
         clusterCard.setLightMode(light);
@@ -755,6 +1096,110 @@ public class EmuActivity extends Activity {
       p.setTextSize(26f);
       c.drawText("⏮", ml + mw - 122f, ctrlY + 9f, p);
       c.drawText("⏭", ml + mw - 52f, ctrlY + 9f, p);
+    }
+  }
+
+  private static android.graphics.Bitmap makeDemoCoverBitmap() {
+    int sz = 128;
+    android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(sz, sz, android.graphics.Bitmap.Config.ARGB_8888);
+    android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+    android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+    p.setShader(new android.graphics.LinearGradient(0, 0, sz, sz,
+        new int[] {0xFF1D4E89, 0xFF00A896, 0xFFFF6B6B}, new float[] {0f, 0.55f, 1f},
+        android.graphics.Shader.TileMode.CLAMP));
+    c.drawRect(0, 0, sz, sz, p);
+    p.setShader(null);
+    p.setColor(0x66FFE082);
+    c.drawCircle(sz * 0.72f, sz * 0.28f, sz * 0.28f, p);
+    p.setColor(0x55FFFFFF);
+    c.drawCircle(sz * 0.42f, sz * 0.52f, sz * 0.22f, p);
+    p.setColor(0xCCFFFFFF);
+    c.drawCircle(sz * 0.42f, sz * 0.52f, sz * 0.12f, p);
+    return bmp;
+  }
+
+  // Emulator-only 2019 Civic circular tachometer arc bezel matching the real instrument cluster photo.
+  private static final class CivicTachBezelView extends View {
+    private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.RectF arc = new android.graphics.RectF();
+
+    CivicTachBezelView(android.content.Context ctx) { super(ctx); }
+
+    @Override
+    protected void onDraw(android.graphics.Canvas c) {
+      float w = getWidth();
+      float h = getHeight();
+      if (w <= 0 || h <= 0) return;
+      // Virtual 780x530 bezel coordinate space matching real 2019 Civic photo where 584x215 LCD sits inside the ring
+      float s = w / 780f;
+      c.save();
+      c.scale(s, s);
+      float vh = h / s;
+      p.setStyle(android.graphics.Paint.Style.FILL);
+      p.setColor(0xFF06070A);
+      c.drawRoundRect(new android.graphics.RectF(0f, 0f, 780f, vh), 34f, 34f, p);
+
+      float cx = 390f;
+      float cy = 352f;
+      float rad = 325f;
+      arc.set(cx - rad, cy - rad, cx + rad, cy + rad);
+
+      // Soft dark red inner tachometer glow ring
+      p.setStyle(android.graphics.Paint.Style.STROKE);
+      p.setStrokeWidth(26f);
+      p.setColor(0xFF8C140A);
+      c.drawArc(arc, 162f, 216f, false, p);
+
+      // Outer white glowing arc
+      p.setStrokeWidth(6f);
+      p.setColor(0xFFDDE3EC);
+      float rOut = rad + 17f;
+      arc.set(cx - rOut, cy - rOut, cx + rOut, cy + rOut);
+      c.drawArc(arc, 160f, 220f, false, p);
+
+      // Crisp RPM numbers 0..8 wrapping completely OUTSIDE the 584x215 overlay
+      p.setStyle(android.graphics.Paint.Style.FILL);
+      p.setTextAlign(android.graphics.Paint.Align.CENTER);
+      p.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
+      p.setTextSize(23f);
+      for (int i = 0; i <= 8; i++) {
+        double deg = 168.0 + i * (204.0 / 8.0);
+        double radA = Math.toRadians(deg);
+        float tx = cx + (float) Math.cos(radA) * (rad - 34f);
+        float ty = cy + (float) Math.sin(radA) * (rad - 34f) + 8f;
+        p.setColor(i >= 7 ? 0xFFFF5A4F : 0xFFEAEFF7);
+        c.drawText(String.valueOf(i), tx, ty, p);
+      }
+
+      // Top "0 mph" readout sitting right inside the arch above the 584x215 overlay
+      p.setColor(0xFFFFFFFF);
+      p.setTextSize(64f);
+      c.drawText("0", cx + 4f, 192f, p);
+      p.setColor(0xFFC7CDD6);
+      p.setTextSize(19f);
+      c.drawText("mph", cx + 54f, 188f, p);
+      p.setTextSize(12.5f);
+      c.drawText("x1000r/min", cx, 118f, p);
+
+      // Idle tachometer needle near ~750 RPM
+      double needleA = Math.toRadians(168.0 + 0.75 * (204.0 / 8.0));
+      p.setStyle(android.graphics.Paint.Style.STROKE);
+      p.setStrokeWidth(5f);
+      p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+      p.setColor(0xFFFF6A2B);
+      c.drawLine(cx + (float) Math.cos(needleA) * (rad - 14f),
+                 cy + (float) Math.sin(needleA) * (rad - 14f),
+                 cx + (float) Math.cos(needleA) * (rad + 24f),
+                 cy + (float) Math.sin(needleA) * (rad + 24f), p);
+
+      // Bottom factory strip (65°F · 165654 miles · 10:38)
+      p.setStyle(android.graphics.Paint.Style.FILL);
+      p.setColor(0xFFDDE3EC);
+      p.setTextSize(21f);
+      c.drawText("65°F", 268f, 466f, p);
+      c.drawText("165654 miles", 404f, 466f, p);
+      c.drawText("10:38", 548f, 466f, p);
+      c.restore();
     }
   }
 }

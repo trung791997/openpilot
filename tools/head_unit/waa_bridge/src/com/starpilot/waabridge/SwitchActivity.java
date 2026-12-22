@@ -82,6 +82,9 @@ public class SwitchActivity extends Activity {
   private final TextView[] barBtns = new TextView[3];
   private TextView themeDarkBtn;
   private TextView themeLightBtn;
+  private TextView wifiDrivingBtn;
+  private TextView wifiDebugBtn;
+  private TextView wifiHint;
   private TextView[] healthBadges = new TextView[4];
   private TextView[] healthSubViews = new TextView[4];
 
@@ -89,6 +92,7 @@ public class SwitchActivity extends Activity {
   private String curBar = "bubbles";
   private String curTheme = "dark";
   private boolean curDualZone = false;
+  private boolean curDebugWifi = false;
   private boolean healthLoopRunning = false;
   private final Handler ui = new Handler(Looper.getMainLooper());
   private static final AtomicBoolean busy = new AtomicBoolean();
@@ -430,6 +434,38 @@ public class SwitchActivity extends Activity {
     status = makeText("Pick a source.", 12, COL_MUTED, false);
     status.setMaxLines(2);
     card.addView(status);
+
+    View div = new View(this);
+    div.setBackgroundColor(0x14FFFFFF);
+    card.addView(div, spaced(ViewGroup.LayoutParams.MATCH_PARENT, 1, 0, dp(8), 0, dp(8)));
+
+    LinearLayout wifiRow = new LinearLayout(this);
+    wifiRow.setOrientation(LinearLayout.HORIZONTAL);
+    wifiRow.setGravity(Gravity.CENTER_VERTICAL);
+    wifiRow.addView(makeText("Wi-Fi Mode", 13, COL_TEXT, true),
+        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
+    LinearLayout wifiSeg = new LinearLayout(this);
+    wifiSeg.setOrientation(LinearLayout.HORIZONTAL);
+    wifiSeg.setBackgroundDrawable(roundRect(COL_TONAL, 0, dp(18)));
+    wifiSeg.setPadding(dp(3), dp(3), dp(3), dp(3));
+    wifiDrivingBtn = makePillButton("Driving", Color.TRANSPARENT, COL_MUTED, 12, dp(10), dp(6));
+    wifiDrivingBtn.setGravity(Gravity.CENTER);
+    wifiDrivingBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { selectWifiMode(false); }
+    });
+    wifiDebugBtn = makePillButton("Debug", Color.TRANSPARENT, COL_MUTED, 12, dp(10), dp(6));
+    wifiDebugBtn.setGravity(Gravity.CENTER);
+    wifiDebugBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { selectWifiMode(true); }
+    });
+    wifiSeg.addView(wifiDrivingBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    wifiSeg.addView(wifiDebugBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    wifiRow.addView(wifiSeg, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f));
+    card.addView(wifiRow, spaced(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, dp(4)));
+
+    wifiHint = makeText("Driving · Wi-Fi client off (AP dedicated to Wireless AA)", 11, COL_MUTED, false);
+    wifiHint.setMaxLines(2);
+    card.addView(wifiHint);
     return card;
   }
 
@@ -477,6 +513,7 @@ public class SwitchActivity extends Activity {
     String[] cu = WaaService.loadCieloUiConfig(this);
     curTheme = cu[0];
     curDualZone = "true".equals(cu[1]);
+    curDebugWifi = HotspotGuard.isDebugWifiMode();
     syncControlsUi();
 
     boolean off = new File(KILL_FILE).exists();
@@ -537,13 +574,28 @@ public class SwitchActivity extends Activity {
     File kf = new File(WaaService.CIELO_CLIMATE_KILL);
     try {
       if (kf.exists()) {
-        if (!kf.delete()) {
+        if (!kf.delete() && new File("/system/xbin/su").exists()) {
+          Process p = Runtime.getRuntime().exec(new String[] {
+              "/system/xbin/su", "-c", "rm -f " + WaaService.CIELO_CLIMATE_KILL
+          });
+          p.waitFor();
+        }
+        if (kf.exists()) {
           clusterHint.setText("Cannot remove kill switch (needs HU shell).");
         } else {
           clusterHint.setText("Cielo Climate Screen enabled.");
         }
       } else {
-        if (!kf.createNewFile()) {
+        boolean created = false;
+        try { created = kf.createNewFile(); } catch (Throwable ignored) {}
+        if (!created && new File("/system/xbin/su").exists()) {
+          Process p = Runtime.getRuntime().exec(new String[] {
+              "/system/xbin/su", "-c",
+              "touch " + WaaService.CIELO_CLIMATE_KILL + " && chmod 666 " + WaaService.CIELO_CLIMATE_KILL
+          });
+          p.waitFor();
+        }
+        if (!kf.exists()) {
           clusterHint.setText("Cannot write kill switch (needs HU shell).");
         } else {
           clusterHint.setText("Stock Honda Climate restored.");
@@ -566,6 +618,19 @@ public class SwitchActivity extends Activity {
     } catch (Throwable t) {
       clusterHint.setText("Factory Climate app not installed on this device.");
     }
+  }
+
+  private void selectWifiMode(final boolean debug) {
+    curDebugWifi = debug;
+    syncControlsUi();
+    Thread t = new Thread(new Runnable() {
+      @Override
+      public void run() {
+        HotspotGuard.setDebugWifiMode(debug);
+      }
+    }, "waa-ui-wifi");
+    t.setDaemon(true);
+    t.start();
   }
 
   private void syncControlsUi() {
@@ -598,6 +663,20 @@ public class SwitchActivity extends Activity {
     climateToggleBtn.setText(climDisabled ? "Stock" : "Active");
     climateToggleBtn.setBackgroundDrawable(roundRect(climDisabled ? COL_WARN_BG : COL_PASS_BG, 0, dp(14)));
     climateToggleBtn.setTextColor(climDisabled ? COL_WARN_FG : COL_PASS_FG);
+
+    if (wifiDrivingBtn != null && wifiDebugBtn != null) {
+      wifiDrivingBtn.setBackgroundDrawable(roundRect(!curDebugWifi ? COL_PASS_BG : Color.TRANSPARENT, 0, dp(14)));
+      wifiDrivingBtn.setTextColor(!curDebugWifi ? COL_PASS_FG : COL_MUTED);
+      wifiDrivingBtn.setTypeface(Typeface.create("sans-serif", !curDebugWifi ? Typeface.BOLD : Typeface.NORMAL));
+      wifiDebugBtn.setBackgroundDrawable(roundRect(curDebugWifi ? COL_WARN_BG : Color.TRANSPARENT, 0, dp(14)));
+      wifiDebugBtn.setTextColor(curDebugWifi ? COL_WARN_FG : COL_MUTED);
+      wifiDebugBtn.setTypeface(Typeface.create("sans-serif", curDebugWifi ? Typeface.BOLD : Typeface.NORMAL));
+      if (wifiHint != null) {
+        wifiHint.setText(curDebugWifi
+            ? "Debug · Wi-Fi client + SSH/Tailscale on"
+            : "Driving · Wi-Fi client off (AP dedicated to Wireless AA)");
+      }
+    }
   }
 
   private void refreshHealthAsync() {
