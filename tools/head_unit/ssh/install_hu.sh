@@ -117,7 +117,7 @@ fi
 [ -f "$PUBKEY_FILE" ] || { echo "ERROR: missing public key file $PUBKEY_FILE" >&2; exit 1; }
 
 echo "=== Installing Dropbear SSH to /data/local/tmp/ssh ==="
-"$ADB" -s "$SERIAL" shell "mkdir -p /data/local/tmp/ssh && chmod 700 /data/local/tmp/ssh"
+"$ADB" -s "$SERIAL" shell "mkdir -p /data/local/tmp/ssh && chmod 755 /data/local/tmp/ssh"
 "$ADB" -s "$SERIAL" push "$DROPBEAR_BIN" /data/local/tmp/ssh/dropbearmulti
 "$ADB" -s "$SERIAL" push "$HERE/start_ssh.sh" /data/local/tmp/ssh/start_ssh.sh
 "$ADB" -s "$SERIAL" push "$PUBKEY_FILE" /data/local/tmp/ssh/authorized_keys
@@ -126,7 +126,7 @@ echo "=== Installing Dropbear SSH to /data/local/tmp/ssh ==="
 
 if [ "$WITH_TS" -eq 1 ]; then
   echo "=== Installing slim Tailscale to /data/local/tmp/ts ==="
-  "$ADB" -s "$SERIAL" shell "mkdir -p /data/local/tmp/ts && chmod 700 /data/local/tmp/ts"
+  "$ADB" -s "$SERIAL" shell "mkdir -p /data/local/tmp/ts && chmod 755 /data/local/tmp/ts"
   "$ADB" -s "$SERIAL" push "$TS_BIN" /data/local/tmp/ts/tailscale-combined
   "$ADB" -s "$SERIAL" push "$HERE/start_tailscale.sh" /data/local/tmp/ts/start_tailscale.sh
   "$ADB" -s "$SERIAL" shell "chmod 755 /data/local/tmp/ts/tailscale-combined /data/local/tmp/ts/start_tailscale.sh && rm -f /data/local/tmp/ts/tailscaled /data/local/tmp/ts/tailscale && ln -s tailscale-combined /data/local/tmp/ts/tailscaled && ln -s tailscale-combined /data/local/tmp/ts/tailscale"

@@ -15,7 +15,10 @@ PORT="${SSH_PORT:-2222}"
 [ -f "$AUTH" ] || { echo "missing $AUTH"; exit 1; }
 
 mkdir -p "$DIR" "$RUN_DIR"
-chmod 700 "$DIR" "$RUN_DIR"
+# Keep $DIR traversable (755) so unprivileged WaaService can detect start_ssh.sh on boot;
+# secret keys stay 600 and $RUN_DIR (/dev/hu_ssh) stays 700 root:root for Dropbear's check.
+chmod 755 "$DIR"
+chmod 700 "$RUN_DIR"
 cp "$AUTH" "$RUN_DIR/authorized_keys"
 chmod 600 "$RUN_DIR/authorized_keys"
 
@@ -28,7 +31,21 @@ if [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; then
   exit 0
 fi
 
-# -s disable password logins, -g disable password root logins, -e pass environment
-"$BIN" dropbear -s -g -e -r "$KEY" -D "$RUN_DIR" -p "$PORT" -P "$PID" </dev/null >/dev/null 2>&1
+# -F foreground inside HUP-ignored subshell so Dropbear reliably survives su -c exit.
+# -s disable password logins, -g disable password root logins, -e pass environment.
+if [ -x /system/bin/nohup ]; then
+  NOHUP="/system/bin/nohup"
+elif [ -x /system/xbin/nohup ]; then
+  NOHUP="/system/xbin/nohup"
+elif [ -x /system/xbin/busybox ]; then
+  NOHUP="/system/xbin/busybox nohup"
+else
+  NOHUP=""
+fi
+(
+  trap '' HUP
+  exec $NOHUP "$BIN" dropbear -F -s -g -e -r "$KEY" -D "$RUN_DIR" -p "$PORT" -P "$PID"
+) >"$DIR/dropbear.log" 2>&1 </dev/null &
+echo $! > "$PID"
 sleep 1
 echo "dropbear started on port $PORT (pid $(cat "$PID" 2>/dev/null))"
