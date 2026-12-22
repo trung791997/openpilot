@@ -29,5 +29,6 @@ if [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; then
 fi
 
 # -s disable password logins, -g disable password root logins, -e pass environment
-"$BIN" dropbear -s -g -e -r "$KEY" -D "$RUN_DIR" -p "$PORT" -P "$PID"
+"$BIN" dropbear -s -g -e -r "$KEY" -D "$RUN_DIR" -p "$PORT" -P "$PID" </dev/null >/dev/null 2>&1
+sleep 1
 echo "dropbear started on port $PORT (pid $(cat "$PID" 2>/dev/null))"

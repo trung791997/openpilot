@@ -129,7 +129,7 @@ if [ "$WITH_TS" -eq 1 ]; then
   "$ADB" -s "$SERIAL" shell "mkdir -p /data/local/tmp/ts && chmod 700 /data/local/tmp/ts"
   "$ADB" -s "$SERIAL" push "$TS_BIN" /data/local/tmp/ts/tailscale-combined
   "$ADB" -s "$SERIAL" push "$HERE/start_tailscale.sh" /data/local/tmp/ts/start_tailscale.sh
-  "$ADB" -s "$SERIAL" shell "chmod 755 /data/local/tmp/ts/tailscale-combined /data/local/tmp/ts/start_tailscale.sh && ln -sf tailscale-combined /data/local/tmp/ts/tailscaled && ln -sf tailscale-combined /data/local/tmp/ts/tailscale"
+  "$ADB" -s "$SERIAL" shell "chmod 755 /data/local/tmp/ts/tailscale-combined /data/local/tmp/ts/start_tailscale.sh && rm -f /data/local/tmp/ts/tailscaled /data/local/tmp/ts/tailscale && ln -s tailscale-combined /data/local/tmp/ts/tailscaled && ln -s tailscale-combined /data/local/tmp/ts/tailscale"
   "$ADB" -s "$SERIAL" shell "$SU_BIN -c 'sh /data/local/tmp/ts/start_tailscale.sh'"
 
   # Wait up to 6s for tailscaled control socket

@@ -12,8 +12,9 @@ LOG="$DIR/ts.log"
 [ -f /data/local/tmp/waa_no_tailscale ] && { echo "tailscale disabled (waa_no_tailscale)"; exit 0; }
 
 if [ -x "$COMBINED" ]; then
-  ln -sf tailscale-combined "$DIR/tailscaled"
-  ln -sf tailscale-combined "$DIR/tailscale"
+  rm -f "$DIR/tailscaled" "$DIR/tailscale"
+  ln -s tailscale-combined "$DIR/tailscaled"
+  ln -s tailscale-combined "$DIR/tailscale"
 fi
 
 [ -x "$BIN" ] || { echo "missing $BIN"; exit 1; }
@@ -29,11 +30,24 @@ if [ -f "$DIR/tailscaled.pid" ] && kill -0 "$(cat "$DIR/tailscaled.pid")" 2>/dev
   exit 0
 fi
 
-nohup "$BIN" \
-  --tun=userspace-networking \
-  --statedir="$STATE" \
-  --socket="$SOCK" \
-  --socks5-server=127.0.0.1:1055 \
-  --port=0 >"$LOG" 2>&1 </dev/null &
+if [ -x /system/bin/nohup ]; then
+  NOHUP="/system/bin/nohup"
+elif [ -x /system/xbin/nohup ]; then
+  NOHUP="/system/xbin/nohup"
+elif [ -x /system/xbin/busybox ]; then
+  NOHUP="/system/xbin/busybox nohup"
+else
+  NOHUP=""
+fi
+
+(
+  trap '' HUP
+  exec $NOHUP "$BIN" \
+    --tun=userspace-networking \
+    --statedir="$STATE" \
+    --socket="$SOCK" \
+    --socks5-server=127.0.0.1:1055 \
+    --port=0
+) >"$LOG" 2>&1 </dev/null &
 echo $! > "$DIR/tailscaled.pid"
 echo "tailscaled started (pid $(cat "$DIR/tailscaled.pid"), sock $SOCK, GOMEMLIMIT=$GOMEMLIMIT)"
