@@ -128,3 +128,8 @@ Revisit if: a drive shows early braking where vision under-reads a lead inside 3
 Decision: a second `BoschAStopGap` instance also accepts a camera lead (prob >= 0.9, inside 8 m, not pulling away) and may start under 0.5 m/s inside 6 m of a stopped lead. The two are combined by min/or. Sharing one gap memory was rejected: a shorter camera range opened the gap-growth release up to 0.75 s early.
 Evidence: 000001db 16:50, the lead was camera-only, the model's shouldStop flickered 7 times and the car crept to 1.9 m. Replay holds from 1010.7 s on. No earlier release than before on 6 routes; two launches 0.15 and 0.30 s later. Open-loop, so the real stopping gap is not known.
 Revisit if: takeoffs feel late behind a close lead, or the car still creeps.
+
+## C-020: The launch gain learns with ECON on, one gain for both modes (2026-12-22)
+Decision: `LaunchGainLearner` no longer skips launches with the ECON profile active. It compares the achieved accel with the ECON-scaled command that was sent. There is one saved gain (`HondaLaunchGain`) for ECON on and off; a second ECON slot was not added, because Peter drives in ECON most of the time.
+Evidence: route 000001ea seg 41-47, ECON on (sent accel was exactly 0.85 of the request in the launch window), gain stuck at its 1.4 maximum: 3 launches averaged 0.33-0.58 m/s^2 more than was sent, and gas halved in one step when the window closed. Learner replayed on those launches: 1.4 -> 1.1. Open-loop, not driven.
+Revisit if: launches lurch or feel weak after switching ECON, or the gain sits at its 0.9 floor and still over-delivers (the ECON gas factor is 0.71, so some step at the window end remains).

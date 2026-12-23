@@ -70,3 +70,4 @@ Started fresh on 2026-11-06 at `ea4c879de8`.
 ## Entry format
 `YYYY-MM-DD: <claim>. Evidence: <route ID / commit / command>. Level: static | replay | limited road evidence.`
 - 2026-12-22 StarPilot 7.1.4 port: not driven. Watch whether red Controls Mismatch alerts get rarer (route 000001d8 had two, both from 27-40 ms stalls against the 30 ms steering lease); the alert logic itself is unchanged.
+- 2026-12-22 Launch gain learns with ECON on (C-020). Evidence: learner replay on route 000001ea seg 41-47, 1.4 -> 1.1 over 3 launches. Level: replay (open-loop), not driven. Watch that takeoffs in ECON get softer over the first few launches.

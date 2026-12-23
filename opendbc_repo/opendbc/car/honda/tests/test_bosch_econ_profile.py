@@ -207,20 +207,12 @@ def test_launch_scale_softens_the_launch_command_only_while_the_window_is_open()
   assert abs(on[-1][0][0] - 1.2) < 1e-9
 
 
-def test_econ_cannot_move_the_launch_gain_learner():
-  # a completed launch whose error would step the gain (achieved accel far below the request): learner must not learn with ECON on
-  c_off, _ = launch_run(False, ticks=600, a_ego=0.0)
-  c_on, _ = launch_run(True, ticks=600, a_ego=0.0)
-  assert c_off.launch_learner.launches == 1 and c_off.launch_learner.gain != BL.LaunchGainLearner().gain  # ECON off still learns
-  assert c_on.launch_learner.launches == 0 and c_on.launch_learner.gain == BL.LaunchGainLearner().gain
-  # and one that ECON has just left (still easing out) does not learn either
-  c = make(BL)
-  for i in range(700):
-    econ = i < 125  # ECON switches off after the vehicle moved, so its ease-out overlaps the learner's measured span
-    v = 0.0 if i < 100 else min(4.0, (i - 100) * DT)
-    cc, cs = cc_cs("pid" if i >= 20 else "stopping", v, 0.0, econ=econ)
-    c.update(cc, cs, 1.2 if i >= 20 else 0.0)
-  assert c.launch_learner.gain == BL.LaunchGainLearner().gain
+def test_launch_gain_learns_with_econ_on_against_the_scaled_command():
+  start = BL.LaunchGainLearner().gain
+  sent = 1.2 * ECON_LAUNCH_SCALE  # achieving exactly what was sent is no error, though it is 0.18 below the planner request
+  for a_ego, gain in ((0.0, start + 0.1), (sent, start), (1.5, start - 0.1)):
+    c, _ = launch_run(True, ticks=600, a_ego=a_ego)
+    assert c.launch_learner.launches == 1 and abs(c.launch_learner.gain - gain) < 1e-9, a_ego
 
 
 def test_gas_learner_sees_the_command_actually_sent():

@@ -269,8 +269,8 @@ BOSCH_A_COAST_GUARD_HOLD_S = 10.0    # s; Edward dba1efd593, Accord; not yet val
 #     in the path is the gas step cap (+60 gas units per 50 Hz tick, about 4 m/s^3 on the lookup slope), looser than this, so this one binds.
 #     It is not applied while the launch window is open (the launch scale below is the launch's softening).
 #   ECON_LAUNCH_SCALE: while the Smooth Launch window is open the positive accel is multiplied by this instead (no speed or
-#     request gate), eased in and out over ECON_BLEND_S. It is applied to the command before the gas lookup; the launch gain
-#     learner is not changed, and it is not allowed to learn from a launch with the profile active (see _update_civic).
+#     request gate), eased in and out over ECON_BLEND_S. It is applied to the command before the gas lookup. The launch
+#     gain learner measures against that scaled command, so it learns with ECON on too (one gain for both, C-020).
 #   ECON_BLEND_S: an ECON switch (and the launch scale edge) eases in or out over this long, so no tick steps the command.
 ECON_ACCEL_SCALE = 0.85
 ECON_SCALE_MIN_V = 5.0       # m/s
@@ -790,7 +790,6 @@ class BoschLongitudinal:
     raw_wind_mps2 = wind_brake_mps2
     if flat_coast and CS.out.vEgo >= CIVIC_FLAT_COAST_WIND_V:
       wind_brake_mps2 = 0.0
-    eco_active = False
     if self.econ_shaper is not None:
       # ECON eco profile: shape the positive request before the force, the learner and the lookup see it, so all three work on the
       # command actually sent. No-op (same float back) with ECON off; never runs in the stopping state or without long control.
@@ -799,7 +798,6 @@ class BoschLongitudinal:
                                            bool(CC.longActive and actuators.longControlState != LongCtrlState.stopping))
       if self.accel != raw_accel:
         self.pre_pid_accel += self.accel - raw_accel  # the gas-alpha learner compares against the command sent too
-      eco_active = self.econ_shaper.w > 0.0  # the launch gain learner skips any measured tick with the profile on or easing out
     force_offset = wind_brake_mps2 * learner.windfactor
     gas_pedal_force = self.accel + hill_brake + force_offset
     if flat_coast:
@@ -832,7 +830,7 @@ class BoschLongitudinal:
                                               brake_force_offset, hill_brake, gas_force=gas_pedal_force)
     if self.launch_window is not None and self.launch_learner is not None and not self.launch_tune_enabled:  # after the ramp step, so it sees this tick's brake_edge.limited; no output depends on it
       self.launch_learner.update(self.launch_window, self.accel, CS.out.aEgo, actuators.longControlState == LongCtrlState.stopping,
-                                 self.brake_edge.limited or eco_active)
+                                 self.brake_edge.limited)
     if self.coast_enabled:
       self._update_coast_learner(CC, CS, gas_pedal_force)
     self.bosch_last_gas = self.gas  # the base gas; the response trim below is not fed back into the ramp limit
