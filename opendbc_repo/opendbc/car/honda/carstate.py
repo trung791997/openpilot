@@ -285,6 +285,9 @@ class CarState(CarStateBase):
       # PEDAL_GAS is a raw count (DBC scale 1); one count (noise or a resting foot) is not a press. Must match panda honda.h (byte0 >= 2).
       ret.gasPressed = cp.vl["POWERTRAIN_DATA"]["PEDAL_GAS"] > 1.5
 
+    # selfdrived waits for the engine before the Bosch radar is silenced
+    ret.deprecated.engineRpm = cp.vl["POWERTRAIN_DATA"]["ENGINE_RPM"]
+
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
     if self.modified_eps and self.CP.flags & HondaFlags.MEPS_ANGLE_MODE:
       # angle mode: the EPS owns the override law, so the press detector (it only reports) runs on fixed levels, up to 5 deg
