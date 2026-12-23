@@ -690,6 +690,36 @@ class FeatureSettingsOwner:
     return commit_exact(self.params, key="HondaBoschCoast", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".honda-bosch-coast-").verified
 
+  def _honda_bosch_coast_to_set_speed_capability(self):
+    """Same car gate as Coast Before Braking: the Honda Bosch-A cars with openpilot longitudinal the planner rule runs on."""
+    return self._honda_bosch_coast_capability()
+
+  def _apply_honda_bosch_coast_to_set_speed(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and
+              request.capability == self._honda_bosch_coast_to_set_speed_capability() and
+              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="HondaCoastToSetSpeed", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".honda-coast-to-set-speed-").verified
+
+  def _honda_lead_coast_capability(self):
+    """Same car gate as Coast Before Braking: the Honda Bosch-A cars with openpilot longitudinal the planner rule runs on."""
+    return self._honda_bosch_coast_capability()
+
+  def _apply_honda_lead_coast(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and
+              request.capability == self._honda_lead_coast_capability() and
+              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="HondaLeadCoast", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".honda-lead-coast-").verified
+
   def _toyota_sng_capability(self):
     from opendbc.car.toyota.sng import eligible
     cp = self.vehicle_params()
@@ -1181,6 +1211,7 @@ class FeatureSettingsOwner:
           self._honda_angle_understeer_capability() is not None or
           self._honda_bosch_launch_tune_capability() is not None or
           self._honda_bosch_coast_capability() is not None or
+          self._honda_bosch_coast_to_set_speed_capability() is not None or
           preap_radar_capability(self.vehicle_params()) is not None):
         rows.append(FeatureRow("", "Vehicle Settings", "Configure features supported by your vehicle", page=FeaturePage.VEHICLE, available=True))
       rows.append(FeatureRow("", "Driving Personalities", "Adjust Aggressive, Standard, Relaxed and Traffic profiles",
@@ -1794,6 +1825,10 @@ class FeatureSettingsOwner:
       return self._apply_honda_bosch_launch_tune(request)
     if key == "HondaBoschCoast":
       return self._apply_honda_bosch_coast(request)
+    if key == "HondaCoastToSetSpeed":
+      return self._apply_honda_bosch_coast_to_set_speed(request)
+    if key == "HondaLeadCoast":
+      return self._apply_honda_lead_coast(request)
     if key == PLANNER_SELECTION_KEY:
       if request.value not in ("Off", "On") or not self.authority("preferences"):
         return False

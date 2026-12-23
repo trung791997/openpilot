@@ -190,8 +190,12 @@ def starpilot_main():
     except (OSError, ValueError):
       pass
   downhill_available = CP.openpilotLongitudinalControl and not (CP.passive or CP.dashcamOnly or CP.notCar)
+  # Coast to Set Speed (HondaCoastToSetSpeed) and Coast Behind Far Cars (HondaLeadCoast), default off, are read
+  # once at start, like the other saved-on features.
   longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP),
-                                             navigation_slowdown_percent=navigation_slowdown_percent)
+                                             navigation_slowdown_percent=navigation_slowdown_percent,
+                                             coast_to_set_speed=bool(params.get_bool("HondaCoastToSetSpeed")),
+                                             lead_coast=bool(params.get_bool("HondaLeadCoast")))
   downhill_request_ns = -1_000_000_000
   if downhill_available and 'REPLAY' in os.environ:
     longitudinal_planner.downhill_surplus_mps = read_surplus(params)

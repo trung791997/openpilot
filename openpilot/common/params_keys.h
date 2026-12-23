@@ -492,6 +492,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
     // Coast Before Braking on Honda Bosch-A longitudinal (opendbc/car/honda/bosch_longitudinal.py); read once at car start
     {"HondaBoschCoast", {PERSISTENT, BOOL, "0"}},
+    // Coast toward a lower set speed: cap the cruise brake at the coast value while the plan's limit is the set speed (longitudinal_planner.py)
+    {"HondaCoastToSetSpeed", {PERSISTENT, BOOL, "0"}},
+    // Coast behind far cars: cap the lead candidate at the coast value while a far lead limits the plan (longitudinal_planner.py)
+    {"HondaLeadCoast", {PERSISTENT, BOOL, "0"}},
     {"HondaCoastC0", {PERSISTENT, FLOAT, "0.21"}},
     {"HondaCoastC2", {PERSISTENT, FLOAT, "5.6e-05"}},
     {"HondaCoastSamples", {PERSISTENT, INT, "0"}},
