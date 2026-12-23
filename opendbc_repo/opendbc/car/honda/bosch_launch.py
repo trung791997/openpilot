@@ -4,8 +4,9 @@ The window state machine is Edward's #179 (Biscuit-Labs/openpilot, Accord only t
 it opens at a standstill under openpilot long with no pedal, starts a timer when the car first moves, and ends
 LAUNCH_FREEZE_S after that (normal end), or at once on a cancel or pedal (abort). While it is open the gas lookup uses the
 launch gain instead of the learned gas factor and the gas learner is frozen.
-Differences from #179: Civic only; the gain is learned (LaunchGainLearner below) instead of a constant; no hand-over of the gas
-factor at a normal end (the gas learner keeps its own value and no gas key is written).
+Differences from #179: Civic only; the gain is learned (LaunchGainLearner below) instead of a constant; after a normal
+end the applied factor eases from the launch gain to the learned one over LAUNCH_BLEND_S (the gas learner stays frozen until
+then, keeps its own value, and no gas key is written).
 
 LaunchGainLearner: per launch, not RLS. One launch that completes (normal end of the window) moves the gain by one step in the
 direction of its error; an aborted launch (cancel, driver pedal, or the planner braking / stopping during the window, which is how a
@@ -17,6 +18,9 @@ LAUNCH_FREEZE_S = 1.0   # window ends this long after vEgo first exceeds LAUNCH_
 LAUNCH_MOVE_V = 0.3     # m/s
 LAUNCH_STOPPED_V = 0.05  # m/s, "at a standstill" for opening the window
 LAUNCH_FACTOR = 1.1     # starting gas factor used by the lookup while the window is open (the learner's start value)
+LAUNCH_BLEND_S = 0.5    # after a normal end the gas factor eases from the launch gain to the learned factor over this long
+# Replay of 12 launches from 2026-12-22 (gain 1.4, ECON on): the largest one-tick gas drop at the end of the window falls from a
+# median of 350 to 49 counts. 1.0 s gives 44 but adds twice the extra speed (model: 0.25 against 0.12 m/s).
 
 
 class LaunchWindow:
@@ -28,6 +32,7 @@ class LaunchWindow:
     self.open = False
     self.move_s = None  # seconds since vEgo first exceeded LAUNCH_MOVE_V, None until it did
     self.completed = False  # True for exactly the tick the window ends normally
+    self.blend = 0.0  # weight of the launch gain: 1 while open, eases to 0 after a normal end, 0 at once on an abort
 
   def update(self, stopping: bool, long_active: bool, driver_pedal: bool, v_ego: float) -> bool:
     """One tick. Returns self.open. self.completed is set on the tick of a normal end only."""
@@ -39,6 +44,9 @@ class LaunchWindow:
       if stopping or v_ego < LAUNCH_STOPPED_V:
         self.open = True
         self.move_s = None
+        self.blend = 1.0
+      else:
+        self.blend = max(0.0, self.blend - self.dt / LAUNCH_BLEND_S)
       return self.open
     if self.move_s is None:
       if v_ego > LAUNCH_MOVE_V and not stopping:

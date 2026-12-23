@@ -375,6 +375,25 @@ def civic_creep_trim(v_ego: float, accel: float) -> float:
   return float(np.interp(v_ego, CIVIC_CREEP_TRIM_V_BP, CIVIC_CREEP_TRIM_V) * np.interp(accel, CIVIC_CREEP_TRIM_ACCEL_BP, [1.0, 0.0]))
 
 
+# Civic request slope (2026-12-23): the learned gas factor multiplies the request too, so a factor of 0.65 also makes the gas follow the
+# request at 0.65 of the table slope. Five ECON-on routes (1e3 1e4 1e9 1ea 1eb, gas on, brake off, 26.5k half-second windows): the car
+# needs 0.93-1.25 of the table slope at every speed from 5 m/s up, in the fit and the held-out drives, while the factor sat at 0.61-0.97.
+# So it ran +0.2..+0.35 m/s^2 over when asked to slow (worst uphill) and under when asked for 0.6 and up, with no lag dependence.
+# This puts the request back on the full table slope around the request where the learned gas was already right (the pivot).
+# Only for a factor below 1: above 1 it would add gas while slowing. Fades in where the creep trim fades out.
+# Shares the creep trim's floor: gas that was on never goes to zero (without it the replay had up to 1.9x the gas on/off flips).
+# The brake decision does not see it. ECON off: factor 0.88, so a small change; slope not measured there. Replay only, not driven.
+CIVIC_REQUEST_PIVOT_BP = [12.0, 18.0, 25.0, 32.0]  # m/s
+CIVIC_REQUEST_PIVOT_V = [0.55, 0.4, 0.2, 0.15]  # m/s^2 requested
+CIVIC_REQUEST_SLOPE_V_BP = [7.0, 9.0]  # m/s; none below, full above
+
+
+def civic_request_slope(v_ego: float, accel: float, gasfactor: float) -> float:
+  """Added to the gas table input, m/s^2."""
+  weight = max(0.0, 1.0 - gasfactor) * np.interp(v_ego, CIVIC_REQUEST_SLOPE_V_BP, [0.0, 1.0])
+  return float(weight * (accel - np.interp(v_ego, CIVIC_REQUEST_PIVOT_BP, CIVIC_REQUEST_PIVOT_V)))
+
+
 def get_honda_bosch_wind_brake_mps2(v_ego: float) -> float:
   return float(np.interp(v_ego, [0.0, 13.4, 22.4, 31.3, 40.2], [0.0, 0.049, 0.136, 0.267, 0.441]))
 
@@ -825,8 +844,9 @@ class BoschLongitudinal:
       # applied factor from before this tick's update: the factor may not rise while the gas table is already saturated
       at_accel_max = gas_lookup_accel(gas_pedal_force, hill_brake, learner.gasfactor, min_gas,
                                       learner.calib) >= self.params.BOSCH_GAS_LOOKUP_BP[-1]
+    launch_blend = self.launch_window.blend if self.launch_window is not None else 0.0
     learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
-                   engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid and not self.coast_in and not self.launch_open,
+                   engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid and not self.coast_in and launch_blend == 0.0,
                    gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed, v_ego=CS.out.vEgo,
                    pitch=self.hill_pitch, at_accel_max=at_accel_max)
     # Saved values are the learned factors; the applied ones trail them through the filter.
@@ -834,11 +854,14 @@ class BoschLongitudinal:
     self.bosch_gas_factor_econ = learner.econ_gasfactor  # saved separately; None until the ECON-on slot is learned or loaded
     self.bosch_wind_factor = learner.raw_windfactor
     gas_lookup_force = gas_pedal_force + self.gas_alpha
-    lookup = gas_lookup_accel(gas_lookup_force, hill_brake, self.launch_learner.gain if self.launch_open else learner.gasfactor,
-                              min_gas, learner.calib)
+    gasfactor = learner.gasfactor
+    if launch_blend > 0.0:
+      gasfactor = launch_blend * self.launch_learner.gain + (1.0 - launch_blend) * gasfactor
+    lookup = gas_lookup_accel(gas_lookup_force, hill_brake, gasfactor, min_gas, learner.calib)
     if flat_coast and not self.launch_open:
       floor = self.params.BOSCH_GAS_LOOKUP_BP[0] + CIVIC_CREEP_TRIM_FLOOR
-      lookup = max(lookup - civic_creep_trim(CS.out.vEgo, self.accel), min(lookup, floor))
+      slope = (1.0 - launch_blend) * civic_request_slope(CS.out.vEgo, self.accel, learner.gasfactor)
+      lookup = max(lookup - civic_creep_trim(CS.out.vEgo, self.accel) + slope, min(lookup, floor))
     self.gas = self._civic_gas(lookup, CS)
     self._learn_gas_alpha(CC, CS, gas_pedal_force, min_gas)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
