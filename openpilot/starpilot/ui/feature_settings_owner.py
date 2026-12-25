@@ -129,7 +129,7 @@ def large_hub(state: FeatureSettingsState) -> FeatureSettingsState:
 
 EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
 GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
-                                     FOLLOW_MPC_WINS_KEY,
+                                     FOLLOW_MPC_WINS_KEY, "HondaCoastToSetSpeed", "HondaLeadCoast",
                                      "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
 
@@ -690,36 +690,6 @@ class FeatureSettingsOwner:
     return commit_exact(self.params, key="HondaBoschCoast", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".honda-bosch-coast-").verified
 
-  def _honda_bosch_coast_to_set_speed_capability(self):
-    """Same car gate as Coast Before Braking: the Honda Bosch-A cars with openpilot longitudinal the planner rule runs on."""
-    return self._honda_bosch_coast_capability()
-
-  def _apply_honda_bosch_coast_to_set_speed(self, request):
-    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
-      return False
-    def authorized():
-      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
-              request.capability is not None and
-              request.capability == self._honda_bosch_coast_to_set_speed_capability() and
-              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
-    return commit_exact(self.params, key="HondaCoastToSetSpeed", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
-                        expected=request.expected, authorized=authorized, temp_prefix=".honda-coast-to-set-speed-").verified
-
-  def _honda_lead_coast_capability(self):
-    """Same car gate as Coast Before Braking: the Honda Bosch-A cars with openpilot longitudinal the planner rule runs on."""
-    return self._honda_bosch_coast_capability()
-
-  def _apply_honda_lead_coast(self, request):
-    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
-      return False
-    def authorized():
-      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
-              request.capability is not None and
-              request.capability == self._honda_lead_coast_capability() and
-              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
-    return commit_exact(self.params, key="HondaLeadCoast", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
-                        expected=request.expected, authorized=authorized, temp_prefix=".honda-lead-coast-").verified
-
   def _toyota_sng_capability(self):
     from opendbc.car.toyota.sng import eligible
     cp = self.vehicle_params()
@@ -1211,7 +1181,6 @@ class FeatureSettingsOwner:
           self._honda_angle_understeer_capability() is not None or
           self._honda_bosch_launch_tune_capability() is not None or
           self._honda_bosch_coast_capability() is not None or
-          self._honda_bosch_coast_to_set_speed_capability() is not None or
           preap_radar_capability(self.vehicle_params()) is not None):
         rows.append(FeatureRow("", "Vehicle Settings", "Configure features supported by your vehicle", page=FeaturePage.VEHICLE, available=True))
       rows.append(FeatureRow("", "Driving Personalities", "Adjust Aggressive, Standard, Relaxed and Traffic profiles",
@@ -1503,6 +1472,15 @@ class FeatureSettingsOwner:
       rows.append(downhill)
       if downhill.value == "On":
         rows.append(self._number_row(SURPLUS_KEY, "Maximum Speed Above Set Speed", downhill_allowed, level=SettingLevel.ADVANCED))
+      if self._honda_bosch_coast_capability() is not None:
+        rows.append(self._bool_row("HondaCoastToSetSpeed", "Coast to Set Speed", self.authority("preferences"),
+                                  reason="When you lower the set speed and there is no car close ahead, the car coasts down to the new " +
+                                         "speed instead of braking. A close lead, a stop, a curve or the speed limiter keep normal " +
+                                         "braking. Off by default. Changes apply while driving."))
+        rows.append(self._bool_row("HondaLeadCoast", "Coast Behind Far Cars", self.authority("preferences"),
+                                  reason="When the car ahead is far enough that lifting off is enough, the car coasts instead of braking, " +
+                                         "and brakes normally as soon as more is needed. A braking lead, a closing gap, FCW or a stop " +
+                                         "keep normal braking. Off by default. Changes apply while driving."))
       rows.append(self._bool_row(LOW_SPEED_CRUISE_ON_SET, "Low-Speed Cruise Start", self.authority("preferences"),
                                 reason="Lets StarPilot SET at your current speed down to the vehicle’s minimum engagement speed. " +
                                        "Factory cruise still uses the car’s minimum speed."))
@@ -1825,10 +1803,6 @@ class FeatureSettingsOwner:
       return self._apply_honda_bosch_launch_tune(request)
     if key == "HondaBoschCoast":
       return self._apply_honda_bosch_coast(request)
-    if key == "HondaCoastToSetSpeed":
-      return self._apply_honda_bosch_coast_to_set_speed(request)
-    if key == "HondaLeadCoast":
-      return self._apply_honda_lead_coast(request)
     if key == PLANNER_SELECTION_KEY:
       if request.value not in ("Off", "On") or not self.authority("preferences"):
         return False

@@ -70,25 +70,32 @@ class HondaBoschCoastTests(unittest.TestCase):
     self.assertTrue(self.owner.apply(replace(again, confirmation=True)))
     self.assertTrue(self.params.get_bool("HondaBoschCoast"))
 
-  def test_the_planner_coast_switches_are_off_by_default_and_save_independently(self):
+  def test_the_planner_coast_switches_are_on_the_longitudinal_page_and_change_while_driving(self):
     from opendbc.car.honda.values import CAR
     self._use(CAR.HONDA_CIVIC_BOSCH)
+    self.owner.authority = lambda group: group != "parked_preferences"  # driving
     labels = {"HondaCoastToSetSpeed": "Coast to Set Speed", "HondaLeadCoast": "Coast Behind Far Cars"}
 
-    def shown():
-      return {row.key: (row.label, row.value, row.available) for row in self._rows() if row.key in labels}
+    def rows(page='profiles'):
+      snapshot = self.owner.snapshot(page, parked=False, system_long=True, lateral_context=True, metric=False)
+      return {row.key: row for row in snapshot.rows if row.key in labels}
 
-    self.assertEqual(shown(), {key: (label, "Off", True) for key, label in labels.items()})
+    self.assertEqual({key: (row.label, row.value, row.available) for key, row in rows().items()},
+                     {key: (label, "Off", True) for key, label in labels.items()})
+    self.assertEqual(rows('vehicle'), {})
     for key, other in (("HondaCoastToSetSpeed", "HondaLeadCoast"), ("HondaLeadCoast", "HondaCoastToSetSpeed")):
       for value in ("On", "Off"):
-        request = row_change(next(row for row in self._rows() if row.key == key))
+        request = row_change(rows()[key])
         assert request is not None
-        self.assertFalse(self.owner.apply(request))  # needs the confirmation
-        self.assertTrue(self.owner.apply(replace(request, confirmation=True)))
-        self.assertEqual((shown()[key][1], shown()[other][1]), (value, "Off"))
+        self.assertTrue(self.owner.apply(request))  # no confirmation, not parked
+        self.assertEqual((rows()[key].value, rows()[other].value), (value, "Off"))
         self.assertEqual((self.params.get_bool(key), self.params.get_bool(other)), (value == "On", False))
     self._use(CAR.HONDA_CIVIC_BOSCH, alpha_long=False)
-    self.assertEqual(shown(), {})
+    self.assertEqual(rows(), {})
+
+  def test_the_main_page_opens_on_a_car_without_vehicle_settings(self):
+    self.owner.vehicle_params = lambda: None  # every capability check runs, down to the last one
+    self.assertTrue(self.owner.snapshot('hub', parked=True, system_long=True, lateral_context=True, metric=False).rows)
 
 
 class BoschCoastPreferenceTests(unittest.TestCase):

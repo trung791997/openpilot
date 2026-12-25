@@ -39,8 +39,8 @@ def _install_windows_stubs():
 
 _install_windows_stubs()
 
-from openpilot.selfdrive.controls.lib.longitudinal_planner import (COAST_TO_SET_DECEL_FALLBACK, COAST_TO_SET_DECEL_MAX,
-                                                                   COAST_TO_SET_DECEL_MIN, LongitudinalPlanner, get_cruise_accel)
+from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner, get_cruise_accel
+from openpilot.starpilot.longitudinal.honda_coast import COAST_TO_SET_DECEL_FALLBACK, COAST_TO_SET_DECEL_MAX, COAST_TO_SET_DECEL_MIN
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalPlanSource
 
 DT = 0.05

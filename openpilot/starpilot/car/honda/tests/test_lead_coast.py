@@ -114,7 +114,8 @@ def _install_windows_stubs():
 
 _install_windows_stubs()
 
-from openpilot.selfdrive.controls.lib.longitudinal_planner import COAST_TO_SET_DECEL_FALLBACK, LongitudinalPlanner
+from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.starpilot.longitudinal.honda_coast import COAST_TO_SET_DECEL_FALLBACK
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib import long_mpc
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalPlanSource
 
@@ -196,6 +197,21 @@ class TestCarGate:
     assert p.lead_coast
     assert p.coast_to_set_learner is not None
 
+  def test_switches_change_while_driving(self):
+    p = make_planner(lead_coast=False)
+    p.set_coast_switches(True, True)
+    assert p.coast_to_set and p.lead_coast
+    learner = p.coast_to_set_learner
+    assert learner is not None
+    p.coast_to_set_not_slowing, p.coast_to_set_not_slowing_s = True, 1.0
+    p.set_coast_switches(True, True)  # the 1 Hz read with no change keeps the state
+    assert p.coast_to_set_not_slowing and p.coast_to_set_learner is learner
+    p.set_coast_switches(False, False)
+    assert not (p.coast_to_set or p.lead_coast or p.coast_to_set_not_slowing or p.coast_to_set_not_slowing_s)
+    other = make_planner(lead_coast=False, cp=make_cp(op_long=False))
+    other.set_coast_switches(True, True)
+    assert not (other.coast_to_set or other.lead_coast) and other.coast_to_set_learner is None
+
   def test_learner_shared_with_coast_to_set(self):
     # the same car gate, learner and decel as Coast to Set Speed
     assert make_planner(lead_coast=True, coast_to_set=True).coast_to_set
@@ -240,20 +256,28 @@ class TestStep:
     p.mpc.source = LongitudinalPlanSource.lead0
     assert step(p, rs=radar_state(l1=lead(True, 30.0, -6.0))) is None
 
-  def test_a_need_beyond_coast_releases(self):
-    # v_ego 29, dRel 52, vRel -6: a_need = -36/(2*23) = -0.78 <= -0.3
+  def test_below_the_chosen_follow_distance_releases(self):
+    # 1.45 s behind a lead at 27.35 m/s follows at 45.7 m; coasting from 52 m at -1.65 m/s ends at 47.5 m, from 48 m at 43.5 m
     p = make_planner()
     p.mpc.source = LongitudinalPlanSource.lead0
-    assert step(p, rs=radar_state(l1=lead(True, 52.0, -6.0))) is None
+    p.mpc.params[0, 4] = 1.45
+    assert step(p, rs=radar_state(l1=FAR_LEAD)) == C
+    assert step(p, rs=radar_state(l1=lead(True, 48.0, -1.65))) is None
+
+  def test_a_slowing_lead_shrinks_the_predicted_gap(self):
+    # a coast at 0.3 behind a lead slowing at 0.25 closes at 0.05: 52 - 1.65**2 / 0.1 = 24.8 m, under the 29 m floor
+    p = make_planner()
+    p.mpc.source = LongitudinalPlanSource.lead0
+    assert step(p, rs=radar_state(l1=lead(True, 52.0, -1.65, aLeadK=-0.25))) is None
 
   def test_inside_min_gap_releases(self):
-    # dRel <= max(1 s * v_ego, 10 m): a_need = -inf
+    # under 1 s behind the lead
     p = make_planner()
     p.mpc.source = LongitudinalPlanSource.lead0
     assert step(p, rs=radar_state(l1=lead(True, 25.0, -1.0))) is None
 
   def test_opening_lead_is_active(self):
-    # vRel >= 0: a_need = 0, pred_min_gap = dRel
+    # vRel >= 0: pred_min_gap = dRel
     p = make_planner()
     p.mpc.source = LongitudinalPlanSource.lead0
     assert step(p, rs=radar_state(l1=lead(True, 52.0, 0.5))) == C

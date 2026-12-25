@@ -177,6 +177,7 @@ class TestPlannerSelection(unittest.TestCase):
       'openpilot.starpilot.longitudinal.lead_approach',  # Approaching lead buffer port
       'openpilot.starpilot.longitudinal.downhill_coast',  # Coast Downhills
       'openpilot.starpilot.longitudinal.follow_gate',  # Follow Distance From Planner
+      'openpilot.starpilot.longitudinal.honda_coast',  # Coast to Set Speed, Coast Behind Far Cars
     })
 
 

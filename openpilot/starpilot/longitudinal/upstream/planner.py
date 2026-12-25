@@ -21,6 +21,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.follow_gate import FollowGate
+from openpilot.starpilot.longitudinal.honda_coast import HondaCoastRules
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
 from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downhill_speed_error
@@ -60,7 +61,7 @@ def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_
   return min(target_accel, 0.) if downhill_error is not None else target_accel
 
 
-class LongitudinalPlanner:
+class LongitudinalPlanner(HondaCoastRules):
   extra_boost_mps2 = 0.0  # EXTRA BOOST PORT: class default, so a planner built without __init__ (tests) publishes none
 
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, developer_tuning=None, bosch_a=None, lead_takeoff=None):
@@ -112,6 +113,7 @@ class LongitudinalPlanner:
     # ---- end BOSCH-A HOOK ----
     self.fcw = False
     self.dt = dt
+    self.init_honda_coast()  # HONDA COAST PORT (honda_coast.py); both rules stay off until plannerd calls set_coast_switches
     self.curve_speed = CurveSpeed(dt)
     # compat: upstream removed the throttle gate (#39097); nothing is gated now, so the constant keeps the field
     # longitudinalPlan.allowThrottle and planner_host's getattr(planner, 'allow_throttle') truthful (always True)
@@ -310,6 +312,14 @@ class LongitudinalPlanner:
       limit = min(v_cruise + self.downhill_surplus_mps, V_CRUISE_MAX * CV.KPH_TO_MS)
       downhill_error = downhill_speed_error(v_cruise, v_ego, cs_dh.aEgo, sm['carControl'].orientationNED[1], limit=limit, delay=action_t)
 
+    # ---- HONDA COAST PORT 1/2 (honda_coast.py, HondaCoastToSetSpeed, default off): the same Coast to Set Speed rule as the StarPilot
+    # planner. While it is active the cruise candidate brakes no harder than a coast; every other candidate is untouched. ----
+    if self.coast_to_set:
+      coast_floor = self._coast_to_set_step(v_ego, v_cruise, v_cruise_kph * CV.KPH_TO_MS, float(sm['carState'].aEgo),
+                                            sm['radarState'], bool(reset_state))
+      if coast_floor is not None:
+        a_cruise_min = max(a_cruise_min, -coast_floor)
+
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
     # a_cruise_min is A_FORCE_DECEL_MIN only on forceDecel; v_cruise here is already after select_cruise_ceiling and the forceDecel zeroing
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min,
@@ -364,12 +374,21 @@ class LongitudinalPlanner:
         v_ego=v_ego, stopping=bool(output_should_stop_mpc or stop_forcing), standstill=bool(sm['carState'].standstill),
         reset_state=bool(reset_state), fcw=bool(self.fcw), floor=False,
         driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed))
+    # ---- HONDA COAST PORT 2/2 (honda_coast.py, HondaLeadCoast, default off): the same Coast Behind Far Cars rule as the StarPilot planner.
+    # Only the lead candidate is raised to a coast. The follow gate below keeps the value from before, so the model's candidate
+    # is never raised by a coast. ----
+    lead_a_uncoasted = lead_a
+    if self.lead_coast:
+      coast_floor = self._lead_coast_step(v_ego, sm['radarState'], bool(reset_state), standstill=bool(sm['carState'].standstill),
+                                          stopping=bool(output_should_stop_mpc or stop_forcing))
+      if coast_floor is not None and lead_a >= float(output_a_target_mpc):  # not while Stock Brake Feel deepened it
+        lead_a = max(lead_a, -coast_floor)
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
     # FOLLOW GATE (follow_gate.py, setting StockFollowMpcWins, default off): while steadily following an XCP-confirmed lead the e2e
     # candidate is raised to at most the lead MPC candidate above (never lowered, never over lead_a), so the min() below can only
     # come out lower or equal to min(lead_a, cruise, ...) as stock. Off, or any condition not met: floor is None and nothing changes.
-    follow_floor = self.follow_gate.update(sm, a_model=unboosted_e2e, a_e2e=output_a_target_e2e, a_mpc=float(lead_a),
+    follow_floor = self.follow_gate.update(sm, a_model=unboosted_e2e, a_e2e=output_a_target_e2e, a_mpc=float(lead_a_uncoasted),
                                            a_cruise=float(self.a_cruise), reset_state=bool(reset_state), fcw=bool(self.fcw))
     if follow_floor is not None:
       output_a_target_e2e = max(output_a_target_e2e, follow_floor)

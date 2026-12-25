@@ -93,6 +93,8 @@ def main():
       if downhill_available and time.monotonic_ns() >= downhill_next_ns:
         downhill_next_ns = time.monotonic_ns() + 1_000_000_000
         longitudinal_planner.downhill_surplus_mps = read_surplus(params)
+        if not icbm_planner:  # HONDA COAST PORT (honda_coast.py): both switches default off, a change applies while driving
+          longitudinal_planner.set_coast_switches(params.get_bool("HondaCoastToSetSpeed"), params.get_bool("HondaLeadCoast"))
       replay = 'REPLAY' in os.environ
       clocks = None if replay else paired_clocks_ns() if force_stop is not None else None
       now_ns = int(sm.logMonoTime['modelV2']) if replay else clocks[0] if clocks is not None else time.monotonic_ns()
