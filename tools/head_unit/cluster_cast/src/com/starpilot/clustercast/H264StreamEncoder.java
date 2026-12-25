@@ -4,19 +4,25 @@ import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Build;
-import android.os.Bundle;
 import android.view.Surface;
 import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 // Zero-copy Surface-to-Hardware-H.264 encoder tuned for Android 4.2.2 Tegra 3 (OMX.Nvidia.h264.decode):
 // 576x192 (36x12 exact macroblocks), Constrained/Baseline profile (0 B-frames), up to 60 fps, 2 Mbps,
-// 1 s IDR interval, hardware + software IDR keepalive (never triggers HU 4 s idle timeout on static screens),
-// max-fps-to-encoder cap for 120 Hz displays, and automatic SPS/PPS caching for instant lock-on.
+// 1 s IDR interval, 6-byte H.264 Filler Data keepalive (never replays a stale mid-animation IDR
+// or triggers the HU 4 s idle timeout on static screens), max-fps-to-encoder cap for 120 Hz displays,
+// and automatic SPS/PPS caching for instant lock-on.
 public final class H264StreamEncoder {
   public static final int WIDTH = 576;
   public static final int HEIGHT = 192;
   private static final long KEEPALIVE_MS = 1500;
+  // 6-byte H.264 Filler Data NAL (type 12, ITU-T H.264 §7.3.2.7): Annex-B keepalive
+  // that resets HU ClusterStreamRelay (8 s) and ClusterStreamView (4 s) idle timers
+  // without modifying the decoder's current settled picture buffer or flushing MediaCodec.
+  private static final byte[] KEEPALIVE_FILLER_NAL = new byte[] {
+      0x00, 0x00, 0x00, 0x01, 0x0C, (byte) 0x80
+  };
 
   private final MediaCodec codec;
   private final Surface inputSurface;
@@ -25,7 +31,6 @@ public final class H264StreamEncoder {
   private final Object codecLock = new Object();
   private Thread drainThread;
   private volatile byte[] cachedCsd;
-  private volatile byte[] cachedIdr;
   public volatile String statusLine = "Starting H.264...";
 
   public H264StreamEncoder(String host, int port, int fps, int bitrateBps) throws Exception {
@@ -112,18 +117,12 @@ public final class H264StreamEncoder {
               }
               if (copied) {
                 boolean isConfig = (flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
-                boolean isKey = (flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
                 if (isConfig) {
                   byte[] csd = new byte[size];
                   System.arraycopy(pkt, 0, csd, 0, size);
                   cachedCsd = csd;
                   sender.sendRaw(pkt, 0, size, null);
                 } else {
-                  if (isKey) {
-                    byte[] idr = new byte[size];
-                    System.arraycopy(pkt, 0, idr, 0, size);
-                    cachedIdr = idr;
-                  }
                   int n = sender.sendRaw(pkt, 0, size, cachedCsd);
                   if (n > 0) {
                     frames++;
@@ -133,27 +132,14 @@ public final class H264StreamEncoder {
                 }
               }
             } else if (now - lastSendMs >= KEEPALIVE_MS) {
-              // Hardware encoders (e.g. Qualcomm) ignore KEY_REPEAT_PREVIOUS_FRAME_AFTER
-              // on completely static VirtualDisplays. Re-send the last cached IDR directly
-              // so the HU never hits its 4 s idle timeout and drops back to dash map.
-              byte[] idr = cachedIdr;
-              if (idr != null && idr.length > 0) {
-                int n = sender.sendRaw(idr, 0, idr.length, cachedCsd);
+              byte[] csd = cachedCsd;
+              if (csd != null) {
+                int n = sender.sendRaw(KEEPALIVE_FILLER_NAL, 0, KEEPALIVE_FILLER_NAL.length, csd);
                 if (n > 0) {
-                  frames++;
                   bytes += n;
                 }
+                lastSendMs = now;
               }
-              lastSendMs = now;
-              try {
-                synchronized (codecLock) {
-                  if (running.get()) {
-                    Bundle b = new Bundle();
-                    b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
-                    codec.setParameters(b);
-                  }
-                }
-              } catch (Throwable ignored) {}
             }
             if (now - t0 >= 2000) {
               float fpsNow = frames * 1000f / (now - t0);

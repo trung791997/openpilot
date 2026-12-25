@@ -406,8 +406,14 @@ final class CieloClimateBar extends View {
     }
     String resp = rpc("state");
     if (resp == null || !resp.startsWith("ok ")) {
-      synchronized (state) { state.connected = false; }
-      postInvalidate();
+      boolean wasConnected;
+      synchronized (state) {
+        wasConnected = state.connected;
+        state.connected = false;
+      }
+      if (wasConnected && (!bubbleMode || System.currentTimeMillis() < bubbleUntilMs)) {
+        postInvalidate();
+      }
       return;
     }
     boolean hold = System.currentTimeMillis() < pendingUntilMs;
@@ -422,12 +428,25 @@ final class CieloClimateBar extends View {
     boolean tempChanged = false;
     boolean fanChanged = false;
     boolean otherChanged = false;
+    boolean stateChanged = false;
     int newFan = 0;
     synchronized (state) {
-      state.connected = (conn != 0);
+      boolean newConn = (conn != 0);
+      if (state.connected != newConn) stateChanged = true;
+      state.connected = newConn;
       if (!hold && state.connected) {
-        state.powerOn = (fan > 0 || temp > 0 || ac > 0 || auto > 0);
-        state.celsius = (step == 1);
+        boolean newPower = (fan > 0 || temp > 0 || ac > 0 || auto > 0);
+        boolean newCelsius = (step == 1);
+        int oldTemp = state.celsius ? state.tempHalfC : state.tempF;
+        int oldPass = state.celsius ? state.passTempHalfC : state.passTempF;
+        int oldFan = state.fan;
+        boolean oldAc = state.ac;
+        boolean oldAuto = state.auto;
+        boolean oldDefrost = state.defrost;
+        boolean oldPower = state.powerOn;
+        boolean oldCelsius = state.celsius;
+        state.powerOn = newPower;
+        state.celsius = newCelsius;
         if (state.celsius) {
           if (temp == 1) state.tempHalfC = 64;
           else if (temp == 2) state.tempHalfC = 30;
@@ -448,9 +467,13 @@ final class CieloClimateBar extends View {
         state.auto = (auto == 1);
         state.defrost = (defrost == 1);
         int curTemp = state.celsius ? state.tempHalfC : state.tempF;
+        int curPass = state.celsius ? state.passTempHalfC : state.passTempF;
         tempChanged = (lastTempF >= 0 && curTemp != lastTempF);
         fanChanged = (lastFan >= 0 && state.fan != lastFan);
         otherChanged = (lastTempF >= 0 && (state.ac != lastAc || state.powerOn != lastPower));
+        stateChanged |= (curTemp != oldTemp || curPass != oldPass || state.fan != oldFan
+            || state.ac != oldAc || state.auto != oldAuto || state.defrost != oldDefrost
+            || state.powerOn != oldPower || state.celsius != oldCelsius);
         newFan = state.fan;
         lastTempF = curTemp;
         lastFan = state.fan;
@@ -464,7 +487,9 @@ final class CieloClimateBar extends View {
     }
     if (fanChanged && !tempChanged) triggerFanBubble(newFan);
     else if (tempChanged || otherChanged) triggerTempBubble();
-    postInvalidate();
+    else if (stateChanged && (!bubbleMode || System.currentTimeMillis() < bubbleUntilMs)) {
+      postInvalidate();
+    }
   }
 
   private static int parseInt(String s, String key, int def) {

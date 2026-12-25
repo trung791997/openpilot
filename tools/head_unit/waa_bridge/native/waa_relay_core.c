@@ -21,7 +21,7 @@
 #endif
 
 #define RELAY_BUF_SIZE (64 * 1024)
-#define RELAY_SOCK_BUF (256 * 1024)
+#define RELAY_SOCK_BUF (512 * 1024)
 
 struct WaaRelayServer {
   int listen_fd;
@@ -48,11 +48,14 @@ static int set_nonblock(int fd) {
 static void tune_tcp(int fd) {
   int one = 1;
   int buf = RELAY_SOCK_BUF;
-  int tos = IPTOS_LOWDELAY;
+  int tos = 0xA0; /* DSCP CS5 -> UP 5 -> WMM AC_VI (Video) */
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
   setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
   setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
   setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+#ifdef TCP_QUICKACK
+  setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+#endif
 #ifdef SO_NOSIGPIPE
   setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
@@ -267,9 +270,12 @@ static int pump_dir_buf(WaaRelayServer *srv, DirState *d, int is_up) {
     return 0;
   }
 
+  int got_data = 0;
+  int rc = 0;
   for (int iter = 0; iter < 4; iter++) {
     ssize_t r = recv(d->from_fd, d->buf, RELAY_BUF_SIZE, 0);
     if (r > 0) {
+      got_data = 1;
       d->off = 0;
       d->len = (size_t)r;
       ssize_t w = send(d->to_fd, d->buf, d->len, MSG_NOSIGNAL);
@@ -277,13 +283,15 @@ static int pump_dir_buf(WaaRelayServer *srv, DirState *d, int is_up) {
         d->off += (size_t)w;
         if (is_up) __sync_fetch_and_add(&srv->up_bytes, (int64_t)w);
         else __sync_fetch_and_add(&srv->down_bytes, (int64_t)w);
-        if (d->off < d->len) return 1;
+        if (d->off < d->len) { rc = 1; break; }
         d->off = 0;
         d->len = 0;
       } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-        return 1;
+        rc = 1;
+        break;
       } else {
-        return -1;
+        rc = -1;
+        break;
       }
     } else if (r == 0) {
       d->eof_in = 1;
@@ -291,14 +299,23 @@ static int pump_dir_buf(WaaRelayServer *srv, DirState *d, int is_up) {
         shutdown(d->to_fd, SHUT_WR);
         d->closed_out = 1;
       }
-      return 0;
+      break;
     } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
-      return 0;
+      break;
     } else {
-      return -1;
+      rc = -1;
+      break;
     }
   }
-  return 0;
+#ifdef TCP_QUICKACK
+  if (is_up && got_data && !d->eof_in && rc >= 0) {
+    int one = 1;
+    setsockopt(d->from_fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+  }
+#else
+  (void)got_data;
+#endif
+  return rc;
 }
 
 static void init_dir(DirState *d, int from_fd, int to_fd, uint8_t *buf, int want_splice) {

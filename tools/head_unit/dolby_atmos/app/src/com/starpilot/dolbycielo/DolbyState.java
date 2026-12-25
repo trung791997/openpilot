@@ -66,10 +66,10 @@ public final class DolbyState {
                 p.surroundOn = true;
                 p.ieqPreset = IEQ_OFF;
                 break;
-            case 1: // Music
+            case 1: // Music (Flat EQ base: IEQ off unless opted in)
                 p.dialogueOn = false;
                 p.surroundOn = true;
-                p.ieqPreset = IEQ_OPEN;
+                p.ieqPreset = IEQ_OFF;
                 break;
             case 2: // Game
                 p.dialogueOn = false;

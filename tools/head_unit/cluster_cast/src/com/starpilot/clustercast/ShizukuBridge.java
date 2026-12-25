@@ -255,6 +255,10 @@ public final class ShizukuBridge {
       cmd.add("start");
       cmd.add("--display");
       cmd.add(String.valueOf(activeId));
+      cmd.add("--windowingMode");
+      cmd.add("1");
+      cmd.add("-f");
+      cmd.add("0x10000000");
       cmd.add("-a");
       cmd.add("android.intent.action.VIEW");
       cmd.add("-d");

@@ -1,8 +1,9 @@
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "std")), no_std)]
 #![allow(non_camel_case_types)]
 
 extern crate alloc;
 
+pub mod dsee;
 pub mod dsp;
 mod sys;
 
@@ -30,6 +31,12 @@ pub const PARAM_GEQ10_ENABLED: u32 = 6;    // u32: 0 or 1 (10-band peaking EQ)
 pub const PARAM_STAGE_WIDTH_PCT: u32 = 7;  // u32: 50..200 (mono-safe M/S width)
 pub const PARAM_BASS_MDB: u32 = 8;         // i32: 0..9000 (65 Hz low-shelf)
 pub const PARAM_CLARITY_MDB: u32 = 9;      // i32: 0..6000 (3.5 kHz high-shelf)
+pub const PARAM_NEURAL_SURROUND_PCT: u32 = 10; // u32: 0..100 (DTS Neural-style adaptive M/S + all-pass)
+pub const PARAM_HF_RESTORE_PCT: u32 = 11;  // u32: 0..100 manual, 101=Auto AI (clean-room HF restorer)
+pub const PARAM_DSEE_HX_LEVEL: u32 = 12;   // u32: 0=off, 1=Auto AI, 8..15=manual Sony DSEE HX 1x
+pub const PARAM_STREAM_CLASS: u32 = 13;    // read-only u32: (stream_class << 8) | eff_pct
+pub const PARAM_PUNCH_PCT: u32 = 14;       // u32: 0..100 (Dynamic Punch transient shaper)
+pub const PARAM_VIRTUAL_BASS_PCT: u32 = 15; // u32: 0..100 (MaxxBass-style 30-90 Hz -> 85-220 Hz)
 pub const PARAM_GEQ10_BAND_BASE: u32 = 100; // 100..109: 10-band gains in mdB (-12000..12000)
 
 pub const EFFECT_CMD_INIT: u32 = 0;
@@ -210,8 +217,8 @@ fn fill_descriptor(desc: &mut EffectDescriptor) {
     desc.api_version = EFFECT_CONTROL_API_VERSION;
     // EFFECT_FLAG_TYPE_INSERT (0) | EFFECT_FLAG_INSERT_LAST (2<<1)
     desc.flags = 2 << 1;
-    desc.cpu_load = 5;    // 0.5 MIPS nominal
-    desc.memory_usage = 2; // 2 KB
+    desc.cpu_load = 5;      // 0.5 MIPS nominal (bypass/Neural); ~1% RT CPU w/ DSEE HX
+    desc.memory_usage = 176; // ~176 KB incl. pre-allocated DSEE HX 1x state buffer
     fill_str(&mut desc.name, b"Civic10 Rust NEON DSP");
     fill_str(&mut desc.implementor, b"StarPilot");
 }
@@ -396,6 +403,26 @@ unsafe extern "C" fn fx_command(
                     ctx.engine.set_clarity_mdb(val_u32 as i32);
                     0
                 }
+                PARAM_NEURAL_SURROUND_PCT => {
+                    ctx.engine.set_neural_surround_pct(val_u32);
+                    0
+                }
+                PARAM_HF_RESTORE_PCT => {
+                    ctx.engine.set_hf_restore_pct(val_u32);
+                    0
+                }
+                PARAM_DSEE_HX_LEVEL => {
+                    ctx.engine.set_dsee_hx_level(val_u32);
+                    0
+                }
+                PARAM_PUNCH_PCT => {
+                    ctx.engine.set_punch_pct(val_u32);
+                    0
+                }
+                PARAM_VIRTUAL_BASS_PCT => {
+                    ctx.engine.set_virtual_bass_pct(val_u32);
+                    0
+                }
                 PARAM_GEQ10_BAND_BASE..=109 => {
                     ctx.engine.set_eq10_band((pid - PARAM_GEQ10_BAND_BASE) as usize, val_u32 as i32);
                     0
@@ -437,6 +464,12 @@ unsafe extern "C" fn fx_command(
                 PARAM_STAGE_WIDTH_PCT => (0, ctx.engine.stage_width_pct),
                 PARAM_BASS_MDB => (0, ctx.engine.bass_mdb as u32),
                 PARAM_CLARITY_MDB => (0, ctx.engine.clarity_mdb as u32),
+                PARAM_NEURAL_SURROUND_PCT => (0, ctx.engine.neural_surround_pct),
+                PARAM_HF_RESTORE_PCT => (0, ctx.engine.hf_restore_pct),
+                PARAM_DSEE_HX_LEVEL => (0, ctx.engine.dsee_hx_level()),
+                PARAM_STREAM_CLASS => (0, ctx.engine.stream_telemetry()),
+                PARAM_PUNCH_PCT => (0, ctx.engine.punch_pct),
+                PARAM_VIRTUAL_BASS_PCT => (0, ctx.engine.virtual_bass_pct),
                 PARAM_GEQ10_BAND_BASE..=109 => (0, ctx.engine.eq10_mdb[(pid - PARAM_GEQ10_BAND_BASE) as usize] as u32),
                 _ => (EINVAL, 0),
             };
@@ -652,6 +685,241 @@ mod tests {
             );
             assert_eq!(get_rep[0] as i32, 0);
             assert_eq!(get_rep[4] as i32, -3000);
+
+            // Verify SET_PARAM / GET_PARAM for PARAM_NEURAL_SURROUND_PCT (clamped to 0..100)
+            set_pkt[3] = PARAM_NEURAL_SURROUND_PCT;
+            set_pkt[4] = 75;
+            status = -1;
+            rsz = 4;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_SET_PARAM,
+                    20,
+                    set_pkt.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    &mut status as *mut i32 as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(status, 0);
+            get_cmd[3] = PARAM_NEURAL_SURROUND_PCT;
+            rsz = 20;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_GET_PARAM,
+                    16,
+                    get_cmd.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    get_rep.as_mut_ptr() as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(get_rep[0] as i32, 0);
+            assert_eq!(get_rep[4], 75);
+
+            // Verify SET_PARAM / GET_PARAM for PARAM_HF_RESTORE_PCT
+            set_pkt[3] = PARAM_HF_RESTORE_PCT;
+            set_pkt[4] = 80;
+            status = -1;
+            rsz = 4;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_SET_PARAM,
+                    20,
+                    set_pkt.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    &mut status as *mut i32 as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(status, 0);
+            get_cmd[3] = PARAM_HF_RESTORE_PCT;
+            rsz = 20;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_GET_PARAM,
+                    16,
+                    get_cmd.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    get_rep.as_mut_ptr() as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(get_rep[0] as i32, 0);
+            assert_eq!(get_rep[4], 80);
+
+            // Verify SET_PARAM / GET_PARAM for PARAM_DSEE_HX_LEVEL (0, 1=Auto, or 8..=15)
+            set_pkt[3] = PARAM_DSEE_HX_LEVEL;
+            set_pkt[4] = 1;
+            status = -1;
+            rsz = 4;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_SET_PARAM,
+                    20,
+                    set_pkt.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    &mut status as *mut i32 as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(status, 0);
+            get_cmd[3] = PARAM_DSEE_HX_LEVEL;
+            rsz = 20;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_GET_PARAM,
+                    16,
+                    get_cmd.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    get_rep.as_mut_ptr() as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(get_rep[0] as i32, 0);
+            assert_eq!(get_rep[4], 1);
+
+            // Verify read-only PARAM_STREAM_CLASS telemetry returns 0 status on GET and EINVAL on SET
+            set_pkt[3] = PARAM_STREAM_CLASS;
+            set_pkt[4] = 1;
+            status = 0;
+            rsz = 4;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_SET_PARAM,
+                    20,
+                    set_pkt.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    &mut status as *mut i32 as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(status, EINVAL);
+
+            get_cmd[3] = PARAM_STREAM_CLASS;
+            rsz = 20;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_GET_PARAM,
+                    16,
+                    get_cmd.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    get_rep.as_mut_ptr() as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(get_rep[0] as i32, 0);
+
+            set_pkt[3] = PARAM_DSEE_HX_LEVEL;
+            set_pkt[4] = 12;
+            status = -1;
+            rsz = 4;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_SET_PARAM,
+                    20,
+                    set_pkt.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    &mut status as *mut i32 as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(status, 0);
+            get_cmd[3] = PARAM_DSEE_HX_LEVEL;
+            rsz = 20;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_GET_PARAM,
+                    16,
+                    get_cmd.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    get_rep.as_mut_ptr() as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(get_rep[0] as i32, 0);
+            assert_eq!(get_rep[4], 12);
+
+            // Verify PARAM_PUNCH_PCT (14) and PARAM_VIRTUAL_BASS_PCT (15) round-trip + clamping over AELI
+            for &(pid, set_val, exp_val) in &[
+                (PARAM_PUNCH_PCT, 50u32, 50u32),
+                (PARAM_PUNCH_PCT, 150u32, 100u32),
+                (PARAM_VIRTUAL_BASS_PCT, 75u32, 75u32),
+                (PARAM_VIRTUAL_BASS_PCT, 200u32, 100u32),
+                (PARAM_PUNCH_PCT, 0u32, 0u32),
+                (PARAM_VIRTUAL_BASS_PCT, 0u32, 0u32),
+            ] {
+                set_pkt[3] = pid;
+                set_pkt[4] = set_val;
+                status = -1;
+                rsz = 4;
+                assert_eq!(
+                    (itfe.command)(
+                        handle,
+                        EFFECT_CMD_SET_PARAM,
+                        20,
+                        set_pkt.as_mut_ptr() as *mut c_void,
+                        &mut rsz,
+                        &mut status as *mut i32 as *mut c_void,
+                    ),
+                    0
+                );
+                assert_eq!(status, 0);
+                get_cmd[3] = pid;
+                rsz = 20;
+                assert_eq!(
+                    (itfe.command)(
+                        handle,
+                        EFFECT_CMD_GET_PARAM,
+                        16,
+                        get_cmd.as_mut_ptr() as *mut c_void,
+                        &mut rsz,
+                        get_rep.as_mut_ptr() as *mut c_void,
+                    ),
+                    0
+                );
+                assert_eq!(get_rep[0] as i32, 0);
+                assert_eq!(get_rep[4], exp_val);
+            }
+
+            // Turn DSEE HX back off before the short 256-frame DC pass (DSEE has ~1700-frame HEQ latency)
+            set_pkt[3] = PARAM_DSEE_HX_LEVEL;
+            set_pkt[4] = 0;
+            status = -1;
+            rsz = 4;
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_SET_PARAM,
+                    20,
+                    set_pkt.as_mut_ptr() as *mut c_void,
+                    &mut rsz,
+                    &mut status as *mut i32 as *mut c_void,
+                ),
+                0
+            );
+            assert_eq!(status, 0);
+            assert_eq!(
+                (itfe.command)(
+                    handle,
+                    EFFECT_CMD_RESET,
+                    0,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                ),
+                0
+            );
 
             let mut in_samples = [0i16; 256 * 2];
             for i in 0..256 {

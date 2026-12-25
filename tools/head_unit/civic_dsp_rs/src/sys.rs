@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "std")))]
 mod no_std_rt {
     use core::alloc::{GlobalAlloc, Layout};
     use core::ffi::c_void;

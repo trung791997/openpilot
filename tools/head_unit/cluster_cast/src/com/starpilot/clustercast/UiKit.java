@@ -90,6 +90,8 @@ final class UiKit {
   static final int ICON_WIFI = 21;
   static final int ICON_BT = 22;
   static final int ICON_ECU = 23;
+  static final int ICON_STAR_OUTLINE = 24;
+  static final int ICON_STAR_FILLED = 25;
 
   static int accentFill(boolean starPort) { return starPort ? SP_FILL : AA_FILL; }
   static int accentOnFill(boolean starPort) { return starPort ? SP_ON_FILL : AA_ON_FILL; }
@@ -532,6 +534,25 @@ final class UiKit {
           c.drawLine(14.5f * u, 3f * u, 14.5f * u, 6.5f * u, stroke);
           c.drawLine(9.5f * u, 17.5f * u, 9.5f * u, 21f * u, stroke);
           c.drawLine(14.5f * u, 17.5f * u, 14.5f * u, 21f * u, stroke);
+          break;
+        case ICON_STAR_OUTLINE:
+        case ICON_STAR_FILLED:
+          path.reset();
+          path.moveTo(12f * u, 3.2f * u);
+          path.lineTo(14.7f * u, 8.7f * u);
+          path.lineTo(20.8f * u, 9.6f * u);
+          path.lineTo(16.4f * u, 13.9f * u);
+          path.lineTo(17.4f * u, 20f * u);
+          path.lineTo(12f * u, 17.1f * u);
+          path.lineTo(6.6f * u, 20f * u);
+          path.lineTo(7.6f * u, 13.9f * u);
+          path.lineTo(3.2f * u, 9.6f * u);
+          path.lineTo(9.3f * u, 8.7f * u);
+          path.close();
+          if (kind == ICON_STAR_FILLED) {
+            c.drawPath(path, fill);
+          }
+          c.drawPath(path, stroke);
           break;
         default:
           break;

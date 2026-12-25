@@ -492,6 +492,7 @@ public final class Waa {
     hookVideoFocus(cl);
     hookTune(cl);
     hookVtime(cl);
+    hookDecoderPriority(cl);
     hookSkipBluetooth(cl);
   }
 
@@ -592,8 +593,20 @@ public final class Waa {
   private static long vtInTotal, vtOutTotal, vtLastIn, vtLastOut, vtWinStart, vtBytes, vtInW, vtOutW;
   private static int vtInN, vtOutN, vtLagN;  // entries used in this window's arrays
   private static volatile boolean vtOff;
+  private static volatile boolean decPrioLogged;
+  private static volatile int lastBoostedCodecTid = -1;
   private static volatile Object vtCodec;
   private static java.lang.reflect.Field vtCodecField, vtDataField;
+
+  private static void logAsync(final String line) {
+    if (line == null) return;
+    AsyncLog.post(new Runnable() {
+      @Override
+      public void run() {
+        Xlog.log(line);
+      }
+    });
+  }
 
   private static void vtFail(Throwable t) {
     if (!vtOff) {
@@ -611,9 +624,9 @@ public final class Waa {
     return n == 0 ? 0 : a[Math.min(n - 1, (int) ((long) n * pct / 100))];
   }
 
-  private static void vtReportLocked(long now) {
+  private static String vtReportLocked(long now) {
     long el = now - vtWinStart;
-    if (el < 5000000000L) return;
+    if (el < 5000000000L) return null;
     int[] ig = java.util.Arrays.copyOf(vtInGap, vtInN), og = java.util.Arrays.copyOf(vtOutGap, vtOutN),
         lg = java.util.Arrays.copyOf(vtLag, vtLagN);
     java.util.Arrays.sort(ig); java.util.Arrays.sort(og); java.util.Arrays.sort(lg);
@@ -621,15 +634,16 @@ public final class Waa {
     for (int v : ig) if (v > 50000) ik++;
     for (int v : og) if (v > 50000) ok++;
     double sec = el / 1e9;
-    Xlog.log(String.format(java.util.Locale.US,
+    String line = String.format(java.util.Locale.US,
         "waa: vtime in=%d inFps=%.1f inGapP50/P90/max=%.1f/%.1f/%.1fms inGaps>50=%d out=%d outGapP50/P90/max=%.1f/%.1f/%.1fms"
         + " outGaps>50=%d queueLagP50/P90=%.1f/%.1f (arrival->decoded, matched FIFO by count) bytes=%dKB",
         vtInW, vtInW / sec,
         vtPct(ig, ig.length, 50) / 1000.0, vtPct(ig, ig.length, 90) / 1000.0, vtPct(ig, ig.length, 100) / 1000.0, ik,
         vtOutW,
         vtPct(og, og.length, 50) / 1000.0, vtPct(og, og.length, 90) / 1000.0, vtPct(og, og.length, 100) / 1000.0, ok,
-        vtPct(lg, lg.length, 50) / 1000.0, vtPct(lg, lg.length, 90) / 1000.0, vtBytes / 1024));
+        vtPct(lg, lg.length, 50) / 1000.0, vtPct(lg, lg.length, 90) / 1000.0, vtBytes / 1024);
     vtInN = 0; vtOutN = 0; vtLagN = 0; vtInW = 0; vtOutW = 0; vtBytes = 0; vtWinStart = now;
+    return line;
   }
 
   // Idle > 3 s (session restart, codec reset) -> restart the FIFO counters so in/out stay aligned.
@@ -659,6 +673,7 @@ public final class Waa {
       vtFail(t);
       return;
     }
+    String report;
     synchronized (vtLock) {
       vtIdleCheckLocked(now);
       if (vtLastIn != 0 && vtInN < VT_N) vtInGap[vtInN++] = (int) Math.min(Integer.MAX_VALUE, (now - vtLastIn) / 1000);
@@ -666,14 +681,16 @@ public final class Waa {
       vtInTotal++; vtInW++;
       vtLastIn = now;
       vtBytes += bytes;
-      vtReportLocked(now);
+      report = vtReportLocked(now);
     }
+    logAsync(report);
   }
 
   private static void vtOnOut(Object codec) {
     Object mine = vtCodec;
     if (mine == null || codec != mine) return;
     long now = System.nanoTime();
+    String report;
     synchronized (vtLock) {
       vtIdleCheckLocked(now);
       if (vtLastOut != 0 && vtOutN < VT_N) vtOutGap[vtOutN++] = (int) Math.min(Integer.MAX_VALUE, (now - vtLastOut) / 1000);
@@ -683,7 +700,73 @@ public final class Waa {
       }
       vtOutTotal++; vtOutW++;
       vtLastOut = now;
-      vtReportLocked(now);
+      report = vtReportLocked(now);
+    }
+    logAsync(report);
+  }
+
+  private static void boostMediaCodecLooper() {
+    try {
+      java.io.File[] dirs = new java.io.File("/proc/self/task").listFiles();
+      if (dirs == null) return;
+      for (java.io.File d : dirs) {
+        try {
+          java.io.File cf = new java.io.File(d, "comm");
+          if (!cf.canRead()) continue;
+          String name;
+          java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(cf));
+          try {
+            name = r.readLine();
+          } finally {
+            r.close();
+          }
+          if (name != null && name.trim().startsWith("MediaCodec_loop")) {
+            int tid = Integer.parseInt(d.getName());
+            android.os.Process.setThreadPriority(tid, android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
+            if (tid != lastBoostedCodecTid) {
+              lastBoostedCodecTid = tid;
+              logAsync("waa: boosted MediaCodec_loop tid=" + tid + " to URGENT_DISPLAY (-8)");
+            }
+          }
+        } catch (Throwable ignored) {
+          // Sibling thread may exit between listFiles() and reading comm.
+        }
+      }
+    } catch (Throwable t) {
+      logAsync("waa: MediaCodec_loop priority boost failed: " + t);
+    }
+  }
+
+  private static void hookDecoderPriority(final ClassLoader cl) {
+    XC_MethodHook prioHook = new XC_MethodHook() {
+      @Override
+      protected void beforeHookedMethod(MethodHookParam param) {
+        if (new java.io.File("/data/local/tmp/waa_no_uiboost").exists()) return;
+        try {
+          android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
+          if (!decPrioLogged) {
+            decPrioLogged = true;
+            logAsync("waa: boosted ProjectionRenderer decode threads to URGENT_DISPLAY (-8)");
+          }
+          if (param.thisObject != null
+              && param.thisObject.getClass().getName().endsWith("$DecodeInputThread")) {
+            boostMediaCodecLooper();
+          }
+        } catch (Throwable t) {
+          logAsync("waa: decode thread priority boost failed: " + t);
+        }
+      }
+    };
+    String[] classes = {
+        PKG + ".video.ProjectionRenderer$DecodeInputThread",
+        PKG + ".video.ProjectionRenderer$DecodeOutputThread"
+    };
+    for (String name : classes) {
+      try {
+        XposedHelpers.findAndHookMethod(name, cl, "run", prioHook);
+      } catch (Throwable t) {
+        Xlog.log("waa: decode priority hook failed (" + name + "): " + t);
+      }
     }
   }
 
@@ -1010,6 +1093,11 @@ public final class Waa {
         }
 
         Xlog.log("waa: peer uid=" + peerUid + " accepted (bridge uid=" + bridgeUid + ")");
+        try {
+          client.setReceiveBufferSize(512 * 1024);
+          client.setSendBufferSize(256 * 1024);
+        } catch (Throwable ignored) {
+        }
         final LocalBackedSocket sock = new LocalBackedSocket(client);
         final Object conn = XposedHelpers.newInstance(tcpConnCls, DEFAULT_PORT);
         XposedHelpers.setAdditionalInstanceField(conn, WAA_SOCKET_FIELD, sock);

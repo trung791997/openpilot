@@ -394,7 +394,7 @@ final class SourceTab {
   private static String[] request(String method, String urlStr, int readTimeoutMs) {
     HttpURLConnection c = null;
     try {
-      c = (HttpURLConnection) new URL(urlStr).openConnection();
+      c = WifiNet.openHttp(new URL(urlStr));
       c.setRequestMethod(method);
       c.setConnectTimeout(4000);
       c.setReadTimeout(readTimeoutMs);

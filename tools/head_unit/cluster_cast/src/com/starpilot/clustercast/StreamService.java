@@ -50,6 +50,7 @@ public final class StreamService extends Service {
 
   @Override
   public int onStartCommand(Intent intent, int flags, int startId) {
+    WifiNet.init(this);
     if (intent == null || ACTION_STOP.equals(intent.getAction())) {
       stopSelf();
       return START_NOT_STICKY;

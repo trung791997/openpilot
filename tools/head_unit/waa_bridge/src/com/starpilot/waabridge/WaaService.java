@@ -1,5 +1,6 @@
 package com.starpilot.waabridge;
 
+import android.app.Notification;
 import android.app.Service;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
@@ -65,6 +66,7 @@ public class WaaService extends Service {
   private static final long BIND_LOG_INTERVAL_MS = 15000L;
   private static final long HEARTBEAT_INTERVAL_MS = 30000L;
   private static final long RELAY_REPORT_INTERVAL_MS = 5000L;
+  private static final int FG_NOTIFICATION_ID = 1001;
   private static final String SYSLOG_PATH = "/data/local/tmp/waa_sys.log";
   private static final String SYSLOG_MARKER = "waa_sys.log";
 
@@ -153,9 +155,32 @@ public class WaaService extends Service {
   public int onStartCommand(Intent intent, int flags, int startId) {
     SwitchActivity.clearIfComma(this);
     initFileLog();
+    promoteForeground();
     startRemoteAdminIfInstalled();
     startIfConfigured();
     return START_STICKY;
+  }
+
+  private void promoteForeground() {
+    try {
+      Notification notif = new Notification.Builder(this)
+          .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+          .setContentTitle("Civic Dash")
+          .setContentText("Wireless AA Bridge")
+          .setOngoing(true)
+          .setPriority(Notification.PRIORITY_MIN)
+          .build();
+      startForeground(FG_NOTIFICATION_ID, notif);
+    } catch (Throwable t) {
+      logW("waa: startForeground failed: " + t);
+    }
+  }
+
+  private static void boostRelayThreadPriority() {
+    try {
+      android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
+    } catch (Throwable ignored) {
+    }
   }
 
   private void startRemoteAdminIfInstalled() {
@@ -164,7 +189,9 @@ public class WaaService extends Service {
         && !new File("/data/local/tmp/waa_no_ssh").exists();
     final boolean runTs = new File("/data/local/tmp/ts/start_tailscale.sh").isFile()
         && !new File("/data/local/tmp/waa_no_tailscale").exists();
-    if (!runSsh && !runTs) return;
+    final boolean runUiBoost = new File("/data/local/tmp/ui_boost.sh").isFile()
+        && !new File("/data/local/tmp/waa_no_uiboost").exists();
+    if (!runSsh && !runTs && !runUiBoost) return;
     remoteAdminBooted = true;
     Thread t = new Thread(new Runnable() {
       @Override
@@ -174,6 +201,9 @@ public class WaaService extends Service {
         }
         if (runTs) {
           runRemoteAdminScript("/data/local/tmp/ts/start_tailscale.sh");
+        }
+        if (runUiBoost) {
+          runRemoteAdminScript("/data/local/tmp/ui_boost.sh");
         }
       }
     }, "waa-remote-admin");
@@ -369,6 +399,7 @@ public class WaaService extends Service {
   }
 
   private void runNativeTcpLoop(final Config cfg) {
+    boostRelayThreadPriority();
     long lastLogMs = 0L;
     while (running) {
       boolean haveIp = hasLocalIp(cfg.ip);
@@ -390,7 +421,7 @@ public class WaaService extends Service {
       synchronized (nativeRelayLock) {
         nativeRelayHandle = h;
       }
-      startSwitchHttpServerOnce(cfg.ip);
+      startSwitchHttpServerOnce();
       logI("waa: native relay (" + WaaNativeRelay.backend() + ") listening on " + cfg.ip + ":" + cfg.port + " -> @" + LOCAL_SOCKET_NAME);
       final WaaNativeRelay.AcceptListener listener = new WaaNativeRelay.AcceptListener() {
         @Override
@@ -464,6 +495,7 @@ public class WaaService extends Service {
   }
 
   private void runTcpLoop(Config cfg) {
+    boostRelayThreadPriority();
     if (WaaNativeRelay.isAvailable()) {
       runNativeTcpLoop(cfg);
       return;
@@ -494,7 +526,7 @@ public class WaaService extends Service {
         }
         lastLogMs = 0L;
         tcpServer = ss;
-        startSwitchHttpServerOnce(cfg.ip);
+        startSwitchHttpServerOnce();
         logI("waa: TCP listening on " + cfg.ip + ":" + cfg.port);
         while (running) {
           final Socket tcp = ss.accept();
@@ -536,13 +568,13 @@ public class WaaService extends Service {
     }
   }
 
-  // ---- remote control HTTP endpoint (bound to HU AP IP :5289) ----
+  // ---- remote control HTTP endpoint (wildcard 0.0.0.0:5289 so AP + Tailscale + LAN work) ----
   // GET  /switch              -> status key=value lines
   // POST /switch?to=phone     -> full comma BT disconnect + HU HFP connect
   // POST /switch?to=starport  -> full HU BT drop + comma StarPort start
   // GET  /tune                -> aa_tune.properties text
   // POST /tune?dpi=..&fps=..&vtime=.. -> update aa_tune.properties atomically
-  private synchronized void startSwitchHttpServerOnce(final String bindIp) {
+  private synchronized void startSwitchHttpServerOnce() {
     if (switchHttpStarted) return;
     switchHttpStarted = true;
     Thread t = new Thread(new Runnable() {
@@ -553,9 +585,9 @@ public class WaaService extends Service {
           try {
             ss = new ServerSocket();
             ss.setReuseAddress(true);
-            ss.bind(new InetSocketAddress(InetAddress.getByName(bindIp), SWITCH_HTTP_PORT));
+            ss.bind(new InetSocketAddress(SWITCH_HTTP_PORT));
             switchHttpServer = ss;
-            logI("waa: control HTTP listening on " + bindIp + ":" + SWITCH_HTTP_PORT);
+            logI("waa: control HTTP listening on 0.0.0.0:" + SWITCH_HTTP_PORT);
             while (running) {
               final Socket client = ss.accept();
               Thread h = new Thread(new Runnable() {
@@ -1125,12 +1157,14 @@ public class WaaService extends Service {
       Thread up = new Thread(new Runnable() {
         @Override
         public void run() {
+          boostRelayThreadPriority();
           pump(tcpIn, localOut, tcp, local, upBytes);
         }
       }, "waa-pump-up");
       Thread down = new Thread(new Runnable() {
         @Override
         public void run() {
+          boostRelayThreadPriority();
           pump(localIn, tcpOut, tcp, local, downBytes);
         }
       }, "waa-pump-down");

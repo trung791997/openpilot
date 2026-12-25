@@ -67,7 +67,6 @@ public final class DolbyBridge {
 
     public static final class ChainStatus {
         public boolean dolbyInConf;
-        public boolean v4aInConf;
         public boolean civicDspInConf;
     }
 
@@ -675,7 +674,6 @@ public final class DolbyBridge {
                 String line;
                 while ((line = br.readLine()) != null) {
                     if (line.indexOf("9d4921da-8225-4f29-aefa-39537a041337") >= 0) cs.dolbyInConf = true;
-                    if (line.indexOf("41d3c987-e6cf-11e3-a88a-11aba5d5c51b") >= 0) cs.v4aInConf = true;
                     if (line.indexOf("9c4d10c0-4800-4a17-b100-00c171cd5001") >= 0) cs.civicDspInConf = true;
                 }
             } catch (Throwable ignored) {

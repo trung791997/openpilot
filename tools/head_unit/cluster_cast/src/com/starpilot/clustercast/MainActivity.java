@@ -2,6 +2,7 @@ package com.starpilot.clustercast;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -10,25 +11,26 @@ import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
-import android.widget.Spinner;
 import android.widget.TextView;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -46,7 +48,11 @@ import java.util.regex.Pattern;
 public final class MainActivity extends Activity implements SourceTab.Listener {
   private static final int REQ_PROJ = 42;
   private static final String PREFS = "clustercast";
-  private static final Pattern URL_PAT = Pattern.compile("(https?://\\S+|stremio://\\S+|vnd\\.youtube:\\S+|magnet:\\?\\S+)");
+  private static final String PREF_BOOKMARKS = "vd_bookmarks";
+  private static final String PREF_BOOKMARKS_INIT = "vd_bookmarks_init";
+  private static final String EXTRA_CC_HANDLED = "_cc_intent_handled";
+  private static final int MAX_BOOKMARKS = 5;
+  private static final Pattern URL_PAT = Pattern.compile("(https?://[^\\s\"'<>]+|stremio://[^\\s\"'<>]+|vnd\\.youtube:[^\\s\"'<>]+|magnet:\\?[^\\s\"'<>]+)");
 
   private static final int MODE_NONE = 0;
   private static final int MODE_SCREEN = 1;
@@ -67,7 +73,15 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
 
   private EditText hostEt, portEt, fpsEt, qualEt, urlEt;
   private SeekBar cropSeek;
-  private Spinner appSpin;
+  private TextView appPickerTv, bookmarksTitleTv;
+  private LinearLayout appPickerBox, bookmarkToggleBtn;
+  private ImageView bookmarkToggleIv;
+  private FlowChipLayout bookmarkChipsBox;
+  private LinearLayout wifiBoostCard;
+  private ImageView wifiBoostIv;
+  private TextView wifiBoostSubTv, wifiBoostPillTv;
+  private String selectedAppComp = "";
+  private final List<String> bookmarkedComps = new ArrayList<String>();
   private TextView statusTv, statusBadge, cropValueTv, modePillAa, modePillSp;
   private TextView tabCastBtn, tabTuneBtn, tabSourceBtn;
   private TextView netSummaryBadge, shizukuBadge, shizukuStatusTv;
@@ -115,6 +129,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   @Override
   protected void onCreate(Bundle b) {
     super.onCreate(b);
+    WifiNet.init(this);
     if (Build.VERSION.SDK_INT >= 21) {
       getWindow().setStatusBarColor(UiKit.BG_CANVAS);
       getWindow().setNavigationBarColor(UiKit.BG_CANVAS);
@@ -381,32 +396,6 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     shizukuCard.addView(appLbl);
 
     loadApps();
-    appSpin = new Spinner(this);
-    appSpin.setBackground(UiKit.strokedRect(UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 14)));
-    appSpin.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 4), UiKit.dp(this, 12), UiKit.dp(this, 4));
-    ArrayAdapter<String> ad = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, appLabels) {
-      @Override
-      public View getView(int position, View convertView, ViewGroup parent) {
-        TextView tv = (TextView) super.getView(position, convertView, parent);
-        tv.setTextColor(UiKit.TEXT_MAIN);
-        tv.setTypeface(UiKit.TF_REGULAR);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        tv.setSingleLine(true);
-        return tv;
-      }
-      @Override
-      public View getDropDownView(int position, View convertView, ViewGroup parent) {
-        TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
-        tv.setTextColor(UiKit.TEXT_MAIN);
-        tv.setBackgroundColor(UiKit.CARD_ELEV);
-        tv.setTypeface(UiKit.TF_REGULAR);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        tv.setPadding(UiKit.dp(MainActivity.this, 16), UiKit.dp(MainActivity.this, 12),
-            UiKit.dp(MainActivity.this, 16), UiKit.dp(MainActivity.this, 12));
-        return tv;
-      }
-    };
-    appSpin.setAdapter(ad);
     String savedComp = p.getString("comp", "");
     int defIdx = 0;
     for (int i = 0; i < appComponents.size(); i++) {
@@ -415,9 +404,60 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
         defIdx = i;
       }
     }
-    if (!appComponents.isEmpty()) appSpin.setSelection(defIdx);
-    shizukuCard.addView(appSpin, new LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 50)));
+    selectedAppComp = appComponents.isEmpty() ? "" : appComponents.get(defIdx);
+    loadBookmarks(p);
+
+    LinearLayout appPickerRow = new LinearLayout(this);
+    appPickerRow.setOrientation(LinearLayout.HORIZONTAL);
+    appPickerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+    appPickerBox = new LinearLayout(this);
+    appPickerBox.setOrientation(LinearLayout.HORIZONTAL);
+    appPickerBox.setGravity(Gravity.CENTER_VERTICAL);
+    appPickerBox.setMinimumHeight(UiKit.dp(this, 50));
+    appPickerBox.setBackground(UiKit.rippleRect(
+        UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 14), 0x22FFFFFF));
+    appPickerBox.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
+    appPickerTv = UiKit.makeText(this, labelForComponent(selectedAppComp), 15f, UiKit.TEXT_MAIN, false);
+    appPickerTv.setSingleLine(true);
+    appPickerTv.setEllipsize(TextUtils.TruncateAt.END);
+    appPickerBox.addView(appPickerTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    ImageView chevIv = new ImageView(this);
+    chevIv.setImageDrawable(UiKit.icon(this, UiKit.ICON_CHEVRON_DOWN, UiKit.TEXT_MUTED, 16));
+    LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(UiKit.dp(this, 16), UiKit.dp(this, 16));
+    chLp.setMargins(UiKit.dp(this, 8), 0, 0, 0);
+    appPickerBox.addView(chevIv, chLp);
+    appPickerBox.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { showAppPickerDialog(); }
+    });
+    appPickerRow.addView(appPickerBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+    bookmarkToggleBtn = new LinearLayout(this);
+    bookmarkToggleBtn.setGravity(Gravity.CENTER);
+    bookmarkToggleBtn.setContentDescription("Bookmark selected app");
+    bookmarkToggleIv = new ImageView(this);
+    bookmarkToggleBtn.addView(bookmarkToggleIv, new LinearLayout.LayoutParams(UiKit.dp(this, 18), UiKit.dp(this, 18)));
+    bookmarkToggleBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { toggleBookmark(selectedAppComp); }
+    });
+    LinearLayout.LayoutParams bmBtnLp = new LinearLayout.LayoutParams(UiKit.dp(this, 48), UiKit.dp(this, 48));
+    bmBtnLp.setMargins(UiKit.dp(this, 8), 0, 0, 0);
+    appPickerRow.addView(bookmarkToggleBtn, bmBtnLp);
+    shizukuCard.addView(appPickerRow);
+
+    LinearLayout bmHead = new LinearLayout(this);
+    bmHead.setOrientation(LinearLayout.HORIZONTAL);
+    bmHead.setGravity(Gravity.CENTER_VERTICAL);
+    bmHead.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 4));
+    bookmarksTitleTv = UiKit.makeText(this, "Pinned Apps", 12f, UiKit.TEXT_MUTED, false);
+    bmHead.addView(bookmarksTitleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    bmHead.addView(UiKit.makeText(this, "Tap to pick · Hold to cast", 11.5f, UiKit.TEXT_MUTED, false));
+    shizukuCard.addView(bmHead);
+
+    bookmarkChipsBox = new FlowChipLayout(this, UiKit.dp(this, 7), UiKit.dp(this, 7));
+    shizukuCard.addView(bookmarkChipsBox, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    refreshBookmarkUi();
 
     TextView urlLbl = UiKit.makeText(this, "Video URL (or Share → Cast to Cluster)", 13f, UiKit.TEXT_MUTED, false);
     urlLbl.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 5));
@@ -530,6 +570,49 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     mirrorCard.addView(projBtn);
     castPane.addView(mirrorCard);
 
+    // 3b. Wi-Fi Low-Latency Boost Card (zero-power-save Wi-Fi lock for AA, auto-off when car disconnects)
+    wifiBoostCard = UiKit.makeCard(this, 22, UiKit.CARD_BG, UiKit.HAIRLINE);
+    wifiBoostCard.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 13), UiKit.dp(this, 16), UiKit.dp(this, 13));
+    LinearLayout wbRow = new LinearLayout(this);
+    wbRow.setOrientation(LinearLayout.HORIZONTAL);
+    wbRow.setGravity(Gravity.CENTER_VERTICAL);
+
+    wifiBoostIv = new ImageView(this);
+    wifiBoostIv.setImageDrawable(UiKit.icon(this, UiKit.ICON_WIFI, UiKit.TEXT_MUTED, 20));
+    LinearLayout.LayoutParams wbIvLp = new LinearLayout.LayoutParams(UiKit.dp(this, 20), UiKit.dp(this, 20));
+    wbIvLp.setMargins(0, 0, UiKit.dp(this, 12), 0);
+    wbRow.addView(wifiBoostIv, wbIvLp);
+
+    LinearLayout wbTextCol = new LinearLayout(this);
+    wbTextCol.setOrientation(LinearLayout.VERTICAL);
+    wbTextCol.addView(UiKit.makeText(this, "Wi-Fi Low-Latency Boost", 15f, UiKit.TEXT_MAIN, true));
+    wifiBoostSubTv = UiKit.makeText(this, "Max Wi-Fi speed for AA · auto-off when car disconnects",
+        12f, UiKit.TEXT_MUTED, false);
+    wifiBoostSubTv.setPadding(0, UiKit.dp(this, 2), 0, 0);
+    wbTextCol.addView(wifiBoostSubTv);
+    wbRow.addView(wbTextCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+    wifiBoostPillTv = UiKit.makeMediumText(this, "OFF", 12.5f, UiKit.TEXT_MUTED);
+    wifiBoostPillTv.setGravity(Gravity.CENTER);
+    wifiBoostPillTv.setMinWidth(UiKit.dp(this, 56));
+    wifiBoostPillTv.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 7), UiKit.dp(this, 14), UiKit.dp(this, 7));
+    LinearLayout.LayoutParams wbPillLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    wbPillLp.setMargins(UiKit.dp(this, 10), 0, 0, 0);
+    wbRow.addView(wifiBoostPillTv, wbPillLp);
+    wifiBoostCard.addView(wbRow);
+    wifiBoostCard.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) {
+        boolean next = !WifiBoostService.running;
+        WifiBoostService.setEnabled(MainActivity.this, next);
+        updateWifiBoostUi(next);
+        ui.postDelayed(new Runnable() {
+          @Override public void run() { updateWifiBoostUi(WifiBoostService.running); }
+        }, 350);
+      }
+    });
+    castPane.addView(wifiBoostCard);
+
     // 4. Collapsible Head Unit Target Card
     LinearLayout netCard = UiKit.makeCard(this, 22, UiKit.CARD_BG, UiKit.HAIRLINE);
     netCard.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 12), UiKit.dp(this, 16), UiKit.dp(this, 12));
@@ -561,7 +644,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     hostEt = labeledInput(hostBox, "HU IP / Tailscale", p.getString("host", "192.168.77.1"),
         "192.168.77.1", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
     LinearLayout portBox = makeColumn(r1, 1f, UiKit.dp(this, 10));
-    portEt = labeledInput(portBox, "Port", String.valueOf(p.getInt("port", 5290)),
+    portEt = labeledInput(portBox, "Stream Port", String.valueOf(p.getInt("port", 5290)),
         "5290", InputType.TYPE_CLASS_NUMBER);
     netFieldsBox.addView(r1);
 
@@ -630,6 +713,15 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     applyDiscoveredHuIp(ip);
   }
 
+  private int streamPort() {
+    int p = parseInt(portEt, 5290);
+    if (p == 5289) {
+      if (portEt != null) portEt.setText("5290");
+      return 5290;
+    }
+    return p;
+  }
+
   private void applyDiscoveredHuIp(String ip) {
     if (ip == null || ip.trim().isEmpty()) return;
     String clean = ip.trim();
@@ -637,8 +729,10 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     if (hostEt != null && !clean.equals(hostEt.getText().toString().trim())) {
       hostEt.setText(clean);
     }
+    int port = streamPort();
     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
         .putString("host", clean)
+        .putInt("port", port)
         .putString("hu_switch_endpoint", ep)
         .putString("tune_endpoint", ep)
         .apply();
@@ -717,8 +811,34 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
 
     updateCastButtons();
     updateClusterModeStyles();
+    refreshBookmarkUi();
+    updateWifiBoostUi(WifiBoostService.running);
     if (tuneTab != null) tuneTab.setAccentMode(starPortMode);
     updateTabStyles();
+  }
+
+  private void updateWifiBoostUi(boolean active) {
+    if (wifiBoostPillTv == null || wifiBoostIv == null || wifiBoostSubTv == null) return;
+    int fill = UiKit.accentFill(starPortMode);
+    int onFill = UiKit.accentOnFill(starPortMode);
+    int tonal = UiKit.accentTonal(starPortMode);
+    int stroke = UiKit.accentStroke(starPortMode);
+    wifiBoostCard.setBackground(UiKit.rippleRect(
+        active ? tonal : UiKit.CARD_BG,
+        active ? stroke : UiKit.HAIRLINE,
+        UiKit.dp(this, 1), UiKit.dp(this, 22), 0x22FFFFFF));
+    wifiBoostIv.setImageDrawable(UiKit.icon(this, UiKit.ICON_WIFI, active ? fill : UiKit.TEXT_MUTED, 20));
+    wifiBoostPillTv.setText(active ? "ON" : "OFF");
+    wifiBoostPillTv.setTextColor(active ? onFill : UiKit.TEXT_MUTED);
+    wifiBoostPillTv.setBackground(active
+        ? UiKit.roundRect(fill, UiKit.dp(this, 999))
+        : UiKit.strokedRect(UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 999)));
+    wifiBoostSubTv.setText(active
+        ? (WifiBoostService.carWifiBound
+            ? "Active · Civic Wi-Fi bound (auto-off when car shuts down)"
+            : "Active · auto-off when Civic disconnects")
+        : "Auto-ON with HandsFreeLink · auto-off when car disconnects");
+    wifiBoostSubTv.setTextColor(active ? UiKit.TEXT_BODY : UiKit.TEXT_MUTED);
   }
 
   private void updateCastButtons() {
@@ -760,6 +880,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
       shizukuBtn.setTextColor(fill);
       UiKit.setCenteredIconLabel(shizukuBtn, UiKit.ICON_SHIZUKU, fill, 16, "Start Virtual Display App");
     }
+    updateWifiBoostUi(WifiBoostService.running);
   }
 
   private void syncLiveState() {
@@ -868,7 +989,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   private String targetSummary() {
     String host = hostEt.getText().toString().trim();
     if (host.isEmpty()) host = "192.168.77.1";
-    return host + ":" + parseInt(portEt, 5290);
+    return host + ":" + streamPort();
   }
 
   private void updateNetSummary() {
@@ -949,49 +1070,143 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
 
   private void handleIncomingIntent(Intent intent) {
     if (intent == null) return;
-    if (Intent.ACTION_SEND.equals(intent.getAction())) {
-      String text = intent.getStringExtra(Intent.EXTRA_TEXT);
-      if (text != null) {
-        String url = extractUrl(text);
-        if (url != null) {
-          urlEt.setText(url);
-          selectTab(0);
-          castUrl(url);
-        } else {
-          shizukuNotice = "No URL found in shared text";
-          shizukuNoticeErr = true;
-          syncLiveState();
-        }
+    if (intent.getBooleanExtra(EXTRA_CC_HANDLED, false)) return;
+    String action = intent.getAction();
+    if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_VIEW.equals(action)) return;
+    intent.putExtra(EXTRA_CC_HANDLED, true);
+
+    String url = extractUrlFromIntent(intent);
+    if (url != null) {
+      urlEt.setText(url);
+      selectTab(0);
+      if (!"cast".equals(clusterMode)) {
+        applyClusterDisplay("cast", null);
       }
+      String refPkg = getReferrerPackage();
+      castUrl(url, refPkg, intent.getType());
+    } else {
+      shizukuNotice = "No playable URL found in shared item";
+      shizukuNoticeErr = true;
+      syncLiveState();
     }
   }
 
-  private static String extractUrl(String text) {
-    Matcher m = URL_PAT.matcher(text);
-    return m.find() ? m.group(1) : null;
+  private String getReferrerPackage() {
+    if (Build.VERSION.SDK_INT >= 22) {
+      Uri ref = getReferrer();
+      if (ref != null && "android-app".equals(ref.getScheme())) {
+        String host = ref.getHost();
+        if (host != null && !host.isEmpty() && !host.equals(getPackageName())) {
+          return host;
+        }
+      }
+    }
+    return null;
   }
 
-  private String pickPackageForUrl(String url) {
+  private static String extractUrlFromIntent(Intent intent) {
+    if (intent == null) return null;
+    if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+      String dataStr = intent.getDataString();
+      if (dataStr != null && !dataStr.trim().isEmpty()) {
+        String u = extractUrl(dataStr);
+        return u != null ? u : dataStr.trim();
+      }
+    }
+    String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+    if (text != null) {
+      String u = extractUrl(text);
+      if (u != null) return u;
+    }
+    String subj = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+    if (subj != null) {
+      String u = extractUrl(subj);
+      if (u != null) return u;
+    }
+    Object streamObj = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+    if (streamObj instanceof Uri) {
+      String s = streamObj.toString();
+      String u = extractUrl(s);
+      if (u != null) return u;
+    }
+    ClipData clip = intent.getClipData();
+    if (clip != null) {
+      for (int i = 0; i < clip.getItemCount(); i++) {
+        ClipData.Item item = clip.getItemAt(i);
+        if (item == null) continue;
+        if (item.getUri() != null) {
+          String u = extractUrl(item.getUri().toString());
+          if (u != null) return u;
+        }
+        CharSequence cs = item.getText();
+        if (cs != null) {
+          String u = extractUrl(cs.toString());
+          if (u != null) return u;
+        }
+      }
+    }
+    return null;
+  }
+
+  static String extractUrl(String text) {
+    if (text == null) return null;
+    Matcher m = URL_PAT.matcher(text);
+    if (!m.find()) return null;
+    String url = m.group(1);
+    while (url.length() > 8) {
+      char last = url.charAt(url.length() - 1);
+      if (last == '.' || last == ',' || last == ')' || last == ']' || last == ';') {
+        url = url.substring(0, url.length() - 1);
+      } else {
+        break;
+      }
+    }
+    return url;
+  }
+
+  private boolean isPackageInstalled(String pkg) {
+    if (pkg == null || pkg.isEmpty()) return false;
+    try {
+      getPackageManager().getPackageInfo(pkg, 0);
+      return true;
+    } catch (Throwable ignored) {
+      return false;
+    }
+  }
+
+  private String pickPackageForUrl(String url, String referrerPkg, String mimeType) {
     String lower = url.toLowerCase();
     if (lower.contains("youtube.com") || lower.contains("youtu.be") || lower.startsWith("vnd.youtube:")) {
       String[] ytPkgs = new String[] {
-          "app.rvx.android.youtube",
           "app.morphe.android.youtube",
+          "app.rvx.android.youtube",
           "app.revanced.android.youtube",
-          "com.google.android.youtube"
+          "com.google.android.youtube",
+          "InfinityLoop1309.NewPipeEnhanced"
       };
-      PackageManager pm = getPackageManager();
+      if (referrerPkg != null) {
+        for (String pkg : ytPkgs) {
+          if (pkg.equals(referrerPkg) && isPackageInstalled(pkg)) return pkg;
+        }
+      }
       for (String pkg : ytPkgs) {
-        try { pm.getPackageInfo(pkg, 0); return pkg; } catch (Throwable ignored) {}
+        if (isPackageInstalled(pkg)) return pkg;
       }
     } else if (lower.startsWith("stremio://") || lower.contains("strem.io") || lower.startsWith("magnet:")) {
-      try { getPackageManager().getPackageInfo("com.stremio.one", 0); return "com.stremio.one"; }
-      catch (Throwable ignored) {}
+      if (isPackageInstalled("com.stremio.one")) return "com.stremio.one";
+    } else if ((mimeType != null && mimeType.startsWith("video/"))
+        || "com.stremio.one".equals(referrerPkg)
+        || lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".m3u8")) {
+      if (isPackageInstalled("org.videolan.vlc")) return "org.videolan.vlc";
     }
     return null;
   }
 
   private void castUrl(final String url) {
+    castUrl(url, null, null);
+  }
+
+  private void castUrl(final String url, final String referrerPkg, final String mimeType) {
     if (url == null || url.isEmpty()) {
       shizukuNotice = "Enter or share a video URL first";
       shizukuNoticeErr = true;
@@ -1002,11 +1217,11 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("last_url", url).apply();
     stopService(new Intent(this, StreamService.class));
     final String host = hostEt.getText().toString().trim();
-    final int port = parseInt(portEt, 5290);
+    final int port = streamPort();
     final int fps = parseInt(fpsEt, 60);
     final int qual = parseInt(qualEt, 60);
-    final String pkg = pickPackageForUrl(url);
-    shizukuNotice = "Starting URL cast → " + (pkg != null ? pkg : "default") + "...";
+    final String pkg = pickPackageForUrl(url, referrerPkg, mimeType);
+    shizukuNotice = "Casting URL → " + (pkg != null ? pkg : "default player") + "...";
     shizukuNoticeErr = false;
     setActiveCastMode(MODE_URL);
     syncLiveState();
@@ -1069,15 +1284,413 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     }
   }
 
+  private String labelForComponent(String comp) {
+    if (comp != null && !comp.isEmpty()) {
+      for (int i = 0; i < appComponents.size(); i++) {
+        if (comp.equals(appComponents.get(i))) return appLabels.get(i);
+      }
+      int slash = comp.indexOf('/');
+      return slash > 0 ? comp.substring(0, slash) : comp;
+    }
+    return appLabels.isEmpty() ? "Select an app..." : appLabels.get(0);
+  }
+
+  private void selectAppByComponent(String comp, boolean save) {
+    if (comp == null || comp.isEmpty()) return;
+    selectedAppComp = comp;
+    if (appPickerTv != null) {
+      appPickerTv.setText(labelForComponent(comp));
+    }
+    if (save) {
+      getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("comp", comp).apply();
+    }
+    refreshBookmarkUi();
+  }
+
+  private void loadBookmarks(SharedPreferences p) {
+    bookmarkedComps.clear();
+    boolean initialized = p.getBoolean(PREF_BOOKMARKS_INIT, false);
+    if (!initialized) {
+      String[] preferredPkgs = new String[] {
+          "app.morphe.android.youtube",
+          "com.stremio.one",
+          "com.google.android.apps.maps",
+          "com.waze",
+          "com.google.android.youtube",
+          "org.videolan.vlc",
+          "InfinityLoop1309.NewPipeEnhanced"
+      };
+      for (String pkg : preferredPkgs) {
+        if (bookmarkedComps.size() >= MAX_BOOKMARKS) break;
+        String prefix = pkg + "/";
+        for (int i = 0; i < appComponents.size(); i++) {
+          String c = appComponents.get(i);
+          if (c.startsWith(prefix) && !bookmarkedComps.contains(c)) {
+            bookmarkedComps.add(c);
+            break;
+          }
+        }
+      }
+      saveBookmarks();
+      p.edit().putBoolean(PREF_BOOKMARKS_INIT, true).apply();
+      return;
+    }
+    String raw = p.getString(PREF_BOOKMARKS, "");
+    if (!raw.isEmpty()) {
+      String[] parts = raw.split("\n");
+      for (String part : parts) {
+        String c = part.trim();
+        if (c.isEmpty() || bookmarkedComps.size() >= MAX_BOOKMARKS) continue;
+        String resolved = resolveInstalledComponent(c);
+        if (resolved != null && !bookmarkedComps.contains(resolved)) {
+          bookmarkedComps.add(resolved);
+        }
+      }
+    }
+  }
+
+  private String resolveInstalledComponent(String comp) {
+    if (appComponents.contains(comp)) return comp;
+    int slash = comp.indexOf('/');
+    if (slash > 0) {
+      String prefix = comp.substring(0, slash + 1);
+      for (int i = 0; i < appComponents.size(); i++) {
+        String c = appComponents.get(i);
+        if (c.startsWith(prefix)) return c;
+      }
+    }
+    return null;
+  }
+
+  private void saveBookmarks() {
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < bookmarkedComps.size(); i++) {
+      if (i > 0) sb.append('\n');
+      sb.append(bookmarkedComps.get(i));
+    }
+    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+        .putString(PREF_BOOKMARKS, sb.toString())
+        .putBoolean(PREF_BOOKMARKS_INIT, true)
+        .apply();
+  }
+
+  private void toggleBookmark(String comp) {
+    if (comp == null || comp.isEmpty()) return;
+    if (bookmarkedComps.contains(comp)) {
+      bookmarkedComps.remove(comp);
+      saveBookmarks();
+      refreshBookmarkUi();
+    } else if (bookmarkedComps.size() >= MAX_BOOKMARKS) {
+      shizukuNotice = "Max " + MAX_BOOKMARKS + " pinned apps — remove one (×) first";
+      shizukuNoticeErr = true;
+      syncLiveState();
+    } else {
+      bookmarkedComps.add(comp);
+      saveBookmarks();
+      shizukuNotice = null;
+      shizukuNoticeErr = false;
+      refreshBookmarkUi();
+      syncLiveState();
+    }
+  }
+
+  private void refreshBookmarkUi() {
+    int fill = UiKit.accentFill(starPortMode);
+    int tonal = UiKit.accentTonal(starPortMode);
+    int stroke = UiKit.accentStroke(starPortMode);
+
+    boolean isPinned = selectedAppComp != null && bookmarkedComps.contains(selectedAppComp);
+    if (bookmarkToggleBtn != null && bookmarkToggleIv != null) {
+      bookmarkToggleBtn.setBackground(UiKit.rippleRect(
+          isPinned ? tonal : UiKit.FIELD_BG,
+          isPinned ? stroke : UiKit.HAIRLINE,
+          UiKit.dp(this, 1), UiKit.dp(this, 14), 0x33FFFFFF));
+      bookmarkToggleIv.setImageDrawable(UiKit.icon(
+          this,
+          isPinned ? UiKit.ICON_STAR_FILLED : UiKit.ICON_STAR_OUTLINE,
+          isPinned ? fill : UiKit.TEXT_BODY,
+          18));
+    }
+    if (bookmarksTitleTv != null) {
+      bookmarksTitleTv.setText("Pinned Apps (" + bookmarkedComps.size() + "/" + MAX_BOOKMARKS + ")");
+    }
+    if (bookmarkChipsBox == null) return;
+    bookmarkChipsBox.removeAllViews();
+    if (bookmarkedComps.isEmpty()) {
+      TextView hint = UiKit.makeText(this, "Tap the star to bookmark up to " + MAX_BOOKMARKS + " favorite apps",
+          12f, UiKit.TEXT_MUTED, false);
+      hint.setPadding(UiKit.dp(this, 2), UiKit.dp(this, 2), 0, UiKit.dp(this, 2));
+      bookmarkChipsBox.addView(hint);
+      return;
+    }
+    for (int i = 0; i < bookmarkedComps.size(); i++) {
+      final String comp = bookmarkedComps.get(i);
+      final boolean active = comp.equals(selectedAppComp);
+      LinearLayout chip = new LinearLayout(this);
+      chip.setOrientation(LinearLayout.HORIZONTAL);
+      chip.setGravity(Gravity.CENTER_VERTICAL);
+      chip.setBackground(UiKit.rippleRect(
+          active ? tonal : UiKit.FIELD_BG,
+          active ? fill : UiKit.HAIRLINE,
+          UiKit.dp(this, 1), UiKit.dp(this, 999), 0x22FFFFFF));
+      chip.setPadding(UiKit.dp(this, 11), UiKit.dp(this, 6), UiKit.dp(this, 7), UiKit.dp(this, 6));
+
+      TextView tv = UiKit.makeMediumText(this, shortChipLabel(labelForComponent(comp)),
+          12.5f, active ? fill : UiKit.TEXT_BODY);
+      tv.setSingleLine(true);
+      tv.setEllipsize(TextUtils.TruncateAt.END);
+      tv.setMaxWidth(UiKit.dp(this, 150));
+      chip.addView(tv);
+
+      ImageView rmIv = new ImageView(this);
+      rmIv.setImageDrawable(UiKit.icon(this, UiKit.ICON_CLOSE, active ? fill : UiKit.TEXT_MUTED, 12));
+      rmIv.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 2), UiKit.dp(this, 2), UiKit.dp(this, 2));
+      rmIv.setContentDescription("Remove bookmark");
+      rmIv.setOnClickListener(new View.OnClickListener() {
+        @Override public void onClick(View v) {
+          bookmarkedComps.remove(comp);
+          saveBookmarks();
+          refreshBookmarkUi();
+        }
+      });
+      chip.addView(rmIv);
+
+      chip.setOnClickListener(new View.OnClickListener() {
+        @Override public void onClick(View v) {
+          selectAppByComponent(comp, true);
+        }
+      });
+      chip.setOnLongClickListener(new View.OnLongClickListener() {
+        @Override public boolean onLongClick(View v) {
+          selectAppByComponent(comp, true);
+          startShizuku();
+          return true;
+        }
+      });
+      bookmarkChipsBox.addView(chip);
+    }
+  }
+
+  static String shortChipLabel(String full) {
+    if (full == null) return "";
+    int paren = full.indexOf(" (");
+    if (paren > 0 && full.endsWith(")")) {
+      String base = full.substring(0, paren);
+      String pkg = full.substring(paren + 2, full.length() - 1);
+      if (pkg.contains("morphe")) return base + " Morphe";
+      if (pkg.contains("revanced")) return base + " ReVanced";
+      if (pkg.contains("rvx")) return base + " RVX";
+      return base;
+    }
+    return full;
+  }
+
+  private void showAppPickerDialog() {
+    final Dialog dlg = new Dialog(this);
+    dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+    if (dlg.getWindow() != null) {
+      dlg.getWindow().setBackgroundDrawable(new ColorDrawable(0x00000000));
+    }
+
+    LinearLayout sheet = new LinearLayout(this);
+    sheet.setOrientation(LinearLayout.VERTICAL);
+    sheet.setBackground(UiKit.strokedRect(UiKit.CARD_BG, UiKit.HAIRLINE_HI, UiKit.dp(this, 1), UiKit.dp(this, 22)));
+    sheet.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 16), UiKit.dp(this, 16), UiKit.dp(this, 14));
+
+    LinearLayout head = new LinearLayout(this);
+    head.setOrientation(LinearLayout.HORIZONTAL);
+    head.setGravity(Gravity.CENTER_VERTICAL);
+    head.addView(UiKit.makeText(this, "Virtual Display App", 16.5f, UiKit.TEXT_MAIN, true),
+        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+    LinearLayout closeBtn = new LinearLayout(this);
+    closeBtn.setGravity(Gravity.CENTER);
+    closeBtn.setBackground(UiKit.rippleRect(UiKit.FIELD_BG, UiKit.HAIRLINE, UiKit.dp(this, 1), UiKit.dp(this, 10), 0x33FFFFFF));
+    ImageView closeIv = new ImageView(this);
+    closeIv.setImageDrawable(UiKit.icon(this, UiKit.ICON_CLOSE, UiKit.TEXT_BODY, 16));
+    closeBtn.addView(closeIv, new LinearLayout.LayoutParams(UiKit.dp(this, 16), UiKit.dp(this, 16)));
+    closeBtn.setOnClickListener(new View.OnClickListener() {
+      @Override public void onClick(View v) { dlg.dismiss(); }
+    });
+    head.addView(closeBtn, new LinearLayout.LayoutParams(UiKit.dp(this, 36), UiKit.dp(this, 36)));
+    sheet.addView(head);
+
+    final EditText searchEt = UiKit.makeField(this, "", "Search installed apps...");
+    searchEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+    LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    sLp.setMargins(0, UiKit.dp(this, 12), 0, UiKit.dp(this, 10));
+    sheet.addView(searchEt, sLp);
+
+    ScrollView sv = new ScrollView(this);
+    final LinearLayout listBox = new LinearLayout(this);
+    listBox.setOrientation(LinearLayout.VERTICAL);
+    sv.addView(listBox);
+    LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 380));
+    sheet.addView(sv, svLp);
+
+    final Runnable[] rebuild = new Runnable[1];
+    rebuild[0] = new Runnable() {
+      @Override public void run() {
+        String q = searchEt.getText().toString().trim().toLowerCase();
+        listBox.removeAllViews();
+        int fill = UiKit.accentFill(starPortMode);
+        int tonal = UiKit.accentTonal(starPortMode);
+        int stroke = UiKit.accentStroke(starPortMode);
+        int shown = 0;
+        for (int i = 0; i < appComponents.size(); i++) {
+          final String comp = appComponents.get(i);
+          final String lbl = appLabels.get(i);
+          String pkg = comp.contains("/") ? comp.substring(0, comp.indexOf('/')) : comp;
+          if (!q.isEmpty() && !lbl.toLowerCase().contains(q) && !pkg.toLowerCase().contains(q)) {
+            continue;
+          }
+          shown++;
+          boolean isSel = comp.equals(selectedAppComp);
+          boolean isPin = bookmarkedComps.contains(comp);
+
+          LinearLayout row = new LinearLayout(MainActivity.this);
+          row.setOrientation(LinearLayout.HORIZONTAL);
+          row.setGravity(Gravity.CENTER_VERTICAL);
+          row.setBackground(UiKit.rippleRect(
+              isSel ? tonal : UiKit.FIELD_BG,
+              isSel ? stroke : UiKit.HAIRLINE,
+              UiKit.dp(MainActivity.this, 1), UiKit.dp(MainActivity.this, 12), 0x22FFFFFF));
+          row.setPadding(UiKit.dp(MainActivity.this, 12), UiKit.dp(MainActivity.this, 10),
+              UiKit.dp(MainActivity.this, 8), UiKit.dp(MainActivity.this, 10));
+
+          LinearLayout col = new LinearLayout(MainActivity.this);
+          col.setOrientation(LinearLayout.VERTICAL);
+          TextView nameTv = UiKit.makeText(MainActivity.this, lbl, 14.5f, isSel ? fill : UiKit.TEXT_MAIN, isSel);
+          nameTv.setSingleLine(true);
+          nameTv.setEllipsize(TextUtils.TruncateAt.END);
+          col.addView(nameTv);
+          TextView pkgTv = UiKit.makeText(MainActivity.this, pkg, 11.5f, UiKit.TEXT_MUTED, false);
+          pkgTv.setSingleLine(true);
+          pkgTv.setEllipsize(TextUtils.TruncateAt.END);
+          col.addView(pkgTv);
+          row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+          ImageView starIv = new ImageView(MainActivity.this);
+          starIv.setImageDrawable(UiKit.icon(MainActivity.this,
+              isPin ? UiKit.ICON_STAR_FILLED : UiKit.ICON_STAR_OUTLINE,
+              isPin ? fill : UiKit.TEXT_MUTED, 18));
+          starIv.setPadding(UiKit.dp(MainActivity.this, 8), UiKit.dp(MainActivity.this, 8),
+              UiKit.dp(MainActivity.this, 8), UiKit.dp(MainActivity.this, 8));
+          starIv.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+              toggleBookmark(comp);
+              rebuild[0].run();
+            }
+          });
+          row.addView(starIv);
+
+          row.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+              selectAppByComponent(comp, true);
+              dlg.dismiss();
+            }
+          });
+          LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+              ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+          rLp.setMargins(0, 0, 0, UiKit.dp(MainActivity.this, 6));
+          listBox.addView(row, rLp);
+        }
+        if (shown == 0) {
+          TextView empty = UiKit.makeText(MainActivity.this, "No apps matching \"" + q + "\"",
+              13f, UiKit.TEXT_MUTED, false);
+          empty.setPadding(UiKit.dp(MainActivity.this, 6), UiKit.dp(MainActivity.this, 14), 0, 0);
+          listBox.addView(empty);
+        }
+      }
+    };
+    searchEt.addTextChangedListener(new TextWatcher() {
+      @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+      @Override public void onTextChanged(CharSequence s, int start, int before, int count) { rebuild[0].run(); }
+      @Override public void afterTextChanged(Editable s) {}
+    });
+    rebuild[0].run();
+
+    dlg.setContentView(sheet);
+    if (dlg.getWindow() != null) {
+      int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
+      dlg.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+    dlg.show();
+  }
+
+  private static final class FlowChipLayout extends ViewGroup {
+    private final int hGap;
+    private final int vGap;
+
+    FlowChipLayout(android.content.Context ctx, int hGap, int vGap) {
+      super(ctx);
+      this.hGap = hGap;
+      this.vGap = vGap;
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+      int maxW = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED
+          ? Integer.MAX_VALUE : MeasureSpec.getSize(widthMeasureSpec);
+      int availW = Math.max(0, maxW - getPaddingLeft() - getPaddingRight());
+      int x = 0;
+      int y = 0;
+      int rowH = 0;
+      int count = getChildCount();
+      for (int i = 0; i < count; i++) {
+        View child = getChildAt(i);
+        if (child.getVisibility() == GONE) continue;
+        child.measure(
+            MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+        int cw = child.getMeasuredWidth();
+        int ch = child.getMeasuredHeight();
+        if (x > 0 && x + cw > availW) {
+          x = 0;
+          y += rowH + vGap;
+          rowH = 0;
+        }
+        x += cw + hGap;
+        if (ch > rowH) rowH = ch;
+      }
+      int totalH = y + rowH + getPaddingTop() + getPaddingBottom();
+      setMeasuredDimension(resolveSize(maxW, widthMeasureSpec), resolveSize(totalH, heightMeasureSpec));
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+      int availW = Math.max(0, (r - l) - getPaddingLeft() - getPaddingRight());
+      int x = getPaddingLeft();
+      int y = getPaddingTop();
+      int rowH = 0;
+      int count = getChildCount();
+      for (int i = 0; i < count; i++) {
+        View child = getChildAt(i);
+        if (child.getVisibility() == GONE) continue;
+        int cw = child.getMeasuredWidth();
+        int ch = child.getMeasuredHeight();
+        if (x > getPaddingLeft() && (x - getPaddingLeft()) + cw > availW) {
+          x = getPaddingLeft();
+          y += rowH + vGap;
+          rowH = 0;
+        }
+        child.layout(x, y, x + cw, y + ch);
+        x += cw + hGap;
+        if (ch > rowH) rowH = ch;
+      }
+    }
+  }
+
   private void savePrefs() {
     SharedPreferences.Editor e = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
     e.putString("host", hostEt.getText().toString().trim());
-    e.putInt("port", parseInt(portEt, 5290));
+    e.putInt("port", streamPort());
     e.putInt("fps", parseInt(fpsEt, 60));
     e.putInt("quality", parseInt(qualEt, 60));
     e.putInt("crop_y", cropSeek.getProgress());
-    int idx = appSpin.getSelectedItemPosition();
-    if (idx >= 0 && idx < appComponents.size()) e.putString("comp", appComponents.get(idx));
+    if (selectedAppComp != null && !selectedAppComp.isEmpty()) e.putString("comp", selectedAppComp);
     e.apply();
     updateNetSummary();
   }
@@ -1085,10 +1698,12 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
   private void startShizuku() {
     savePrefs();
     stopService(new Intent(this, StreamService.class));
-    int idx = appSpin.getSelectedItemPosition();
-    final String comp = (idx >= 0 && idx < appComponents.size()) ? appComponents.get(idx) : "-";
+    final String comp = (selectedAppComp != null && !selectedAppComp.isEmpty()) ? selectedAppComp : "-";
+    if (!"cast".equals(clusterMode)) {
+      applyClusterDisplay("cast", null);
+    }
     final String host = hostEt.getText().toString().trim();
-    final int port = parseInt(portEt, 5290);
+    final int port = streamPort();
     final int fps = parseInt(fpsEt, 60);
     final int qual = parseInt(qualEt, 60);
     shizukuNotice = "Starting Shizuku VirtualDisplay...";
@@ -1147,7 +1762,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
       svc.putExtra(StreamService.EXTRA_CODE, res);
       svc.putExtra(StreamService.EXTRA_DATA, data);
       svc.putExtra(StreamService.EXTRA_HOST, hostEt.getText().toString().trim());
-      svc.putExtra(StreamService.EXTRA_PORT, parseInt(portEt, 5290));
+      svc.putExtra(StreamService.EXTRA_PORT, streamPort());
       svc.putExtra(StreamService.EXTRA_FPS, parseInt(fpsEt, 60));
       svc.putExtra(StreamService.EXTRA_QUALITY, parseInt(qualEt, 60));
       svc.putExtra(StreamService.EXTRA_CROP_Y, cropSeek.getProgress());
@@ -1588,7 +2203,7 @@ public final class MainActivity extends Activity implements SourceTab.Listener {
     HttpURLConnection c = null;
     InputStream in = null;
     try {
-      c = (HttpURLConnection) new URL(urlStr).openConnection();
+      c = WifiNet.openHttp(new URL(urlStr));
       c.setRequestMethod(method);
       c.setConnectTimeout(timeoutMs);
       c.setReadTimeout(timeoutMs);

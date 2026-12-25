@@ -14,6 +14,7 @@ import android.util.Log;
  */
 public final class DolbyEngineService extends Service {
     private static final String TAG = "DolbyEngineService";
+    private static final String ACTION_BOOT_APPLY = "com.starpilot.dolbycielo.ACTION_BOOT_APPLY";
 
     private static final Object LOCK = new Object();
     private static DirectDolbyEffect sharedDolby;
@@ -53,10 +54,24 @@ public final class DolbyEngineService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Context app = getApplicationContext();
-        DolbyBridge loader = new DolbyBridge(app, null);
-        DirectDolbyEffect d = getDolby(app, loader.state);
         CivicDspBridge r = getRustDsp(app);
-        Log.i(TAG, "Engines ready: dolbyLive=" + d.isLive() + " rustDspLive=" + r.isLive());
+        boolean flatApplied = false;
+        if (intent != null && ACTION_BOOT_APPLY.equals(intent.getAction()) && r.state.autoFlatEqOnBoot) {
+            flatApplied = new FlatEqBridge(app).applyFlatEqNow();
+        }
+        DolbyBridge loader = new DolbyBridge(app, null);
+        // Keep Dolby Atmos strictly synchronized with the chosen Surround System mode
+        loader.state.powerOn = r.state.powerOn
+                && (r.state.surroundMode == AudioEnginesState.SURROUND_DOLBY);
+        DirectDolbyEffect d = getDolby(app, loader.state);
+        if (d.isLive()) {
+            d.applyState(loader.state);
+        }
+        Log.i(TAG, "Engines ready: dolbyLive=" + d.isLive()
+                + " rustDspLive=" + r.isLive()
+                + " flatBootSent=" + flatApplied
+                + " surround=" + r.state.getActiveSurroundSummary()
+                + " hf=" + r.state.getActiveHfSummary());
         return START_STICKY;
     }
 
@@ -68,7 +83,12 @@ public final class DolbyEngineService extends Service {
     public static final class BootReceiver extends BroadcastReceiver {
         @Override
         public void onReceive(Context context, Intent intent) {
-            ensureStarted(context);
+            try {
+                Intent svc = new Intent(context.getApplicationContext(), DolbyEngineService.class);
+                svc.setAction(ACTION_BOOT_APPLY);
+                context.getApplicationContext().startService(svc);
+            } catch (Throwable ignored) {
+            }
         }
     }
 }

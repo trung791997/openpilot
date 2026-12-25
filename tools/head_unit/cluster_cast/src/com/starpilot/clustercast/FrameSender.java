@@ -90,7 +90,7 @@ public final class FrameSender {
     for (String h : hosts) {
       int timeoutMs = h.startsWith("192.168.") ? 700 : 2500;
       try {
-        Socket s = new Socket();
+        Socket s = WifiNet.createSocket(h);
         s.connect(new InetSocketAddress(h, port), timeoutMs);
         s.setTcpNoDelay(true);
         s.setSoTimeout(5000);

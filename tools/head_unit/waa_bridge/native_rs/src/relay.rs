@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use crate::sys::{self, OwnedFd};
 
 const RELAY_BUF_SIZE: usize = 64 * 1024;
-const RELAY_SOCK_BUF: i32 = 256 * 1024;
+const RELAY_SOCK_BUF: i32 = 512 * 1024;
 
 pub struct WaaRelayServer {
     listen_fd: AtomicI32,
@@ -53,7 +53,10 @@ fn tune_tcp(fd: i32) {
     setsockopt_int(fd, sys::IPPROTO_TCP, sys::TCP_NODELAY, 1);
     setsockopt_int(fd, sys::SOL_SOCKET, sys::SO_RCVBUF, RELAY_SOCK_BUF);
     setsockopt_int(fd, sys::SOL_SOCKET, sys::SO_SNDBUF, RELAY_SOCK_BUF);
-    setsockopt_int(fd, sys::IPPROTO_IP, sys::IP_TOS, sys::IPTOS_LOWDELAY);
+    // DSCP CS5 (0xA0) -> UP 5 -> WMM AC_VI (Video); IPTOS_LOWDELAY (0x10) maps to AC_BE.
+    setsockopt_int(fd, sys::IPPROTO_IP, sys::IP_TOS, sys::IP_TOS_VIDEO);
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    setsockopt_int(fd, sys::IPPROTO_TCP, sys::TCP_QUICKACK, 1);
     #[cfg(target_os = "macos")]
     setsockopt_int(fd, sys::SOL_SOCKET, sys::SO_NOSIGPIPE, 1);
 }
@@ -252,16 +255,22 @@ impl DirState {
             }
             return Step::Ok;
         }
+        let mut got_data = false;
+        let mut step = Step::Ok;
         for _ in 0..16 {
             let r = unsafe {
                 sys::recv(self.from_fd, self.buf.as_mut_ptr() as *mut c_void, self.buf.len(), 0)
             };
             if r > 0 {
+                got_data = true;
                 self.off = 0;
                 self.len = r as usize;
                 match self.flush_buf(srv) {
                     Step::Ok => {}
-                    other => return other,
+                    other => {
+                        step = other;
+                        break;
+                    }
                 }
             } else if r == 0 {
                 self.eof_in = true;
@@ -269,16 +278,23 @@ impl DirState {
                     unsafe { sys::shutdown(self.to_fd, sys::SHUT_WR) };
                     self.closed_out = true;
                 }
-                return Step::Ok;
+                break;
             } else {
                 let e = sys::errno();
-                if e == sys::EAGAIN || e == sys::EWOULDBLOCK {
-                    return Step::Ok;
+                if e != sys::EAGAIN && e != sys::EWOULDBLOCK {
+                    step = Step::Closed;
                 }
-                return Step::Closed;
+                break;
             }
         }
-        Step::Ok
+        // Re-arm TCP_QUICKACK after recv() so Linux 3.1 never falls back to 40 ms delayed ACKs.
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        if self.is_up && got_data && !self.eof_in && !matches!(step, Step::Closed) {
+            setsockopt_int(self.from_fd, sys::IPPROTO_TCP, sys::TCP_QUICKACK, 1);
+        }
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
+        let _ = got_data;
+        step
     }
 
     #[cfg(all(any(target_os = "android", target_os = "linux"), not(target_arch = "arm")))]

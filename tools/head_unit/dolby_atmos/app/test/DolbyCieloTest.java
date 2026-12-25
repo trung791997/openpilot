@@ -11,9 +11,10 @@ public class DolbyCieloTest {
     }
 
     public static void main(String[] args) {
+        // --- Dolby Atmos state (Flat EQ base: Music IEQ defaults to OFF) ---
         DolbyState st = new DolbyState();
         assertEq("default profile", st.selectedProfile, 1);
-        assertTrue("default music ieq open", st.current().ieqPreset == DolbyState.IEQ_OPEN);
+        assertEq("default music ieq off for flat base", st.current().ieqPreset, DolbyState.IEQ_OFF);
         assertTrue("default leveler off", !st.current().levelerOn);
         assertTrue("default music surround on", st.current().surroundOn);
 
@@ -44,49 +45,182 @@ public class DolbyCieloTest {
         assertEq("db 0", DolbyState.formatDb(0.0f), "0.0 dB");
         assertEq("db +3.5", DolbyState.formatDb(3.5f), "+3.5 dB");
 
-        // Option A: ViPER FX state tests (default = real Civic10 Stage preset)
-        AudioEnginesState.ViperState vs = new AudioEnginesState.ViperState();
-        assertEq("viper default preset", vs.presetIdx, 0);
-        assertTrue("viper default convolver on", vs.convolverOn);
-        assertTrue("viper default no psychoacoustic bass", !vs.bassOn);
-        assertTrue("viper default no surround", !vs.surroundOn);
-        assertEq("viper default outvol 100", vs.getOutVolPct(), 100);
-        vs.applyPreset(1); // DolbyWarm
-        assertTrue("viper dolbywarm surround on", vs.surroundOn);
-        vs.applyPreset(3); // Flat
-        assertTrue("viper flat clears convolver", !vs.convolverOn);
-        assertEq("viper flat band 1", vs.firEq[1], 0.0f);
-
-        // Option B: Rust DSP state tests (all 6 Civic V4A presets ported 1:1)
+        // --- Flat EQ Base + Surround System + DSEE HX + Clean-Room Rust HF ---
         AudioEnginesState.RustDspState rs = new AudioEnginesState.RustDspState();
-        assertEq("rust preset count", AudioEnginesState.RustDspState.PRESET_NAMES.length, 6);
-        assertEq("rust default seat driver", rs.seatMode, AudioEnginesState.RustDspState.SEAT_DRIVER);
-        assertEq("rust default headroom 0dB", rs.getHeadroomMdb(), 0);
-        assertTrue("rust default cabin eq on", rs.cabinEqOn);
-        assertTrue("rust default wide stage off", !rs.wideStageOn);
-        rs.applyPreset(1); // All Seats
-        assertEq("rust all seats balanced", rs.seatMode, AudioEnginesState.RustDspState.SEAT_BALANCED);
-        assertEq("rust balanced label", rs.getSeatDelayLabel(), "0.0 ms · L=R");
-        rs.applyPreset(2); // Stage Wide
-        assertTrue("rust stage wide on", rs.wideStageOn);
-        assertEq("rust stage wide headroom", rs.getHeadroomMdb(), -2000);
-        assertEq("rust stage wide subair label", rs.getSubAirLabel(), "ON · +3/+2");
-        rs.applyPreset(3); // DolbyWarm
-        assertTrue("rust dolbywarm cabin off", !rs.cabinEqOn);
-        assertEq("rust dolbywarm eq[1]", rs.geq[1], 3.5f);
-        assertEq("rust dolbywarm subair label", rs.getSubAirLabel(), "ON · +3.5dB");
-        assertEq("rust dolbywarm keeps seat balanced", rs.seatMode, AudioEnginesState.RustDspState.SEAT_BALANCED);
-        rs.applyPreset(4); // WarmBass
-        assertTrue("rust warmbass cabin on", rs.cabinEqOn);
-        assertEq("rust warmbass bass", rs.bassMdb, 5000);
-        assertEq("rust warmbass subair label", rs.getSubAirLabel(), "ON · +5dB");
-        rs.applyPreset(5); // Stock Civic
-        assertTrue("rust stock civic cabin off", !rs.cabinEqOn);
-        assertEq("rust stock civic eq[0]", rs.geq[0], -1.0f);
-        assertEq("rust stock civic eq[9]", rs.geq[9], 2.0f);
-        assertEq("rust stock civic headroom", rs.getHeadroomMdb(), -2000);
-        rs.applyPreset(0); // Civic10 Stage resets seat to Driver
-        assertEq("rust civic10 stage resets driver", rs.seatMode, AudioEnginesState.RustDspState.SEAT_DRIVER);
+        assertTrue("flat base default power on", rs.powerOn);
+        assertTrue("flat base geq off", !rs.geqOn);
+        assertEq("flat base balanced seat", rs.seatMode, AudioEnginesState.RustDspState.SEAT_BALANCED);
+        assertEq("flat base headroom 0dB", rs.getHeadroomMdb(), 0);
+        assertEq("flat base seat label", rs.getSeatDelayLabel(), "0.0 ms · L=R Flat");
+
+        // Surround system switching (DTS Neural / Dolby Atmos / Off)
+        assertEq("default surround dts neural", rs.surroundMode, AudioEnginesState.SURROUND_DTS_NEURAL);
+        assertEq("effective neural pct", rs.getEffectiveNeuralPct(), 75);
+        rs.setSurroundMode(AudioEnginesState.SURROUND_DOLBY);
+        assertEq("dolby mode zeroes neural pct", rs.getEffectiveNeuralPct(), 0);
+        assertEq("dolby summary", rs.getActiveSurroundSummary(), "Dolby Atmos");
+        rs.setSurroundMode(AudioEnginesState.SURROUND_OFF);
+        assertEq("off summary", rs.getActiveSurroundSummary(), "Surround Off");
+        rs.setSurroundMode(99);
+        assertEq("surround clamp high", rs.surroundMode, AudioEnginesState.SURROUND_DTS_NEURAL);
+        rs.setNeuralPct(250);
+        assertEq("neural clamp high", rs.neuralPct, 100);
+        rs.setNeuralPct(50);
+        assertEq("neural summary", rs.getActiveSurroundSummary(), "DTS Neural · 50%");
+
+        // DSEE HX vs Clean-Room Rust HF mutual exclusion, AI Auto mode & clamping
+        assertEq("hf default off", rs.getActiveHfSummary(), "HF Restore Off");
+        assertTrue("dsee auto default true", rs.dseeAuto);
+        assertTrue("rust hf auto default true", rs.rustHfAuto);
+        assertTrue("no ai active when both off", !rs.isAnyHfAutoActive());
+        rs.setDseeLevel(99);
+        assertEq("dsee clamp high", rs.dseeLevel, 15);
+        rs.setDseeLevel(2);
+        assertEq("dsee clamp low", rs.dseeLevel, 8);
+        rs.setDseeLevel(12);
+        rs.setDseeOn(true);
+        assertTrue("dsee active", rs.dseeOn);
+        assertTrue("dsee ai auto active", rs.isAnyHfAutoActive());
+        assertEq("effective dsee auto", rs.getEffectiveDseeLevel(), AudioEnginesState.DSEE_LEVEL_AUTO);
+        assertEq("dsee auto summary", rs.getActiveHfSummary(), "DSEE HX · Auto AI");
+        rs.setDseeAuto(false);
+        assertTrue("dsee manual disables ai", !rs.isAnyHfAutoActive());
+        assertEq("effective dsee 12", rs.getEffectiveDseeLevel(), 12);
+        assertEq("effective rust hf 0 when dsee on", rs.getEffectiveRustHfPct(), 0);
+        assertEq("dsee summary", rs.getActiveHfSummary(), "DSEE HX · Lv 12");
+
+        // Turning on Clean-Room Rust HF automatically turns off DSEE HX
+        rs.setRustHfPct(75);
+        rs.setRustHfOn(true);
+        assertTrue("rust hf active", rs.rustHfOn);
+        assertTrue("dsee auto-disabled", !rs.dseeOn);
+        assertEq("effective dsee 0", rs.getEffectiveDseeLevel(), 0);
+        assertEq("effective rust hf auto", rs.getEffectiveRustHfPct(), AudioEnginesState.RUST_HF_AUTO);
+        assertEq("rust hf auto summary", rs.getActiveHfSummary(), "Rust HF · Auto AI");
+        assertTrue("rust hf ai auto active", rs.isAnyHfAutoActive());
+        rs.setRustHfAuto(false);
+        assertEq("effective rust hf 75", rs.getEffectiveRustHfPct(), 75);
+        assertEq("rust hf summary", rs.getActiveHfSummary(), "Rust HF · 75%");
+
+        // AI stream telemetry formatting
+        assertEq("tel idle", AudioEnginesState.formatStreamTelemetry(0), "AI: Listening for audio...");
+        assertEq("tel speech", AudioEnginesState.formatStreamTelemetry((AudioEnginesState.STREAM_SPEECH << 8)), "AI: Speech / Podcast · Bypass (0%)");
+        assertEq("tel hires", AudioEnginesState.formatStreamTelemetry((AudioEnginesState.STREAM_HIRES << 8) | 12), "AI: Hi-Res / Lossless · Gentle (12%)");
+        assertEq("tel heavy", AudioEnginesState.formatStreamTelemetry((AudioEnginesState.STREAM_HEAVY_LOSSY << 8) | 98), "AI: Heavy Lossy · Max (98%)");
+
+        // Turning DSEE HX back on automatically turns off Clean-Room Rust HF
+        rs.setDseeOn(true);
+        assertTrue("dsee re-enabled", rs.dseeOn);
+        assertTrue("rust hf auto-disabled", !rs.rustHfOn);
+        assertEq("effective rust hf 0 again", rs.getEffectiveRustHfPct(), 0);
+
+        // Full-Spectrum Liveliness: Dynamic Punch & Psychoacoustic Virtual Sub-Bass
+        assertEq("default punch 0", rs.punchPct, 0);
+        assertEq("default virtual bass 0", rs.virtualBassPct, 0);
+        rs.setPunchPct(150);
+        assertEq("punch clamp high", rs.punchPct, 100);
+        rs.setPunchPct(-5);
+        assertEq("punch clamp low", rs.punchPct, 0);
+        rs.setPunchPct(50);
+        assertEq("effective punch 50", rs.getEffectivePunchPct(), 50);
+        rs.setVirtualBassPct(180);
+        assertEq("vb clamp high", rs.virtualBassPct, 100);
+        rs.setVirtualBassPct(-10);
+        assertEq("vb clamp low", rs.virtualBassPct, 0);
+        rs.setVirtualBassPct(50);
+        assertEq("effective vb 50", rs.getEffectiveVirtualBassPct(), 50);
+        assertEq("liveliness idx 0", AudioEnginesState.nearestLivelinessIndex(0), 0);
+        assertEq("liveliness idx 35", AudioEnginesState.nearestLivelinessIndex(35), 1);
+        assertEq("liveliness idx 50", AudioEnginesState.nearestLivelinessIndex(50), 2);
+        assertEq("liveliness idx 100", AudioEnginesState.nearestLivelinessIndex(100), 3);
+
+        // resetToFlatBase resets base trims & liveliness while preserving Surround & HF choices
+        rs.powerOn = true;
+        rs.seatMode = AudioEnginesState.RustDspState.SEAT_DRIVER;
+        rs.headroomIdx = 2;
+        rs.geqOn = true;
+        rs.geq[3] = 4.0f;
+        rs.resetToFlatBase();
+        assertEq("reset seat balanced", rs.seatMode, AudioEnginesState.RustDspState.SEAT_BALANCED);
+        assertEq("reset headroom 0dB", rs.getHeadroomMdb(), 0);
+        assertTrue("reset geq off", !rs.geqOn);
+        assertEq("reset geq band 3", rs.geq[3], 0.0f);
+        assertEq("reset punch 0", rs.punchPct, 0);
+        assertEq("reset virtual bass 0", rs.virtualBassPct, 0);
+        assertTrue("reset preserves dsee", rs.dseeOn);
+        assertEq("reset preserves surround", rs.surroundMode, AudioEnginesState.SURROUND_DTS_NEURAL);
+
+        // Seat focus labels & headroom mapping
+        rs.seatMode = AudioEnginesState.RustDspState.SEAT_DRIVER;
+        assertEq("driver seat label", rs.getSeatDelayLabel(), "1.3 ms L · -1 dB");
+        rs.seatMode = AudioEnginesState.RustDspState.SEAT_PASSENGER;
+        assertEq("passenger seat label", rs.getSeatDelayLabel(), "1.3 ms R · -1 dB");
+        rs.headroomIdx = 1;
+        assertEq("headroom -2dB", rs.getHeadroomMdb(), -2000);
+        rs.headroomIdx = 2;
+        assertEq("headroom -3dB", rs.getHeadroomMdb(), -3000);
+        rs.headroomIdx = 99;
+        assertEq("headroom fallback 0dB", rs.getHeadroomMdb(), 0);
+
+        // Clamping lower bounds
+        assertEq("surround clamp low", AudioEnginesState.RustDspState.clampSurroundMode(-5), AudioEnginesState.SURROUND_OFF);
+        assertEq("pct clamp low", AudioEnginesState.RustDspState.clampPct(-10), 0);
+
+        // v3.0 AI Studio: unified HF mode, AI Director Auto, Quick Genre Profiles, telemetry helpers
+        rs.powerOn = true;
+        rs.setHfMode(AudioEnginesState.HF_MODE_OFF);
+        assertEq("hf mode off", rs.getHfMode(), AudioEnginesState.HF_MODE_OFF);
+        assertTrue("hf off clears dsee", !rs.dseeOn);
+        assertTrue("hf off clears rust", !rs.rustHfOn);
+        rs.setHfMode(AudioEnginesState.HF_MODE_DSEE);
+        assertEq("hf mode dsee", rs.getHfMode(), AudioEnginesState.HF_MODE_DSEE);
+        rs.setHfMode(AudioEnginesState.HF_MODE_RUST);
+        assertEq("hf mode rust", rs.getHfMode(), AudioEnginesState.HF_MODE_RUST);
+        assertTrue("hf rust clears dsee", !rs.dseeOn);
+
+        rs.applyQuickProfile(AudioEnginesState.PROFILE_EDM_TECHNO);
+        assertTrue("edm clears ai auto", !rs.aiDirectorAuto);
+        assertEq("edm punch 50", rs.punchPct, 50);
+        assertEq("edm sub 25", rs.virtualBassPct, 25);
+        assertEq("edm active profile", rs.getActiveQuickProfile(), AudioEnginesState.PROFILE_EDM_TECHNO);
+        assertEq("edm summary", rs.getActiveLivelinessSummary(), "P 50% · Sub 25%");
+
+        rs.applyQuickProfile(AudioEnginesState.PROFILE_RNB_POP);
+        assertEq("rnb punch 25", rs.punchPct, 25);
+        assertEq("rnb sub 50", rs.virtualBassPct, 50);
+        assertEq("rnb active profile", rs.getActiveQuickProfile(), AudioEnginesState.PROFILE_RNB_POP);
+
+        rs.applyQuickProfile(AudioEnginesState.PROFILE_VOICE_POD);
+        assertEq("voice punch 0", rs.punchPct, 0);
+        assertEq("voice sub 0", rs.virtualBassPct, 0);
+        assertEq("voice hf off", rs.getHfMode(), AudioEnginesState.HF_MODE_OFF);
+        assertEq("voice active profile", rs.getActiveQuickProfile(), AudioEnginesState.PROFILE_VOICE_POD);
+        assertEq("voice summary", rs.getActiveLivelinessSummary(), "Liveliness Off");
+
+        rs.applyQuickProfile(AudioEnginesState.PROFILE_AUTO_AI);
+        assertTrue("auto ai enabled", rs.aiDirectorAuto);
+        assertTrue("auto ai enables hf auto", rs.isAnyHfAutoActive());
+        assertEq("auto ai active profile", rs.getActiveQuickProfile(), AudioEnginesState.PROFILE_AUTO_AI);
+        assertEq("auto ai summary", rs.getActiveLivelinessSummary(), "AI Director · Auto");
+
+        rs.setHfMode(AudioEnginesState.HF_MODE_OFF);
+        assertTrue("hf off clears ai director auto", !rs.aiDirectorAuto);
+
+        assertEq("short class speech", AudioEnginesState.formatStreamClassShort(AudioEnginesState.STREAM_SPEECH << 8), "SPEECH / PODCAST");
+        assertEq("short class hires", AudioEnginesState.formatStreamClassShort(AudioEnginesState.STREAM_HIRES << 8), "HI-RES LOSSLESS");
+        assertEq("short class idle", AudioEnginesState.formatStreamClassShort(0), "LISTENING");
+        assertEq("unpack pct clamp", AudioEnginesState.unpackTelemetryPct((AudioEnginesState.STREAM_STD_LOSSY << 8) | 180), 100);
+        assertEq("unpack pct 64", AudioEnginesState.unpackTelemetryPct((AudioEnginesState.STREAM_STD_LOSSY << 8) | 64), 64);
+
+        // Master power OFF zeroes all effective Rust DSP parameters
+        rs.setPunchPct(50);
+        rs.setVirtualBassPct(50);
+        rs.powerOn = false;
+        assertEq("power off neural 0", rs.getEffectiveNeuralPct(), 0);
+        assertEq("power off dsee 0", rs.getEffectiveDseeLevel(), 0);
+        assertEq("power off rust hf 0", rs.getEffectiveRustHfPct(), 0);
+        assertEq("power off punch 0", rs.getEffectivePunchPct(), 0);
+        assertEq("power off virtual bass 0", rs.getEffectiveVirtualBassPct(), 0);
 
         System.out.println("DolbyCieloTest: ALL PASSED");
     }

@@ -78,6 +78,16 @@ public class Hook implements IXposedHookLoadPackage, IXposedHookZygoteInit {
       Xlog.log("aaroad: smartphone tile hook failed: " + t);
     }
     try {
+      UiBoost.install(lpparam.packageName, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("aaroad: uiboost hook failed: " + t);
+    }
+    try {
+      TouchSmooth.install(lpparam.packageName, lpparam.classLoader);
+    } catch (Throwable t) {
+      Xlog.log("aaroad: touchsmooth hook failed: " + t);
+    }
+    try {
       PcQuiet.install(lpparam.packageName, lpparam.classLoader);
     } catch (Throwable t) {
       Xlog.log("waa: pcquiet install failed: " + t);

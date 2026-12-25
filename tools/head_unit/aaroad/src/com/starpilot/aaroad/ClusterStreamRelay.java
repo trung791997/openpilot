@@ -5,19 +5,18 @@ import android.net.LocalSocket;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 
-// Relays custom phone-to-cluster JPEG frames (TCP 192.168.77.1:5290 -> LocalSocket "aaroad.cstream").
+// Relays custom phone-to-cluster JPEG/H.264 frames (TCP 0.0.0.0:5290 -> LocalSocket "aaroad.cstream").
 // Runs in cn.autohack.hondahack, which holds INTERNET permission; externaldisplay connects
 // over the abstract local socket and renders frames in ClusterStreamView.
-// Wire protocol (both hops): [u32 big-endian length][JPEG bytes], max 512 KB per frame.
+// Wire protocol (both hops): [u32 big-endian length][frame bytes], max 512 KB per frame.
 // Kill switch: /data/local/tmp/waa_no_cstream.
 final class ClusterStreamRelay {
   static final String SOCKET_NAME = "aaroad.cstream";
-  static final String BIND_IP = "192.168.77.1";
+  static final String BIND_IP = "0.0.0.0";
   static final int TCP_PORT = 5290;
   static final int MAX_FRAME = 512 * 1024;
   static final String KILL_FILE = "/data/local/tmp/waa_no_cstream";
@@ -73,7 +72,7 @@ final class ClusterStreamRelay {
           try {
             srv = new ServerSocket();
             srv.setReuseAddress(true);
-            srv.bind(new InetSocketAddress(InetAddress.getByName(BIND_IP), TCP_PORT));
+            srv.bind(new InetSocketAddress(TCP_PORT));
             Xlog.log("aaroad: cstream tcp listening on " + BIND_IP + ":" + TCP_PORT);
             while (true) {
               final Socket c = srv.accept();

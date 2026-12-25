@@ -36,9 +36,13 @@ pub const IP_TOS: c_int = 1;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub const IPTOS_LOWDELAY: c_int = 0x10;
 #[cfg(any(target_os = "android", target_os = "linux"))]
+pub const IP_TOS_VIDEO: c_int = 0xA0;
+#[cfg(any(target_os = "android", target_os = "linux"))]
 pub const IPPROTO_TCP: c_int = 6;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub const TCP_NODELAY: c_int = 1;
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub const TCP_QUICKACK: c_int = 12;
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub const F_GETFL: c_int = 3;
 #[cfg(any(target_os = "android", target_os = "linux"))]
@@ -90,6 +94,8 @@ pub const IPPROTO_IP: c_int = 0;
 pub const IP_TOS: c_int = 3;
 #[cfg(target_os = "macos")]
 pub const IPTOS_LOWDELAY: c_int = 0x10;
+#[cfg(target_os = "macos")]
+pub const IP_TOS_VIDEO: c_int = 0xA0;
 #[cfg(target_os = "macos")]
 pub const IPPROTO_TCP: c_int = 6;
 #[cfg(target_os = "macos")]

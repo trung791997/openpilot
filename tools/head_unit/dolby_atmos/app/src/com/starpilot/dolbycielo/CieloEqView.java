@@ -14,7 +14,7 @@ import android.view.View;
 
 /**
  * Interactive N-band (10 or 20) Graphic EQ + optional live spectrum visualizer.
- * Shared across Dolby (20-band), ViPER FX (10-band), and Rust DSP (10-band) tabs.
+ * Shared across Flat EQ (10-band) and Dolby Atmos (20-band) tabs.
  * Zero allocations inside onDraw() for smooth rendering on Tegra 3.
  */
 final class CieloEqView extends View {
@@ -25,8 +25,8 @@ final class CieloEqView extends View {
     private static final int MAX_BANDS = 20;
     private static final int COL_WELL = 0xFF0A0F17;
     private static final int COL_GRID = 0xFF1D2736;
-    private static final int COL_ZERO = 0xFF334155;
-    private static final int COL_LABEL = 0xFF7D8FA6;
+    private static final int COL_ZERO = 0xFF3A4B66;
+    private static final int COL_LABEL = 0xFF9FB0C4;
     private static final int COL_TEAL = 0xFF5EEAD4;
     private static final int COL_TEAL_DIM = 0xFF2B6B68;
     private static final int COL_AMBER = 0xFFFBBF24;
@@ -71,6 +71,7 @@ final class CieloEqView extends View {
     private final Path fillPath = new Path();
     private final Path ieqPath = new Path();
     private final RectF rf = new RectF();
+    private final RectF plotRect = new RectF();
 
     private final float[] xs;
     private final float[] ys;
@@ -95,7 +96,7 @@ final class CieloEqView extends View {
         bgPaint.setColor(COL_WELL);
         gridPaint.setStrokeWidth(dp(1));
         labelPaint.setColor(COL_LABEL);
-        labelPaint.setTextSize(dp(9.5f));
+        labelPaint.setTextSize(dp(10.5f));
         labelPaint.setTextAlign(Paint.Align.CENTER);
 
         specPaint.setStyle(Paint.Style.FILL);
@@ -205,6 +206,10 @@ final class CieloEqView extends View {
         }
     }
 
+    private void computePlotRect(int w, int h) {
+        plotRect.set(dp(38), dp(26), w - dp(18), h - dp(22));
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
         if (!powerOn) return false;
@@ -212,10 +217,11 @@ final class CieloEqView extends View {
         int h = getHeight();
         if (w <= 0 || h <= 0) return false;
 
-        float left = dp(38);
-        float right = w - dp(18);
-        float top = dp(22);
-        float bottom = h - dp(20);
+        computePlotRect(w, h);
+        float left = plotRect.left;
+        float right = plotRect.right;
+        float top = plotRect.top;
+        float bottom = plotRect.bottom;
         float plotW = Math.max(1f, right - left);
         float plotH = Math.max(1f, bottom - top);
 
@@ -264,10 +270,11 @@ final class CieloEqView extends View {
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
 
-        float left = dp(38);
-        float right = w - dp(18);
-        float top = dp(22);
-        float bottom = h - dp(20);
+        computePlotRect(w, h);
+        float left = plotRect.left;
+        float right = plotRect.right;
+        float top = plotRect.top;
+        float bottom = plotRect.bottom;
         float plotW = Math.max(1f, right - left);
         float plotH = Math.max(1f, bottom - top);
 

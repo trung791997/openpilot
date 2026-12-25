@@ -57,17 +57,10 @@ public final class DirectDolbyEffect {
             43, 129, 215, 301, 431, 603, 775, 947, 1206, 1550,
             2067, 2756, 3618, 4651, 5685, 7063, 8958, 11025, 13781, 18777
     };
-    private static final short[] ARBI = {
-            1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1
-    };
-    private static final short[] ARBL = {
-            -960, -960, -538, -640, -594, -614, -614, -584, -424, -444,
-            -674, -604, -522, -650, -612, -462, -538, -512, -960, -960
-    };
-    private static final short[] ARBH = {
-            -960, -960, -346, -448, -402, -422, -422, -392, -232, -252,
-            -482, -412, -330, -458, -420, -270, -346, -320, -960, -960
-    };
+    // Full-range car cabin Audio Regulator tables (no phone-speaker -60 dB bass/air cut).
+    private static final short[] ARBI = new short[20];
+    private static final short[] ARBL = new short[20];
+    private static final short[] ARBH = new short[20];
 
     // Exact raw iebt curves from dlb-default.civic.xml (Off, Open, Rich, Focused).
     private static final short[][] IEQ_TARGETS = {
@@ -77,14 +70,16 @@ public final class DirectDolbyEffect {
             {-419, -112, 75, 116, 113, 160, 165, 80, 61, 79, 98, 121, 64, 70, 44, -71, -33, -100, -238, -411}
     };
 
-    // Per-profile dlb-default.civic.xml constants: {dhsb, dssb, dvla, dea}
+    // Per-profile Civic cabin tuning constants: {dhsb, dssb, dvla, dea}
+    // Keep dssb subtle (+2.0 dB on Music) so Dolby Speaker Virtualizer blends cleanly
+    // with Civic10 Rust NEON DSP's Wide Stage without phasey/heady double-widening.
     private static final short[][] PROFILE_TUNING = {
-            {96, 96, 7, 7},  // 0: Movie
-            {48, 0, 4, 7},   // 1: Music (default)
-            {0, 0, 0, 7},    // 2: Game
-            {0, 0, 4, 10},   // 3: Voice
-            {48, 48, 5, 7},  // 4: Custom 1
-            {48, 48, 5, 7}   // 5: Custom 2
+            {48, 48, 7, 7},  // 0: Movie  (+3.0 dB surround)
+            {0, 32, 4, 7},   // 1: Music  (+2.0 dB natural surround, zero heady HRTF)
+            {0, 32, 0, 7},   // 2: Game
+            {0, 0, 4, 10},   // 3: Voice  (dry vocal clarity)
+            {0, 32, 5, 7},   // 4: Custom 1
+            {0, 32, 5, 7}    // 5: Custom 2
     };
 
     private AudioEffect fx;
@@ -215,8 +210,8 @@ public final class DirectDolbyEffect {
 
         short[] vals = new short[TOTAL_SETTING_ELEMENTS];
         int vi = 0;
-        vals[vi++] = (short) (pd.surroundOn ? 2 : 0);           // vdhe
-        vals[vi++] = (short) (pd.surroundOn ? 1 : 0);           // vspe
+        vals[vi++] = 0;                                         // vdhe (0 = no headphone HRTF "heady" phasey crossfeed on car speakers)
+        vals[vi++] = (short) (pd.surroundOn ? 1 : 0);           // vspe (Speaker Virtualizer above dssf=200 Hz)
         vals[vi++] = 200;                                       // dssf
         vals[vi++] = -320;                                      // dvli
         vals[vi++] = -320;                                      // dvlo
@@ -238,11 +233,11 @@ public final class DirectDolbyEffect {
         vals[vi++] = 20;                                        // arnb
         for (int k = 0; k < 20; k++) vals[vi++] = GEBF[k];      // arbf
         vals[vi++] = 0;                                         // plb
-        vals[vi++] = 4;                                         // plmd
+        vals[vi++] = 1;                                         // plmd (1 = Peak Limiter only; disables phone-speaker Audio Regulator bass cut)
         vals[vi++] = tune[0];                                   // dhsb
         vals[vi++] = 0;                                         // dhrg
-        vals[vi++] = tune[1];                                   // dssb
-        vals[vi++] = 10;                                        // dssa
+        vals[vi++] = tune[1];                                   // dssb (+2.0 dB natural surround)
+        vals[vi++] = 15;                                        // dssa (natural cabin speaker angle)
         vals[vi++] = tune[2];                                   // dvla
         for (int k = 0; k < 20; k++) vals[vi++] = iebt[k];      // iebt
         vals[vi++] = 10;                                        // iea

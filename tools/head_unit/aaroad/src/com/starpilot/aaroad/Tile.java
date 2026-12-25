@@ -67,11 +67,8 @@ public final class Tile {
     });
     Xlog.log("waa: smartphone tile hook installed");
     try {
-      // Launcher.checkSmartPhoneSW(SmartPhoneInfo): the tile-title chooser (null = no phone = SmartPhone tile).
-      Class<?> infoCls = XposedHelpers.findClass(
-          "com.mitsubishielectric.ada.appservice.phonecoordination.SmartPhoneInfo", cl);
-      XposedHelpers.findAndHookMethod(LAUNCHER_PKG + ".Launcher", cl, "checkSmartPhoneSW", infoCls,
-          new XC_MethodHook() {
+      // Launcher.checkSmartPhoneSW(SmartPhoneInfo) & checkSmartPhoneSW(): the tile-title chooser (null = no phone = SmartPhone tile).
+      XC_MethodHook titleHook = new XC_MethodHook() {
         @Override
         protected void afterHookedMethod(MethodHookParam param) {
           if (!armed || disabled) return;
@@ -82,8 +79,16 @@ public final class Tile {
             disable("title hook", t);
           }
         }
-      });
-      Xlog.log("waa: tile title hook installed");
+      };
+      Class<?> infoCls = XposedHelpers.findClass(
+          "com.mitsubishielectric.ada.appservice.phonecoordination.SmartPhoneInfo", cl);
+      XposedHelpers.findAndHookMethod(LAUNCHER_PKG + ".Launcher", cl, "checkSmartPhoneSW", infoCls, titleHook);
+      try {
+        XposedHelpers.findAndHookMethod(LAUNCHER_PKG + ".Launcher", cl, "checkSmartPhoneSW", titleHook);
+        Xlog.log("waa: tile title hooks installed (SmartPhoneInfo + 0-arg)");
+      } catch (Throwable t) {
+        Xlog.log("waa: tile title 0-arg hook skipped: " + t);
+      }
       Thread a = new Thread("waa-tile-poll") {
         @Override
         public void run() {
@@ -129,7 +134,8 @@ public final class Tile {
 
   private static void pollLoop() {
     try {
-      long wait = LOAD_MS + ARM_DELAY_MS - SystemClock.elapsedRealtime();
+      long nowRt = SystemClock.elapsedRealtime();
+      long wait = Math.max(ARM_DELAY_MS - nowRt, 3000L - (nowRt - LOAD_MS));
       if (wait > 0) Thread.sleep(wait);
       String st;
       while (true) {

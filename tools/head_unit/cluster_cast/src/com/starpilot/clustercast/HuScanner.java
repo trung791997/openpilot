@@ -31,8 +31,12 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 final class HuScanner {
   private static final int BRIDGE_PORT = 5289;
+  private static final String COMMA_TS_IP = "100.112.167.48";
+  private static final String HU_TS_IP = "100.79.53.19";
   private static final int TCP_TIMEOUT_MS = 280;
   private static final int HTTP_TIMEOUT_MS = 650;
+  private static final int TS_TCP_TIMEOUT_MS = 1500;
+  private static final int TS_HTTP_TIMEOUT_MS = 2000;
   private static final int MAX_SUBNETS = 4;
   private static final int THREADS = 32;
 
@@ -80,6 +84,8 @@ final class HuScanner {
     String savedIp = extractHost(currentHost);
     if (isValidIpv4(savedIp)) candidates.add(savedIp);
     candidates.add("192.168.77.1");
+    candidates.add(COMMA_TS_IP);
+    candidates.add(HU_TS_IP);
 
     try {
       Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
@@ -131,8 +137,8 @@ final class HuScanner {
     }
 
     String subnetInfo = scannedSubnets.isEmpty()
-        ? "saved/default IPs"
-        : join(scannedSubnets, ", ");
+        ? "saved/default IPs, Tailscale"
+        : join(scannedSubnets, ", ") + ", Tailscale";
     postProgress(cb, handle, "Scanning " + total + " IPs (" + subnetInfo + ") on :5289...");
 
     final ExecutorService pool = Executors.newFixedThreadPool(Math.min(THREADS, total));
@@ -182,28 +188,43 @@ final class HuScanner {
   }
 
   private static String probeHu(String ip) {
-    Socket s = new Socket();
+    boolean isLan = WifiNet.isLanIpv4(ip);
+    int tcpMs = isLan ? TCP_TIMEOUT_MS : TS_TCP_TIMEOUT_MS;
+    Socket s = null;
     try {
-      s.connect(new InetSocketAddress(ip, BRIDGE_PORT), TCP_TIMEOUT_MS);
+      s = WifiNet.createSocket(ip);
+      s.connect(new InetSocketAddress(ip, BRIDGE_PORT), tcpMs);
     } catch (Throwable ignored) {
-      return null;
+      if (s != null) try { s.close(); } catch (Throwable closeErr) {}
+      if (!isLan) return null;
+      Socket fallback = new Socket();
+      try {
+        fallback.connect(new InetSocketAddress(ip, BRIDGE_PORT), tcpMs);
+        s = fallback;
+      } catch (Throwable ignored2) {
+        try { fallback.close(); } catch (Throwable closeErr) {}
+        return null;
+      }
     } finally {
-      try { s.close(); } catch (Throwable ignored) {}
+      if (s != null) try { s.close(); } catch (Throwable ignored) {}
     }
 
     String res = probeHttp(ip, "/switch");
     if (res != null) return res;
-    return probeHttp(ip, "/tune");
+    res = probeHttp(ip, "/tune");
+    if (res != null) return res;
+    return probeHttp(ip, "/health");
   }
 
   private static String probeHttp(String ip, String path) {
+    int httpMs = WifiNet.isLanIpv4(ip) ? HTTP_TIMEOUT_MS : TS_HTTP_TIMEOUT_MS;
     HttpURLConnection c = null;
     InputStream in = null;
     try {
-      c = (HttpURLConnection) new URL("http://" + ip + ":" + BRIDGE_PORT + path).openConnection();
+      c = WifiNet.openHttp(new URL("http://" + ip + ":" + BRIDGE_PORT + path));
       c.setRequestMethod("GET");
-      c.setConnectTimeout(HTTP_TIMEOUT_MS);
-      c.setReadTimeout(HTTP_TIMEOUT_MS);
+      c.setConnectTimeout(httpMs);
+      c.setReadTimeout(httpMs);
       int code = c.getResponseCode();
       if (code != 200) return null;
       in = c.getInputStream();

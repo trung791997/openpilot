@@ -76,12 +76,39 @@ public final class WaaAuditTest {
     check(HotspotGuard.desiredAction(false, false, "DISCONNECTED") == HotspotGuard.ACTION_DISCONNECT, "driving disconnects when not dropped");
     check(HotspotGuard.desiredAction(false, true, "COMPLETED") == HotspotGuard.ACTION_DISCONNECT, "driving disconnects if wpa reconnected");
     check(HotspotGuard.desiredAction(false, true, "ASSOCIATING") == HotspotGuard.ACTION_DISCONNECT, "driving disconnects if associating");
+    check(HotspotGuard.desiredAction(false, true, "SCANNING") == HotspotGuard.ACTION_DISCONNECT, "driving silences wpa scanning");
     check(HotspotGuard.desiredAction(false, true, "DISCONNECTED") == HotspotGuard.ACTION_NONE, "driving stays disconnected");
     check(HotspotGuard.desiredAction(false, true, "INACTIVE") == HotspotGuard.ACTION_NONE, "driving stays inactive");
     check(HotspotGuard.desiredAction(true, true, "COMPLETED") == HotspotGuard.ACTION_RECONNECT, "debug clears dropped flag via reconnect");
     check(HotspotGuard.desiredAction(true, false, "DISCONNECTED") == HotspotGuard.ACTION_RECONNECT, "debug reconnects when disconnected");
     check(HotspotGuard.desiredAction(true, false, "INACTIVE") == HotspotGuard.ACTION_RECONNECT, "debug reconnects when inactive");
     check(HotspotGuard.desiredAction(true, false, "COMPLETED") == HotspotGuard.ACTION_NONE, "debug stays connected");
+
+    // HotspotGuard.needsWpaPoll (zero-fork steady-state guard)
+    check(!HotspotGuard.needsWpaPoll(false, true, "down", false, 5000L), "driving steady down skips wpa_cli");
+    check(!HotspotGuard.needsWpaPoll(false, true, "dormant", false, 5000L), "driving steady dormant skips wpa_cli");
+    check(HotspotGuard.needsWpaPoll(false, true, "up", false, 5000L), "driving wlan0 up triggers wpa_cli");
+    check(HotspotGuard.needsWpaPoll(false, false, "down", false, 5000L), "driving not dropped triggers wpa_cli");
+    check(HotspotGuard.needsWpaPoll(false, true, "down", true, 5000L), "mode change triggers wpa_cli");
+    check(HotspotGuard.needsWpaPoll(false, true, "down", false, HotspotGuard.WPA_SAFETY_POLL_MS), "safety interval triggers wpa_cli");
+    check(HotspotGuard.needsWpaPoll(false, true, "", false, 5000L), "empty operstate triggers wpa_cli");
+    check(HotspotGuard.needsWpaPoll(false, true, "unknown", false, 5000L), "unknown operstate triggers wpa_cli");
+    check(!HotspotGuard.needsWpaPoll(true, false, "up", false, 5000L), "debug steady up skips wpa_cli");
+    check(HotspotGuard.needsWpaPoll(true, false, "down", false, 5000L), "debug wlan0 down triggers wpa_cli");
+    check(HotspotGuard.needsWpaPoll(true, true, "up", false, 5000L), "debug dropped triggers wpa_cli");
+
+    // HotspotGuard.isApHealthy & shouldRestartAp (sleep/wake hostapd watchdog)
+    check(HotspotGuard.isApHealthy(true, true, "up"), "ap healthy when hostapd+udhcpd+up");
+    check(!HotspotGuard.isApHealthy(false, true, "up"), "ap unhealthy when hostapd dead");
+    check(!HotspotGuard.isApHealthy(true, false, "up"), "ap unhealthy when udhcpd dead");
+    check(!HotspotGuard.isApHealthy(true, true, "down"), "ap unhealthy when ap0 down");
+    check(!HotspotGuard.isApHealthy(true, true, ""), "ap unhealthy when ap0 missing");
+    check(!HotspotGuard.shouldRestartAp(false, true, false, 2, HotspotGuard.AP_RESTART_COOLDOWN_MS), "skip restart if waa_ap.sh missing");
+    check(!HotspotGuard.shouldRestartAp(true, false, false, 2, HotspotGuard.AP_RESTART_COOLDOWN_MS), "skip restart if wlan0 off");
+    check(!HotspotGuard.shouldRestartAp(true, true, true, 2, HotspotGuard.AP_RESTART_COOLDOWN_MS), "skip restart when ap healthy");
+    check(!HotspotGuard.shouldRestartAp(true, true, false, 1, HotspotGuard.AP_RESTART_COOLDOWN_MS), "debounce single unhealthy check");
+    check(!HotspotGuard.shouldRestartAp(true, true, false, 2, 10000L), "respect restart cooldown");
+    check(HotspotGuard.shouldRestartAp(true, true, false, 2, HotspotGuard.AP_RESTART_COOLDOWN_MS), "restart when unhealthy >= threshold and past cooldown");
 
     System.out.println("WaaAuditTest: ALL PASSED");
   }

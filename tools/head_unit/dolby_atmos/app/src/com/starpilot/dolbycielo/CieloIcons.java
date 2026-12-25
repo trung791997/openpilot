@@ -26,6 +26,12 @@ final class CieloIcons {
     static final int SURROUND = 7;
     static final int DIALOGUE = 8;
     static final int LEVELER = 9;
+    static final int FLAT_EQ = 10;
+    static final int DSEE = 11;
+    static final int RUST_HF = 12;
+    static final int AI_DIRECTOR = 13;
+    static final int PUNCH = 14;
+    static final int SUB_BASS = 15;
 
     static GradientDrawable roundRect(int fill, int stroke, int strokePx, float radiusPx) {
         GradientDrawable g = new GradientDrawable();
@@ -173,6 +179,68 @@ final class CieloIcons {
                     c.drawLine(ox + s * 0.50f, oy + s * 0.62f, ox + s * 0.50f, oy + s * 0.38f, p);
                     c.drawLine(ox + s * 0.67f, oy + s * 0.72f, ox + s * 0.67f, oy + s * 0.28f, p);
                     c.drawLine(ox + s * 0.84f, oy + s * 0.58f, ox + s * 0.84f, oy + s * 0.42f, p);
+                    break;
+                }
+                case FLAT_EQ: {
+                    c.drawLine(ox + s * 0.14f, oy + s * 0.50f, ox + s * 0.86f, oy + s * 0.50f, p);
+                    c.drawLine(ox + s * 0.26f, oy + s * 0.36f, ox + s * 0.26f, oy + s * 0.64f, p);
+                    c.drawLine(ox + s * 0.50f, oy + s * 0.32f, ox + s * 0.50f, oy + s * 0.68f, p);
+                    c.drawLine(ox + s * 0.74f, oy + s * 0.36f, ox + s * 0.74f, oy + s * 0.64f, p);
+                    break;
+                }
+                case DSEE: {
+                    // Ascending harmonic bars + upper-band restoration arc
+                    c.drawLine(ox + s * 0.18f, oy + s * 0.76f, ox + s * 0.18f, oy + s * 0.52f, p);
+                    c.drawLine(ox + s * 0.38f, oy + s * 0.76f, ox + s * 0.38f, oy + s * 0.42f, p);
+                    c.drawLine(ox + s * 0.58f, oy + s * 0.76f, ox + s * 0.58f, oy + s * 0.30f, p);
+                    c.drawLine(ox + s * 0.78f, oy + s * 0.76f, ox + s * 0.78f, oy + s * 0.18f, p);
+                    rf.set(ox + s * 0.48f, oy + s * 0.14f, ox + s * 0.88f, oy + s * 0.44f);
+                    c.drawArc(rf, -155f, 110f, false, p);
+                    break;
+                }
+                case RUST_HF: {
+                    // Precision high-frequency harmonic wave
+                    path.reset();
+                    path.moveTo(ox + s * 0.12f, oy + s * 0.54f);
+                    path.lineTo(ox + s * 0.28f, oy + s * 0.34f);
+                    path.lineTo(ox + s * 0.44f, oy + s * 0.70f);
+                    path.lineTo(ox + s * 0.60f, oy + s * 0.22f);
+                    path.lineTo(ox + s * 0.74f, oy + s * 0.62f);
+                    path.lineTo(ox + s * 0.88f, oy + s * 0.38f);
+                    c.drawPath(path, p);
+                    break;
+                }
+                case AI_DIRECTOR: {
+                    // Neural spark + 3 connected audio nodes (zero emoji, uniform stroke)
+                    c.drawCircle(ox + s * 0.50f, oy + s * 0.50f, s * 0.12f, pf);
+                    c.drawCircle(ox + s * 0.20f, oy + s * 0.24f, s * 0.08f, p);
+                    c.drawCircle(ox + s * 0.80f, oy + s * 0.24f, s * 0.08f, p);
+                    c.drawCircle(ox + s * 0.20f, oy + s * 0.78f, s * 0.08f, p);
+                    c.drawCircle(ox + s * 0.80f, oy + s * 0.78f, s * 0.08f, p);
+                    c.drawLine(ox + s * 0.26f, oy + s * 0.30f, ox + s * 0.42f, oy + s * 0.43f, p);
+                    c.drawLine(ox + s * 0.74f, oy + s * 0.30f, ox + s * 0.58f, oy + s * 0.43f, p);
+                    c.drawLine(ox + s * 0.26f, oy + s * 0.72f, ox + s * 0.42f, oy + s * 0.57f, p);
+                    c.drawLine(ox + s * 0.74f, oy + s * 0.72f, ox + s * 0.58f, oy + s * 0.57f, p);
+                    break;
+                }
+                case PUNCH: {
+                    // Sharp transient attack impulse bolt
+                    path.reset();
+                    path.moveTo(ox + s * 0.56f, oy + s * 0.12f);
+                    path.lineTo(ox + s * 0.24f, oy + s * 0.54f);
+                    path.lineTo(ox + s * 0.48f, oy + s * 0.54f);
+                    path.lineTo(ox + s * 0.42f, oy + s * 0.88f);
+                    path.lineTo(ox + s * 0.76f, oy + s * 0.44f);
+                    path.lineTo(ox + s * 0.52f, oy + s * 0.44f);
+                    path.close();
+                    c.drawPath(path, p);
+                    break;
+                }
+                case SUB_BASS: {
+                    // Concentric woofer cone + low-frequency wave ring
+                    c.drawCircle(ox + s * 0.50f, oy + s * 0.50f, s * 0.36f, p);
+                    c.drawCircle(ox + s * 0.50f, oy + s * 0.50f, s * 0.16f, p);
+                    c.drawCircle(ox + s * 0.50f, oy + s * 0.50f, s * 0.05f, pf);
                     break;
                 }
             }

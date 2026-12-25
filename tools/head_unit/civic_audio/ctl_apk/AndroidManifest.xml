@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.starpilot.civicaudioctl"
+    android:versionCode="2"
+    android:versionName="1.1">
+  <uses-sdk android:minSdkVersion="17" android:targetSdkVersion="17" />
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <application android:label="CivicAudioCtl">
+    <service android:name=".AudioCtlService" android:exported="true" />
+    <receiver android:name=".BootReceiver" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="com.mitsubishielectric.ada.appservice.powermanager.ACTION_HMI_SERVICE_START" />
+        <action android:name="com.mitsubishielectric.ada.appservice.powermanager.ACTION_HMI_SERVICE_RESTART" />
+        <action android:name="com.mitsubishielectric.ada.appservice.powermanager.ACTION_SYSCOM_RESET" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

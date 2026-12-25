@@ -333,7 +333,7 @@ final class TuneTab {
         HttpURLConnection conn = null;
         try {
           URL url = new URL(base + "/tune" + (query != null ? ("?" + query) : ""));
-          conn = (HttpURLConnection) url.openConnection();
+          conn = WifiNet.openHttp(url);
           conn.setRequestMethod(method);
           conn.setConnectTimeout(3000);
           conn.setReadTimeout(3000);
