@@ -866,6 +866,10 @@ class ModelManager:
             found = listed.get(mid)
             self.jetlink_owner().choose(found["sha256"] if found else None, found["name"] if found else "", found["ref"] if found else None)
             return {"message": "Model selected for Jetlink"}
+          if "tinygrad_runtime" in entries.get(mid, {}):
+            # A failed start keeps it off until the driver chooses it again
+            from openpilot.starpilot.models.runtime_bridge.runtime import retry_f6
+            retry_f6(entries[mid]["artifact_sha256"])
           saved[profile] = mid
           atomic_json(self.root / "preferences.json", saved)
         return {**self.snapshot(), "message": "Model selected for the next drive"}

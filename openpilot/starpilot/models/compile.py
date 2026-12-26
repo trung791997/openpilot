@@ -20,7 +20,6 @@ from tinygrad import Device, TinyJit, Context, Tensor
 from tinygrad.dtype import _to_np_dtype, dtypes
 from tinygrad.device import Buffer, BufferSpec
 from tinygrad.uop.ops import UOp
-from tinygrad_repo.examples.openpilot.helpers import dump_pickle, load_pickle
 if TYPE_CHECKING:
   from openpilot.starpilot.models.runtime_bridge.legacy_types import LegacyBufferFactory, LegacyUOpFactory
 
@@ -547,6 +546,8 @@ def compile_jit(jit, make_random_inputs, input_keys, make_queues, validation_run
   print("pickle round trip")
   with tempfile.TemporaryDirectory(prefix="starpilot-jit-") as temporary:
     path = Path(temporary) / "captured.pkl"
+    # Not at module level: the runner imports this file under the f6 runtime, which has no examples/openpilot
+    from tinygrad_repo.examples.openpilot.helpers import dump_pickle, load_pickle
     dump_pickle(jit, path)
     loaded = load_pickle(path, out_of_band=True)
   random_inputs_run(loaded, seed, test_values, test_buffers, expect_match=True)
@@ -738,6 +739,7 @@ def main():
       warp_enqueue, make_random_warp_inputs, warp_input_keys, make_warp_queues,
     )
 
+  from tinygrad_repo.examples.openpilot.helpers import dump_pickle
   dump_pickle(output, args.output)
   print(f"Saved JITs to {args.output} ({os.path.getsize(args.output) / 1e6:.2f} MB)")
   return 0

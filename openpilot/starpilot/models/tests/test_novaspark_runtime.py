@@ -1,5 +1,7 @@
 """NovaSpark selection: it loads only on the f6fc4e3 runtime and falls back to the default after a failed start."""
 import hashlib
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -68,10 +70,39 @@ class NovaSparkSelectionTest(unittest.TestCase):
     self.assertTrue(seen)
     self.assertNotIn('novaspark', seen[0])
 
+  def test_choosing_it_again_retries_a_failed_start(self):
+    self.install()
+    sha = hashlib.sha256(self.data).hexdigest()
+    markers = self.root / 'markers'
+    markers.mkdir()
+    failed = markers / f'f6-failed-{sha}'
+    failed.write_bytes(b'')
+    with patch.object(runtime, 'MARKER_DIR', markers):
+      self.manager.action('active', {'profile': 'small', 'model': DEFAULT_SMALL})
+      self.assertTrue(failed.exists())
+      self.manager.action('active', {'profile': 'small', 'model': 'novaspark'})
+    self.assertFalse(failed.exists())
+    self.assertEqual(preferences(self.root)['small'], 'novaspark')
+
   def test_download_refused(self):
     row = catalog(self.root)['novaspark']
     with self.assertRaisesRegex(ModelError, 'installed locally'):
       ModelManager._download(SimpleNamespace(root=self.root), 'novaspark', row)
+
+
+class F6ImportTest(unittest.TestCase):
+  def test_model_runner_imports_exist_in_the_f6_bundle(self):
+    # The runner imports compile.py while it loads a model; f6 has no examples/openpilot.
+    code = '''
+from openpilot.starpilot.models.runtime_bridge import bootstrap, runtime
+bootstrap._pin_source_imports(runtime.F6_BUNDLE / "tinygrad_repo")
+import openpilot.starpilot.models.compile
+import tinygrad
+assert "legacyf6" in tinygrad.__file__, tinygrad.__file__
+'''
+    # -B: a .pyc inside the bundle would fail its inventory check
+    result = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, check=False)
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class F6RuntimeSwitchTest(unittest.TestCase):
@@ -140,8 +171,9 @@ class F6RuntimeSwitchTest(unittest.TestCase):
   def test_setup_failure_exits_77_and_records_failure(self):
     def fail(sha):
       raise RuntimeError('bundle changed')
-    with self.assertRaises(SystemExit) as raised:
+    with patch('openpilot.common.swaglog.cloudlog.exception') as logged, self.assertRaises(SystemExit) as raised:
       self.prepare(fail)
+    logged.assert_called_once()
     self.assertEqual(raised.exception.code, runtime.F6_FALLBACK_EXIT)
     self.assertTrue(self.marker('failed').exists())
     self.assertFalse(self.marker('attempt').exists())

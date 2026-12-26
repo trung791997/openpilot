@@ -99,6 +99,7 @@ def prepare(role):
     try:
       _selection = _activate_f6(sha)
     except Exception:
+      _log_f6_error('NovaSpark setup failed; the next start uses the default model')
       try:
         MARKER_DIR.mkdir(mode=0o700, exist_ok=True)
         _marker('failed', sha).write_bytes(b'')
@@ -114,6 +115,14 @@ def prepare(role):
 
 def _marker(kind, sha):
   return MARKER_DIR / f'f6-{kind}-{sha}'
+
+
+def _log_f6_error(message):
+  try:
+    from openpilot.common.swaglog import cloudlog
+    cloudlog.exception(message)
+  except Exception:
+    pass  # logging must not stop the fallback to the default model
 
 
 def _f6_candidate():
@@ -136,7 +145,14 @@ def _f6_candidate():
       return None
     return sha if manager.verified_artifact(prefs['small'], entries) is not None else None
   except Exception:
+    _log_f6_error('NovaSpark check failed; this start uses the default model')
     return None
+
+
+def retry_f6(sha):
+  """Forget a failed NovaSpark start, so the next start tries it again."""
+  for kind in ('failed', 'attempt'):
+    _marker(kind, sha).unlink(missing_ok=True)
 
 
 def _activate_f6(sha):
