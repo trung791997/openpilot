@@ -182,6 +182,9 @@ class CivicGasLearner:
   def update(self, accel_cmd: float, a_ego: float, gas_pedal_force: float, wind_brake_ms2: float, engaged: bool,
              gas_pressed: bool, brake_pressed: bool, v_ego: float, pitch: float, at_accel_max: bool):
     self.learning = False
+    if not self.learn_enabled:
+      self._was_engaged = False  # re-enabling starts from a fresh delay buffer
+      return self.gasfactor, self.windfactor
     frozen = self._freeze_ticks > 0
     if frozen:
       self._freeze_ticks -= 1

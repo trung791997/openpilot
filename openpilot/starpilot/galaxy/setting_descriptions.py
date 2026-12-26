@@ -38,9 +38,11 @@ DESCRIPTIONS = {
   'HondaBoschCoast': ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
                       "gas and coasting. Honda Bosch only. Experimental: tested only in replay."),
   'HondaCoastToSetSpeed': 'When you lower the set speed and there is no car close ahead, the car coasts down to the new speed ' +
-                          'instead of braking.',
+                          'instead of braking. It uses the coasting strength learned while Coast Before Braking is on, ' +
+                          'or a fixed estimate until enough is learned.',
   'HondaLeadCoast': 'When the car ahead is far enough that lifting off is enough, the car coasts instead of braking, and ' +
-                    'brakes normally as soon as more is needed.',
+                    'brakes normally as soon as more is needed. It uses the coasting strength learned while Coast Before Braking is on, ' +
+                    'or a fixed estimate until enough is learned.',
   'HondaXcpAnchorOnly': ('Limits radar lead selection to XCP-anchored tracks on top of XCP Radar Assist, which must be on: ' +
                          'unanchored camera-bank tracks fall back to vision, and a 1 s kinematic hold bounded by camera speed bridges pairing drops.'),
   'xcp_auto_setup': ("One-time radar setup that unlocks XCP Radar Assist (Bosch-A) after saving a factory backup of your radar's setting. " +

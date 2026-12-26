@@ -1476,11 +1476,15 @@ class FeatureSettingsOwner:
         rows.append(self._bool_row("HondaCoastToSetSpeed", "Coast to Set Speed", self.authority("preferences"),
                                   reason="When you lower the set speed and there is no car close ahead, the car coasts down to the new " +
                                          "speed instead of braking. A close lead, a stop, a curve or the speed limiter keep normal " +
-                                         "braking. Off by default. Changes apply while driving."))
+                                         "braking. Off by default. Changes apply while driving. " +
+                                         "It uses the coasting strength learned while Coast Before Braking is on, " +
+                                         "or a fixed estimate until enough is learned."))
         rows.append(self._bool_row("HondaLeadCoast", "Coast Behind Far Cars", self.authority("preferences"),
                                   reason="When the car ahead is far enough that lifting off is enough, the car coasts instead of braking, " +
                                          "and brakes normally as soon as more is needed. A braking lead, a closing gap, FCW or a stop " +
-                                         "keep normal braking. Off by default. Changes apply while driving."))
+                                         "keep normal braking. Off by default. Changes apply while driving. " +
+                                         "It uses the coasting strength learned while Coast Before Braking is on, " +
+                                         "or a fixed estimate until enough is learned."))
       rows.append(self._bool_row(LOW_SPEED_CRUISE_ON_SET, "Low-Speed Cruise Start", self.authority("preferences"),
                                 reason="Lets StarPilot SET at your current speed down to the vehicle’s minimum engagement speed. " +
                                        "Factory cruise still uses the car’s minimum speed."))

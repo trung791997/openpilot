@@ -249,6 +249,7 @@ class BoschARelease:
       if self.ghost.no_gas:
         target = min(float(target), 0.0)
       return self.smooth_ghost(prev, target, False, jerk, floor)
+    # Below runs only in tests and replay with GHOST_ARM off; it is the baseline the ghost let-off is compared with.
     target = self.coast(lead_one=lead_one, target=target, lane_change_state=lane_change_state, left_blinker=left_blinker,
                         right_blinker=right_blinker, gas_pressed=gas_pressed, reset_state=reset_state)
     if reset_state or standstill or not self.coast_enabled:

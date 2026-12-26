@@ -46,7 +46,7 @@ BOOL_DEFAULTS = {
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
   # This fork's own switches.
   "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, FOLLOW_MPC_WINS_KEY: False,
-  ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False, "HondaBoschCoast": True,
+  ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False, "HondaBoschCoast": False,
   "HondaCoastToSetSpeed": False,
   "HondaLeadCoast": False,
   "HondaClearDashFaults": False,

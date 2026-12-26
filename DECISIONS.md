@@ -170,3 +170,8 @@ Decision: port Biscuit-Labs PR 416 (EdwardApollo). A radar-only XCP track that `
 Evidence: the PR reports one false 3.5 m/s^2 brake request on an Accord. Here, static: the new tests fail on the old code, 103 lead tests pass. Replay of routes 000001f6 to 000001f9 (382,150 frames, 4.8 h engaged): no lead changed, so this car's drives have not exercised the fix.
 Cost: a real stopped car that only the radar sees can be picked up later (PR: 79 m instead of 113 m in one approach at 46 km/h with the camera list removed).
 Revisit if: the car brakes late for a stopped car the camera list did not carry.
+
+## C-028: The Civic wind factor and the gas offset learner stay as they are (2026-12-25)
+Decision: change neither. The audit proposed a fixed wind factor of 1.0 on the Civic (it is learned below 8 m/s but also shapes highway braking), and pausing the gas offset learner while the C-024 request slope is active.
+Evidence: replay of the 2026-12-22 to 12-24 routes with the modelled acceleration fed back (1.64M engaged ticks; 1e9, 1ea, 1ee-1fe). Fixed wind factor: brake on/off differs on 0.066% of ticks, brake request by at most 0.15 m/s^2. Paused offset, above 9 m/s: slowing uphill +0.135 -> +0.094 and steady climb +0.085 -> +0.037, but holding speed (70% of the time) gets worse, average error 0.065 -> 0.090 m/s^2. The car's own gas offset is not in the logs, so the replay does not track it on long drives.
+Revisit if: the gas offset is logged on a drive, or a climb still overshoots the request.

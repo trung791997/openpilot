@@ -146,6 +146,7 @@ POST_STANDSTILL_RADAR_LEAD_URGENT_DISTANCE = 1.5
 SPEED, ACCEL = (0, 1)
 XCP_SHM_PATH = Path("/dev/shm/xcp_radar_assist.json")
 XCP_ASSIST_MAX_SNAPSHOT_AGE_NS = 200_000_000
+XCP_SNAPSHOT_WARN_PERIOD_S = 5.0  # at most one "snapshot unusable" log line per this many seconds (monotonic)
 XCP_ASSIST_MAX_FUTURE_SKEW_NS = 60_000_000
 XCP_ASSIST_MAX_KIN_AGE_MS = 200.0
 # aLeadXcp (log-only): XCP ax_mps2 (lead accel relative to ego) + carState.aEgo = absolute lead accel, clamped, then a per-lead rate
@@ -1557,6 +1558,8 @@ class BoschALeadPolicy(LeadPolicyMixin):
     self._xcp_file_sig: tuple[int, int] | None = None
     self._xcp_snapshot: dict[str, Any] | None = None
     self._xcp_sm_frame: int = -1
+    self._xcp_never_logged = False  # the "no data ever" reason was already logged
+    self._xcp_warn_t: float | None = None  # monotonic time of the last unusable-snapshot warning
     self._xcp_sm_snapshot: dict[str, Any] | None = None
     self._replay_xcp_snapshot: dict[str, Any] | None = None
     self.alead_xcp_out: list[dict[str, Any]] = [{}, {}]  # per lead slot: {'aLeadXcp', 'radarTrackId', 'xcpRtid'} when valid, else {}
@@ -1672,7 +1675,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
       if isinstance(recv_frame_map, dict) and "xcpRadar" in recv_frame_map:
         recv_frame = int(recv_frame_map["xcpRadar"])
         if recv_frame <= 0:
-          return None
+          return self._xcp_none("no xcpRadar message received yet", once=True)
         if recv_frame != self._xcp_sm_frame:
           try:
             x = sm["xcpRadar"]
@@ -1686,18 +1689,18 @@ class BoschALeadPolicy(LeadPolicyMixin):
             self._xcp_sm_snapshot = _snapshot_from_xcp_radar_msg(x, snap_ts)
             self._xcp_sm_frame = recv_frame
           except Exception:
-            return None
+            return self._xcp_none("xcpRadar message could not be decoded")
         snap = self._xcp_sm_snapshot
       else:
         from_disk = True
         if self._xcp_path is None:
-          return None
+          return self._xcp_none("no xcp snapshot file path and no xcpRadar message", once=True)
         try:
           st = self._xcp_path.stat()
         except OSError:
           self._xcp_file_sig = None
           self._xcp_snapshot = None
-          return None
+          return self._xcp_none("xcp snapshot file missing")
         sig = (int(getattr(st, "st_ino", 0)), int(st.st_mtime_ns))
         if sig != self._xcp_file_sig:
           try:
@@ -1707,19 +1710,37 @@ class BoschALeadPolicy(LeadPolicyMixin):
           except Exception:
             self._xcp_file_sig = None
             self._xcp_snapshot = None
-            return None
+            return self._xcp_none("xcp snapshot file unreadable or not valid JSON")
         snap = self._xcp_snapshot
     if snap is None:
-      return None
+      return self._xcp_none("no xcp snapshot available")
     try:
       snap_mono = int(snap.get("mono_ns", 0))
       if from_disk and used_boot_clock:
         snap_mono += int(snap.get("boot_offset_ns", 0) or 0)
     except (TypeError, ValueError):
-      return None
+      return self._xcp_none("xcp snapshot mono_ns is not a number")
     if not (-XCP_ASSIST_MAX_FUTURE_SKEW_NS <= (now_ns - snap_mono) <= XCP_ASSIST_MAX_SNAPSHOT_AGE_NS):
-      return None
+      return self._xcp_none("xcp snapshot stale or from the future")
     return snap
+
+  def _xcp_none(self, reason: str, once: bool = False) -> None:
+    """Why _read_xcp_snapshot returned None: one cloudlog.warning, at most one per 5 s (monotonic clock), so a stuck
+    snapshot cannot flood the log. `once` reasons (no data has ever arrived) are logged a single time. Never raises."""
+    try:
+      if once and self._xcp_never_logged:
+        return None
+      now = time.monotonic()
+      if self._xcp_warn_t is not None and now - self._xcp_warn_t < XCP_SNAPSHOT_WARN_PERIOD_S:
+        return None
+      self._xcp_warn_t = now
+      if once:
+        self._xcp_never_logged = True
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.warning(f"xcp radar snapshot unusable: {reason}")
+    except Exception:
+      pass
+    return None
 
   @staticmethod
   def _xcp_snapshot_xd(xcp_snapshot: dict[str, Any], key: tuple[Any, Any]) -> float | None:
@@ -1985,6 +2006,8 @@ class BoschALeadPolicy(LeadPolicyMixin):
         track.xcp_active = False
         track.update(point.dRel, point.yRel, vote_vrel, vote_vlead_base, measured_base, measured_base)
       elif not XCP_LEAD_POLICY:
+        # Tests and replay use this path. radard arms XCP_LEAD_POLICY from the same toggle as xcp_assist, so the car runs the else
+        # (unless the toggle changes between radard's two reads at start). A fix for the car goes in the else.
         if existing_track is None:
           existing_track = Track(identifier, v_lead_base, radar.kalman_params)
           self.tracks[identifier] = existing_track

@@ -53,7 +53,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"RadarRecoveryAlert", {PERSISTENT, BOOL, "0"}},
     {"HondaBoschARadar", {PERSISTENT, BOOL, "1"}},
     {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "1"}},  // Honda Bosch-A XCP radar assist + lead policy; default on, inert until XCP unlock
-    {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP Array B radar logger daemon (xcpd)
+    {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},  // UNUSED: nothing reads it; delete at the next native rebuild (the real gate is AlphaHondaXcpRadarAssist)
     {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},  // DEPRECATED 2026-12-18: merged into AlphaHondaXcpRadarAssist; kept so old params files load, nothing reads it
     {"HondaXcpAnchorOnly", {PERSISTENT, BOOL, "1"}},
     {"HondaCivicCluster", {PERSISTENT, BOOL, "0"}},
@@ -86,9 +86,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"StarPilotFavoriteSlots", {PERSISTENT, JSON, R"([{"enabled":false,"show_onroad":false,"key":null,"label":""},{"enabled":false,"show_onroad":false,"key":null,"label":""},{"enabled":false,"show_onroad":false,"key":null,"label":""}])"}},
     {"StarPilotControllerBindings", {PERSISTENT | DONT_LOG, JSON}},
     {"UseStarPilotLongitudinalPlanner", {PERSISTENT, BOOL, "1"}},
-    {"BoschAStockBrakeFeel", {PERSISTENT, BOOL, "0"}},  // Bosch-A Honda stock ACC brake feel, either planner
-    {"BoschAHumanFollowing", {PERSISTENT, BOOL, "0"}},  // Bosch-A HumanFollowing + HumanAcceleration, either planner
-    {"BoschACameraCapHold", {PERSISTENT, BOOL, "1"}},  // Bosch-A camera cap mode: 1 = D+E (default), 0 = VA (radard)
+    {"BoschAStockBrakeFeel", {PERSISTENT, BOOL, "0"}},  // UNUSED: nothing reads it; delete at the next native rebuild
+    {"BoschAHumanFollowing", {PERSISTENT, BOOL, "0"}},  // UNUSED: nothing reads it; delete at the next native rebuild
+    {"BoschACameraCapHold", {PERSISTENT, BOOL, "1"}},  // UNUSED: nothing reads it; delete at the next native rebuild
     {"UseVOACC", {PERSISTENT, BOOL, "0"}},
     {"CustomPersonalities", {PERSISTENT, BOOL, "0"}},
     {"SettingsRetirementState", {PERSISTENT | DONT_LOG, JSON}},
