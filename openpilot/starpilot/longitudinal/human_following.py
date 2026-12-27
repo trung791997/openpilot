@@ -33,11 +33,7 @@ from openpilot.starpilot.longitudinal.bosch_a_toggles import vehicle_supported
 LEAD_DETECTION_PROBABILITY = 0.35
 MAX_CLOSING_TTC = 2.0
 MIN_CLOSING_SPEED = 0.75
-# While the lead brakes, the path is never more optimistic than its measured aLeadK, eased by the margin and limited to
-# the max. Replay (2026-12-26, StarPilot planner): a CR-V braked late because the model had the lead speeding up by up to
-# 1.9 m/s within 4 s while aLeadK read about -1.95 for 3 s. The bound raised the smallest gap from 3.9 to 8.1 m; the peak
-# went from -3.16 to -3.23 m/s^2. The max keeps short aLeadK spikes (-3.5 to -4.4) out: without it they brought back the
-# -3.5 m/s^2 peaks of STATUS 62/63. A smaller margin gave more gap but braked harder in ordinary stops.
+# The path is never more optimistic than a braking lead's aLeadK plus the margin. The max keeps aLeadK spikes out.
 LEAD_BRAKE_MARGIN = 0.5
 LEAD_BRAKE_MAX = -1.5
 # Always on for verified Bosch-A Hondas with openpilot longitudinal radar on or off (owner 2026-11-13: no toggle, default
