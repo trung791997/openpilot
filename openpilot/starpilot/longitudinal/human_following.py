@@ -12,25 +12,34 @@ Differences from StarPilot's builder:
   (STATUS 62/63). Only a 2.0 s closing-TTC hand-back to the raw extrapolation is kept (owner, 2026-09-28,
   after a 3.0/2.5/2.0/1.5/1.0 s replay sweep).
 - Forward movement is bounded by the distance the lead's speed can cover (x_lead_max).
+- A lead that is braking now bounds the path (LEAD_BRAKE_*), so the model cannot plan on it speeding up again.
 
 Kept from StarPilot: the model-horizon freshness check (`lead_horizon_matches` geometry, model_t equality).
 A failed check returns None, so the raw extrapolation is used, which is never softer.
 
-Known cost (STATUS 120, replay): later than stock ACC on 0262 379.4 (+1.05 s) and 25e 1002.0 (+0.35 s), where
-the model has the lead speeding up while radar aLeadK reads -1 to -2. Replay evidence only; not road-validated.
+Known cost (STATUS 120, replay, before the LEAD_BRAKE_* bound): later than stock ACC on 0262 379.4 (+1.05 s) and
+25e 1002.0 (+0.35 s), where the model has the lead speeding up while radar aLeadK reads -1 to -2. Replay evidence only;
+not road-validated.
 """
 import math
 
 import numpy as np
 from opendbc.car.interfaces import ACCEL_MIN
 
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LEAD_T_IDXS_MODEL, T_DIFFS, T_IDXS
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LEAD_T_IDXS_MODEL, LongitudinalMpc, T_DIFFS, T_IDXS
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.starpilot.longitudinal.bosch_a_toggles import vehicle_supported
 
 LEAD_DETECTION_PROBABILITY = 0.35
 MAX_CLOSING_TTC = 2.0
 MIN_CLOSING_SPEED = 0.75
+# While the lead brakes, the path is never more optimistic than its measured aLeadK, eased by the margin and limited to
+# the max. Replay (2026-12-26, StarPilot planner): a CR-V braked late because the model had the lead speeding up by up to
+# 1.9 m/s within 4 s while aLeadK read about -1.95 for 3 s. The bound raised the smallest gap from 3.9 to 8.1 m; the peak
+# went from -3.16 to -3.23 m/s^2. The max keeps short aLeadK spikes (-3.5 to -4.4) out: without it they brought back the
+# -3.5 m/s^2 peaks of STATUS 62/63. A smaller margin gave more gap but braked harder in ordinary stops.
+LEAD_BRAKE_MARGIN = 0.5
+LEAD_BRAKE_MAX = -1.5
 # Always on for verified Bosch-A Hondas with openpilot longitudinal radar on or off (owner 2026-11-13: no toggle, default
 # for all Bosch-A cars; it was an owner toggle, default Off, until then). It also switches HumanAcceleration, which
 # shares enabled_for(). The car gate is the only switch.
@@ -114,7 +123,12 @@ def build_trajectory(model_lead, radar_lead, v_ego, model_v_ego=None):
   # Forward movement cannot exceed the distance covered by the corrected speed.
   x_lead_max = x_lead_mpc[0] + np.cumsum(T_DIFFS[1:] * (v_lead_mpc[:-1] + v_lead_mpc[1:]) / 2)
   x_lead_mpc[1:] = np.minimum(x_lead_mpc[1:], x_lead_max)
-  return np.column_stack((x_lead_mpc, v_lead_mpc))
+  path = np.column_stack((x_lead_mpc, v_lead_mpc))
+
+  a_lead = max(float(radar_lead.aLeadK) + LEAD_BRAKE_MARGIN, LEAD_BRAKE_MAX)
+  if a_lead < 0.0:
+    path = np.minimum(path, LongitudinalMpc.extrapolate_lead(*path[0], a_lead, radar_lead.aLeadTau))
+  return path
 
 
 def upstream_lead_paths(model, radar_state, v_ego):
