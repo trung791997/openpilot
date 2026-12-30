@@ -38,6 +38,13 @@ def test_hard_braking_close_lead_brakes_before_the_gap_closes():
     assert prev == pytest.approx(-FAST_STEP * (i + 1))
 
 
+def test_gas_eases_off_at_the_same_rate_as_the_brake_builds():
+  enh, prev = make(), 0.4
+  for i in range(4):
+    prev = shape(enh, lead(12.0, -2.5), prev)
+    assert prev == pytest.approx(0.4 - FAST_STEP * (i + 1))
+
+
 def test_milder_lead_brake_builds_at_the_stock_ramp():
   out = shape(make(), lead(12.0, -1.8), 0.0)
   assert -FAST_STEP < out < 0.0

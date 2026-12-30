@@ -654,7 +654,9 @@ class HondaBoschALongEnhancement:
     if need < EARLY_STOP_MIN_NEED:
       self.early_floor += EARLY_STOP_RELEASE_JERK * self.dt
     else:
-      self.early_floor = max(-need, min(prev, 0.0) - jerk * self.dt)
+      # Last term: with the gas still on, ease it off; it was cut to 0 in one step (0000002c 27:19, +0.38 -> -0.04, replay).
+      # 5 m/s^3 because 3 added a contact in 700 synthetic stops.
+      self.early_floor = max(-need, min(prev, 0.0) - jerk * self.dt, prev - STOCK_FEEL_JERK_OUTSIDE * self.dt)
     return self.early_floor
 
   def lead(self, *, lead_one, lead_two, target: float, v_ego: float, stopping: bool, standstill: bool,
