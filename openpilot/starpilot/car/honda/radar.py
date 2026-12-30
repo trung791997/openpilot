@@ -262,6 +262,13 @@ XCP_AHEAD_REFOUND_V_MPS = 2.0
 #     The radar also gives a slot, id unchanged, to another object: 000001f9 t=511.5 and 000001f5 t=703.6 (Civic) went from a car at 16 and 21 m/s to
 #     a parked one in one cycle and braked to -2.2 and -1.9 m/s^2 for nothing (replay). A car hidden for 1.5 s while braking may come back 5 m/s off.
 XCP_AHEAD_SAME_SLOT_V_MPS = 5.0
+#     A leadOne that stays in the lane, does not brake and would reach a car standing off the path within XCP_AHEAD_PASSING_S is driving past it:
+#     000001d8 t=1071 (Civic), a car moving out to the left was braked for at -2.0 m/s^2 until leadOne was level with it (replay). A car still on
+#     the path is kept, leadOne may just not have seen it. On 2c t=1430 leadOne was 0.6 m aside 4.7 s before the truck. At 4.5 s this drops a
+#     stopped car on 35 t=979.
+XCP_AHEAD_PASSING_S = 3.5
+XCP_AHEAD_PASSING_OFF_M = 0.5  # leadOne nearer than this to straight ahead, the other car farther than this from the path
+XCP_AHEAD_PASSING_A = -0.5     # m/s^2
 #     The model path bends after a leadOne that turns off, so a car it hid the whole time is straight ahead but off the path (2.4-4.8 m at
 #     60-70 m on that drive). It is also judged on the path from XCP_AHEAD_OLD_PATH_S ago, which still follows a curve; plain "straight ahead"
 #     braked for a next-lane car on a curve. Same drive with the truck hidden until leadOne is 0.4-1.1 m aside (synthetic): contact at 2.0 m/s

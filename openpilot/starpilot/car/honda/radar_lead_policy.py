@@ -253,9 +253,18 @@ class LeadPolicyMixin:
     ahead = self._xcp_lead_ahead(one, position, now_ns)
     # radard drops a leadTwo on leadOne's own radar track, so that one counts as empty
     empty = not two.get('present', False) or two.get('radar', False) and two['radarTrackId'] == one.get('radarTrackId')
-    if ahead is None or not empty and two['dRel'] + two['vLead'] ** 2 / 5.0 <= ahead['dRel'] + ahead['vLead'] ** 2 / 5.0:
+    if ahead is None or self._passing(one, ahead, position):
+      return two
+    if not empty and two['dRel'] + two['vLead'] ** 2 / 5.0 <= ahead['dRel'] + ahead['vLead'] ** 2 / 5.0:
       return two
     return ahead
+
+  def _passing(self, one: dict[str, Any], ahead: dict[str, Any], position) -> bool:
+    """leadOne is driving past a car that is moving out of our lane."""
+    path = self._path_left_at(position, ahead['dRel'])
+    return (path is not None and abs(ahead['yRel'] - path) > R.XCP_AHEAD_PASSING_OFF_M and
+            one.get('present', False) and one.get('radar', False) and abs(one['yRel']) < R.XCP_AHEAD_PASSING_OFF_M and
+            one['aLeadK'] > R.XCP_AHEAD_PASSING_A and ahead['dRel'] - one['dRel'] < R.XCP_AHEAD_PASSING_S * (one['vLead'] - ahead['vLead']))
 
   def _xcp_lead_ahead(self, lead_one: dict[str, Any], position, now_ns: int) -> dict[str, Any] | None:
     """The nearest native XCP car ahead of leadOne that has stayed in the model path, now or a moment ago, else None. Call every cycle.

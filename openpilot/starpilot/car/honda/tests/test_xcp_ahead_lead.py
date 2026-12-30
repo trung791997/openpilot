@@ -17,7 +17,7 @@ CYCLE_NS = 50_000_000
 
 
 def lead_one(d=50.0):
-  return {'present': True, 'dRel': d, 'vLead': V_EGO}
+  return {'present': True, 'dRel': d, 'yRel': 0.0, 'vLead': V_EGO, 'aLeadK': 0.0}
 
 
 def target(d=80.0, v=8.0, y=0.0, stage='measured', key=KEY):
@@ -222,3 +222,22 @@ def test_the_old_path_is_moved_by_the_distance_driven():
   bend = SimpleNamespace(x=[2.0 * i for i in range(100)], y=[-max(0.0, 2.0 * i - start) ** 2 / 600.0 for i in range(100)])
   assert revealed(bend, (71.5 - 15.0) ** 2 / 600.0)['dRel'] == 70.0
   assert revealed(bend, (71.5 - start) ** 2 / 600.0) is None
+
+
+@pytest.mark.parametrize('one,y,path,dropped', [
+  ({}, 0.7, STRAIGHT, True),                    # leadOne drives past a car that is moving over
+  ({}, 0.2, STRAIGHT, False),                   # still in our lane: leadOne may not have seen it
+  ({}, 3.7, TURNED, False),                     # on the path in a curve
+  ({}, 0.7, SimpleNamespace(x=[0.0, 30.0], y=[0.0, 0.0]), False),  # the path ends before the car
+  ({'yRel': 0.6}, 0.7, STRAIGHT, False),        # leadOne moves over, the car may be in our lane
+  ({'aLeadK': -0.6}, 0.7, STRAIGHT, False),     # leadOne brakes for it
+  ({'vLead': 11.0}, 0.7, STRAIGHT, False),      # not within 3.5 s yet
+  ({'radar': False}, 0.7, STRAIGHT, False),     # camera only: its speed lags
+])
+def test_a_car_leadone_drives_past_is_dropped(one, y, path, dropped, monkeypatch):
+  policy = Car().policy
+  ahead = {'present': True, 'radar': True, 'radarTrackId': 10025, 'dRel': 62.0, 'yRel': y, 'vLead': 8.0}
+  monkeypatch.setattr(policy, '_xcp_lead_ahead', lambda *_: ahead)
+  empty = {'present': False}
+  out = policy._xcp_second_lead([{'radar': True, 'radarTrackId': 1} | lead_one() | one, empty], path, 0)
+  assert out is (empty if dropped else ahead)
