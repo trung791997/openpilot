@@ -33,7 +33,7 @@ class TestUpstreamPlanner(unittest.TestCase):
       np.testing.assert_equal(stock.solver.costs[mpc.N - 1, 'Zl'], stock.solver.costs[0, 'Zl'])
       stock.set_weights(prev_accel_constraint=False)
       self.assertEqual(stock.solver.costs[0, 'W'][4, 4], 0)
-      self.assertEqual(mpc.get_T_FOLLOW(log.LongitudinalPersonality.relaxed), 1.45)  # commaai#39440: relaxed = standard
+      self.assertEqual(mpc.get_T_FOLLOW(log.LongitudinalPersonality.relaxed), 1.75)
       self.assertEqual(mpc.get_T_FOLLOW(log.LongitudinalPersonality.standard), 1.45)
       self.assertEqual(mpc.get_T_FOLLOW(log.LongitudinalPersonality.aggressive), 1.25)
       with self.assertRaises(TypeError):
