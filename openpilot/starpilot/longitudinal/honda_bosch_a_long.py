@@ -236,8 +236,9 @@ def early_stop_need(leads, v_ego: float, headway: float = EARLY_STOP_HEADWAY_S, 
     if not a_lead <= STOCK_FEEL_LEAD_STOP_A or v_lead > STOCK_FEEL_LEAD_STOP_MAX_T * -a_lead:
       continue
     d_rel = max(float(lead.dRel), 0.0)
-    room = d_rel + v_lead * v_lead / (2.0 * -a_lead) - STOCK_FEEL_LEAD_STOP_GAP
-    lead_need = float(v_ego) ** 2 / (2.0 * max(room, 0.5))
+    stop_d = d_rel + v_lead * v_lead / (2.0 * -a_lead)
+    room = max(stop_d - STOCK_FEEL_LEAD_STOP_GAP, stop_d / 2.0, 0.5)  # half: inside the gap, ease to a stop in the space left
+    lead_need = float(v_ego) ** 2 / (2.0 * room)
     if lead_need > need:
       need = lead_need
       jerk = STOCK_FEEL_JERK_OUTSIDE if float(lead.aLeadK) <= EARLY_STOP_FAST_A_LEAD and lead_need >= EARLY_STOP_FAST_NEED else \
@@ -585,7 +586,7 @@ class HondaBoschALongEnhancement:
     """Lead-candidate path state: the law and its own previous output (NeedFloor resets in need_floor)."""
     self._reset_law()
     self.lead_prev = None
-    self.early_floor = 0.0
+    self.early_floor = math.inf  # inf: off
     self.far_room = None
     self.far_t = 0.0
 
@@ -638,7 +639,7 @@ class HondaBoschALongEnhancement:
     if far > need:
       need, jerk = far, max(jerk, EARLY_STOP_FAR_JERK)
     if need < EARLY_STOP_MIN_NEED:
-      self.early_floor = min(0.0, self.early_floor + EARLY_STOP_RELEASE_JERK * self.dt)
+      self.early_floor += EARLY_STOP_RELEASE_JERK * self.dt
     else:
       self.early_floor = max(-need, min(prev, 0.0) - jerk * self.dt)
     return self.early_floor
@@ -678,11 +679,11 @@ class HondaBoschALongEnhancement:
         and not fcw):
       out = ttc_floor_target(leads, out)
     if prev is None or not self.stock_feel or stopping or driver_override:
-      self.early_floor = 0.0
+      self.early_floor = math.inf
       self.far_room = None
       return float(out)
     early = self._early_stop(leads, v_ego, float(prev), model_lead)
-    return float(min(out, early) if early < 0.0 else out)
+    return float(min(out, early))
 
   def step(self, *, lead_one, lead_two, prev: float, target: float, v_ego: float,
            stopping: bool, standstill: bool, reset_state: bool, fcw: bool, follow_s: float | None = None) -> float:

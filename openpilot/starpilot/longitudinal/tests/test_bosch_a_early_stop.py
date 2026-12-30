@@ -1,10 +1,13 @@
 """Static tests for the early stop floor in HondaBoschALongEnhancement.lead. Not road evidence."""
+import math
 from types import SimpleNamespace
 
 import pytest
 
 from openpilot.starpilot.longitudinal import honda_bosch_a_long as hbl
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import HondaBoschALongEnhancement, early_stop_need
+from openpilot.starpilot.longitudinal.tests.test_bosch_a_toggles import upstream
+from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import V_EGO as PLAN_V, messages
 
 BOSCH_A = SimpleNamespace(brand="honda", carFingerprint="HONDA_CIVIC_BOSCH", openpilotLongitudinalControl=True,
                           radarUnavailable=False)
@@ -67,13 +70,21 @@ def test_release_is_gradual():
   assert enh.early_floor == pytest.approx(held + hbl.EARLY_STOP_RELEASE_JERK * DT)
 
 
+def test_release_eases_up_to_the_plan_without_a_step():
+  enh = make()
+  prev = shape(enh, lead(12.0, -2.5), -0.3)
+  outs = [prev := shape(enh, NONE, prev) for _ in range(20)]
+  assert outs[-1] == pytest.approx(0.5)
+  assert max(b - a for a, b in zip(outs, outs[1:], strict=False)) <= hbl.EARLY_STOP_RELEASE_JERK * DT + 1e-9
+
+
 @pytest.mark.parametrize("kw", (dict(prev=None), dict(driver_override=True), dict(stopping=True), dict(reset_state=True)))
 def test_floor_clears(kw):
   enh = make()
   shape(enh, lead(12.0, -2.5), -1.0)
   assert enh.early_floor < 0.0
   shape(enh, NONE, **({"prev": -1.0} | kw))
-  assert enh.early_floor == 0.0
+  assert enh.early_floor == math.inf
 
 
 def camera(x=13.5, v=V_EGO, a=-1.2, prob=0.99):
@@ -167,3 +178,37 @@ def test_far_memory_clears_on_driver_override():
   far_shape(enh, FAR_LEAD, FAR_CAM)
   shape(enh, NONE, -0.5, driver_override=True)
   assert enh.far_room is None
+
+
+def plan(aLeadK, frames, camera_a=None, gas_frame=None):
+  """Lowest target the real upstream planner publishes for a lead at ego speed that starts reading `aLeadK`."""
+  p, low = upstream(SimpleNamespace(**vars(BOSCH_A), longitudinalActuatorDelay=0.25)), 0.0
+  for i in range(60 + frames):
+    sm, _ = messages(lead=True)
+    sm["carState"].gasPressed = i == gas_frame
+    braking = i >= 60
+    for l in (sm["radarState"].leadOne, sm["radarState"].leadTwo):
+      l.dRel, l.vLead, l.vLeadK, l.vRel, l.radarTrackId = 40.0, PLAN_V, PLAN_V, 0.0, 7
+      l.aLeadK = aLeadK if braking else 0.0
+    if camera_a is not None and braking:
+      cam = sm["modelV2"].init("leadsV3", 1)[0]
+      cam.prob, cam.x, cam.v, cam.a = 0.99, [41.5] * 6, [PLAN_V] * 6, [camera_a] * 6
+    p.update(sm)
+    if braking:
+      low = min(low, float(p.output_a_target))
+  return low
+
+
+def test_planner_brakes_early_for_a_known_track():
+  assert plan(-2.5, 6) < -0.9
+  assert plan(-2.5, 6, gas_frame=59) < -0.9
+
+
+def test_planner_passes_the_camera_lead():
+  assert plan(-0.6, 6, camera_a=-1.5) < plan(-0.6, 6) - 0.3
+
+
+def test_final_stop_uses_the_space_left():
+  assert early_stop_need((lead(3.0, -1.5, v_lead=0.0), NONE), 2.0)[0] < 1.5
+  assert early_stop_need((lead(0.5, -1.5, v_lead=0.0), NONE), 2.0)[0] == 3.5
+  assert early_stop_need((lead(20.0, -1.5, v_lead=0.0), NONE), 8.0)[0] == pytest.approx(2.0)  # still aims for the full gap
