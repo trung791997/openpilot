@@ -77,8 +77,19 @@ def test_it_may_stop_once_seen_moving():
   car = Car()
   t = car.track()
   car.run(30)
-  t.update(60.0, 0.0, -V_EGO, 0.0, True, True)
-  assert car.run()['vLead'] == 0.0
+  for v in (4.0, 0.0):
+    t.update(60.0, 0.0, v - V_EGO, v, True, True)
+    out = car.run()
+  assert out['vLead'] == 0.0
+
+
+def test_a_slot_reused_for_a_parked_object_is_not_the_same_car():
+  car = Car()
+  t = car.track()
+  car.run(30)
+  t.update(65.0, 0.0, -V_EGO, 0.0, True, True)
+  assert car.run(60, targets=[target(d=65.0, v=0.0)]) is None
+  assert Car().picked().run(targets=[target(d=65.0, v=0.0, stage='coasting')]) is None
 
 
 def test_a_new_radar_target_in_the_slot_starts_over():

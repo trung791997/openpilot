@@ -265,8 +265,9 @@ class LeadPolicyMixin:
     for ident, track in self.tracks.items():
       if ident < XCP_NATIVE_TRACK_ID_BASE:
         continue
-      if track.xcp_active and track.xcp_slot_key != track.xcp_path_key:
+      if track.xcp_active and (track.xcp_slot_key != track.xcp_path_key or abs(track.vLead - track.xcp_path_v) >= R.XCP_AHEAD_SAME_SLOT_V_MPS):
         track.xcp_path_key, track.xcp_path_frames = track.xcp_slot_key, 0
+      track.xcp_path_v = track.vLead
       known = track.xcp_path_frames >= R.XCP_AHEAD_MIN_FRAMES
       limit = R.XCP_AHEAD_PATH_STAY_M if known else R.XCP_AHEAD_PATH_ENTER_M
       path = self._path_left_at(position, track.dRel)
@@ -295,7 +296,7 @@ class LeadPolicyMixin:
               t['stage'] == 'measured' and abs(t['yRel_m']) > R.XCP_AHEAD_PATH_STAY_M + 0.4)
 
     targets = [t for t in (self._xcp_snapshot_now or {}).get('targets') or () if not t.get('ghost', False)]
-    target = next((t for t in targets if slot_key(t) == key), None)
+    target = next((t for t in targets if slot_key(t) == key and abs(t['vRel_mps'] - held['vRel']) < R.XCP_AHEAD_SAME_SLOT_V_MPS), None)
     if target is None:  # the radar renumbers a target it lost and found again
       target = min((t for t in targets if t['stage'] == 'measured' and not gone(t) and abs(t['dRel_m'] - held['dRel']) < R.XCP_AHEAD_REFOUND_D_M and
                     abs(t['vRel_mps'] - held['vRel']) < R.XCP_AHEAD_REFOUND_V_MPS), key=lambda t: abs(t['dRel_m'] - held['dRel']), default=None)

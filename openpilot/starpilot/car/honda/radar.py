@@ -259,6 +259,9 @@ XCP_AHEAD_MIN_GAP_M = 6.0      # past leadOne, so its own far reflection (5-7 m,
 XCP_AHEAD_HOLD_S = 4.0         # after the last in-path pick; the truck was hidden for 3 s
 XCP_AHEAD_REFOUND_D_M = 10.0   # the truck came back 6 m and 1.3 m/s off
 XCP_AHEAD_REFOUND_V_MPS = 2.0
+#     The radar also gives a slot, id unchanged, to another object: 000001f9 t=511.5 and 000001f5 t=703.6 (Civic) went from a car at 16 and 21 m/s to
+#     a parked one in one cycle and braked to -2.2 and -1.9 m/s^2 for nothing (replay). A car hidden for 1.5 s while braking may come back 5 m/s off.
+XCP_AHEAD_SAME_SLOT_V_MPS = 5.0
 #     The model path bends after a leadOne that turns off, so a car it hid the whole time is straight ahead but off the path (2.4-4.8 m at
 #     60-70 m on that drive). It is also judged on the path from XCP_AHEAD_OLD_PATH_S ago, which still follows a curve; plain "straight ahead"
 #     braked for a next-lane car on a curve. Same drive with the truck hidden until leadOne is 0.4-1.1 m aside (synthetic): contact at 2.0 m/s
@@ -776,6 +779,7 @@ class Track:
     self.xcp_kin_sig: Any = None
     self.xcp_path_key: Any = None  # XCP slot key that xcp_path_frames counts for
     self.xcp_path_frames = 0
+    self.xcp_path_v = 0.0  # vLead at the last cycle
     self.xcp_v_lead: float = float(v_lead)
     self.xcp_hold_vlead: float = float(v_lead)   # R3: the radar ground speed held after pairing loss
     self.xcp_hold_d: float = 0.0                 # Anchor-only: kinematic dRel held after pairing loss
