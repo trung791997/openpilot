@@ -373,7 +373,8 @@ class LongitudinalPlanner(HondaCoastRules):
         lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo, target=float(output_a_target_mpc),
         v_ego=v_ego, stopping=bool(output_should_stop_mpc or stop_forcing), standstill=bool(sm['carState'].standstill),
         reset_state=bool(reset_state), fcw=bool(self.fcw), floor=False,
-        driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed))
+        driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed), prev=float(a_prev),
+        model_lead=next(iter(sm['modelV2'].leadsV3), None))
     # ---- HONDA COAST PORT 2/2 (honda_coast.py, HondaLeadCoast, default off): the same Coast Behind Far Cars rule as the StarPilot planner.
     # Only the lead candidate is raised to a coast. The follow gate below keeps the value from before, so the model's candidate
     # is never raised by a coast. ----

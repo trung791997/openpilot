@@ -1,0 +1,158 @@
+"""Static tests for the early stop floor in HondaBoschALongEnhancement.lead. Not road evidence."""
+from types import SimpleNamespace
+
+import pytest
+
+from openpilot.starpilot.longitudinal import honda_bosch_a_long as hbl
+from openpilot.starpilot.longitudinal.honda_bosch_a_long import HondaBoschALongEnhancement, early_stop_need
+
+BOSCH_A = SimpleNamespace(brand="honda", carFingerprint="HONDA_CIVIC_BOSCH", openpilotLongitudinalControl=True,
+                          radarUnavailable=False)
+NONE = SimpleNamespace(present=False, dRel=0.0, vRel=0.0, aLeadK=0.0, vLead=0.0)
+DT = 0.05
+V_EGO = 10.0
+FAST_STEP = hbl.STOCK_FEEL_JERK_OUTSIDE * DT
+
+
+def lead(d, a, v_lead=V_EGO):
+  return SimpleNamespace(present=True, dRel=d, vRel=v_lead - V_EGO, aLeadK=a, vLead=v_lead)
+
+
+def make():
+  return HondaBoschALongEnhancement(BOSCH_A, DT)
+
+
+def shape(enh, l1, prev, target=0.5, **kw):
+  args = dict(lead_one=l1, lead_two=NONE, target=target, v_ego=V_EGO, stopping=False, standstill=False,
+              reset_state=False, fcw=False, floor=False, prev=prev) | kw
+  return enh.lead(**args)
+
+
+def test_hard_braking_close_lead_brakes_before_the_gap_closes():
+  enh, prev = make(), 0.0
+  for i in range(4):
+    prev = shape(enh, lead(12.0, -2.5), prev)
+    assert prev == pytest.approx(-FAST_STEP * (i + 1))
+
+
+def test_milder_lead_brake_builds_at_the_stock_ramp():
+  out = shape(make(), lead(12.0, -1.8), 0.0)
+  assert -FAST_STEP < out < 0.0
+  assert early_stop_need((lead(12.0, -1.8),), V_EGO)[1] <= hbl.STOCK_FEEL_JERK_V[0]
+
+
+@pytest.mark.parametrize("l1", (NONE, lead(31.0, -2.5), lead(12.0, -0.9)))
+def test_no_lead_far_lead_or_gentle_lead_leaves_a_positive_target_alone(l1):
+  assert shape(make(), l1, 0.0) == pytest.approx(shape(make(), l1, None))
+  assert shape(make(), l1, 0.0) > 0.0
+
+
+def test_floor_never_runs_ahead_of_the_published_target():
+  enh = make()
+  for _ in range(20):
+    assert shape(enh, lead(12.0, -2.5), -0.3) >= -0.3 - FAST_STEP - 1e-9
+
+
+def test_brake_holds_when_it_opens_the_gap_past_the_entry_headway():
+  enh = make()
+  shape(enh, lead(29.0, -2.0), 0.0)
+  assert shape(enh, lead(31.0, -2.0), -0.5) < -0.5
+
+
+def test_release_is_gradual():
+  enh = make()
+  shape(enh, lead(12.0, -2.5), -1.0)
+  held = enh.early_floor
+  shape(enh, NONE, held)
+  assert enh.early_floor == pytest.approx(held + hbl.EARLY_STOP_RELEASE_JERK * DT)
+
+
+@pytest.mark.parametrize("kw", (dict(prev=None), dict(driver_override=True), dict(stopping=True), dict(reset_state=True)))
+def test_floor_clears(kw):
+  enh = make()
+  shape(enh, lead(12.0, -2.5), -1.0)
+  assert enh.early_floor < 0.0
+  shape(enh, NONE, **({"prev": -1.0} | kw))
+  assert enh.early_floor == 0.0
+
+
+def camera(x=13.5, v=V_EGO, a=-1.2, prob=0.99):
+  return SimpleNamespace(prob=prob, x=[x], v=[v], a=[a])
+
+
+CAMERA_STEP = hbl.EARLY_STOP_CAMERA_JERK * DT
+
+
+def test_camera_and_radar_agreeing_on_a_braking_lead_start_the_build():
+  assert shape(make(), lead(12.0, -0.6), 0.0) > 0.0
+  assert shape(make(), lead(12.0, -0.6), 0.0, model_lead=camera()) == pytest.approx(-CAMERA_STEP)
+
+
+@pytest.mark.parametrize("l1, cam", (
+  (lead(12.0, -0.6), None),
+  (lead(12.0, -0.6), SimpleNamespace(prob=0.99, x=[], v=[], a=[])),
+  (lead(12.0, -0.6), camera(prob=0.8)),
+  (lead(12.0, -0.6), camera(x=20.0)),
+  (lead(12.0, -0.6), camera(v=V_EGO - 4.0)),
+  (lead(12.0, -0.6), camera(a=-0.9)),
+  (lead(12.0, -0.3), camera(a=-3.0)),
+  (NONE, camera()),
+))
+def test_camera_brake_is_ignored_unless_it_agrees_with_the_radar_lead(l1, cam):
+  assert shape(make(), l1, 0.0, model_lead=cam) == pytest.approx(shape(make(), l1, None))
+
+
+def test_camera_never_slows_the_fast_build():
+  assert shape(make(), lead(12.0, -2.5), 0.0, model_lead=camera()) == pytest.approx(-FAST_STEP)
+
+
+FAR_V = 19.0
+FAR_LEAD = SimpleNamespace(present=True, dRel=90.0, vRel=-5.0, aLeadK=-2.2, vLead=14.0)
+FAR_CAM = camera(x=91.5, v=14.0, a=-1.1)
+
+
+def far_shape(enh, l1, cam, prev=-0.5, v_ego=FAR_V):
+  return shape(enh, l1, prev, v_ego=v_ego, model_lead=cam)
+
+
+def test_far_hard_braking_lead_is_remembered_after_it_disappears():
+  enh = make()
+  assert far_shape(enh, FAR_LEAD, FAR_CAM) == pytest.approx(-0.5 - hbl.EARLY_STOP_FAR_JERK * DT)
+  room = enh.far_room
+  assert room == pytest.approx(90.0 + 14.0**2 / 3.3 - hbl.STOCK_FEEL_LEAD_STOP_GAP)
+  far_shape(enh, NONE, None)
+  assert enh.far_room == pytest.approx(room - FAR_V * DT)
+  for _ in range(int(hbl.EARLY_STOP_FAR_HOLD_S / DT)):
+    far_shape(enh, NONE, None)
+  assert enh.far_room is None
+
+
+@pytest.mark.parametrize("change,cam,v_ego", (
+  ({"aLeadK": -1.5}, FAR_CAM, FAR_V),
+  ({}, None, FAR_V),
+  ({}, camera(x=91.5, v=14.0, a=-0.6), FAR_V),
+  ({"dRel": 110.0}, camera(x=111.5, v=14.0, a=-1.1), FAR_V),
+  ({"dRel": 40.0, "vLead": 6.0}, camera(x=41.5, v=6.0, a=-1.1), 9.0),
+))
+def test_far_memory_needs_radar_camera_range_and_speed(change, cam, v_ego):
+  enh = make()
+  far_shape(enh, SimpleNamespace(**(vars(FAR_LEAD) | change)), cam, v_ego=v_ego)
+  assert enh.far_room is None
+
+
+@pytest.mark.parametrize("after", (
+  SimpleNamespace(present=True, dRel=40.0, vRel=-3.0, aLeadK=0.0, vLead=16.0),
+  SimpleNamespace(present=True, dRel=90.0, vRel=1.0, aLeadK=0.0, vLead=20.0),
+))
+def test_far_memory_drops_for_a_near_or_faster_lead(after):
+  enh = make()
+  far_shape(enh, FAR_LEAD, FAR_CAM)
+  far_shape(enh, after, None)
+  assert enh.far_room is None
+
+
+def test_far_memory_clears_on_driver_override():
+  enh = make()
+  far_shape(enh, FAR_LEAD, FAR_CAM)
+  shape(enh, NONE, -0.5, driver_override=True)
+  assert enh.far_room is None
