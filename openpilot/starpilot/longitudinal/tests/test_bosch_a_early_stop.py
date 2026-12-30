@@ -127,6 +127,17 @@ def test_far_hard_braking_lead_is_remembered_after_it_disappears():
   assert enh.far_room is None
 
 
+def test_far_memory_lasts_three_seconds():
+  enh = make()
+  far_shape(enh, FAR_LEAD, FAR_CAM)
+  for _ in range(58):  # 2.9 s
+    far_shape(enh, NONE, None)
+  assert enh.far_room is not None
+  for _ in range(4):  # 3.1 s
+    far_shape(enh, NONE, None)
+  assert enh.far_room is None
+
+
 @pytest.mark.parametrize("change,cam,v_ego", (
   ({"aLeadK": -1.5}, FAR_CAM, FAR_V),
   ({}, None, FAR_V),
