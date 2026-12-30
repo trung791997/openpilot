@@ -165,3 +165,49 @@ def test_refound_skips_a_nearer_match_in_the_next_lane():
   car = Car().picked()
   out = car.run(targets=[target(d=81.0, y=3.5, key=(7, 1)), target(d=84.0, key=(9, 2))])
   assert out is not None and out['dRel'] == 84.0
+
+
+def curve(radius=300.0):  # a left bend, seen from any point of it
+  return SimpleNamespace(x=[2.0 * i for i in range(100)], y=[-(2.0 * i) ** 2 / (2.0 * radius) for i in range(100)])
+
+
+def revealed(before, y, cycles=radar_mod.XCP_AHEAD_OLD_PATH_FRAMES + 1, gap=0, seconds=radar_mod.XCP_AHEAD_OLD_PATH_S, v_ego=V_EGO):
+  """The path follows leadOne left, and only then does XCP see a car at `y`."""
+  car = Car()
+  car.policy.v_ego = v_ego
+  car.run(int(seconds * 1e9 / CYCLE_NS) + 1, path=before)
+  car.now_ns += gap
+  car.track(d=70.0, y=y)
+  return car.run(cycles, path=SimpleNamespace(x=[0.0, 200.0], y=[0.0, -60.0]))
+
+
+def test_a_car_leadone_hid_is_picked_on_the_old_path():
+  assert revealed(STRAIGHT, 0.0)['dRel'] == 70.0
+  assert revealed(STRAIGHT, 0.0, cycles=radar_mod.XCP_AHEAD_OLD_PATH_FRAMES) is None
+
+
+def test_the_old_path_follows_a_curve():
+  on_curve = 71.5 ** 2 / 600.0
+  assert revealed(curve(), on_curve)['dRel'] == 70.0
+  assert revealed(curve(), on_curve - 3.5, cycles=30) is None  # the next lane
+  assert revealed(curve(), 0.0, cycles=30) is None             # straight ahead is not our lane
+
+
+def test_no_old_path_after_a_gap_too_soon_or_at_a_crawl():
+  assert revealed(STRAIGHT, 0.0, gap=10**9) is None
+  assert revealed(STRAIGHT, 0.0, seconds=1.0) is None
+  assert revealed(STRAIGHT, 0.0, v_ego=1.0) is None  # its direction at our own place can't be read
+
+
+def test_the_quick_pick_is_for_the_old_path_only():
+  car = Car()
+  car.run(int(radar_mod.XCP_AHEAD_OLD_PATH_S * 1e9 / CYCLE_NS) + 1)
+  car.track()
+  assert car.run(radar_mod.XCP_AHEAD_MIN_FRAMES) is None
+
+
+def test_the_old_path_is_moved_by_the_distance_driven():
+  start = V_EGO * radar_mod.XCP_AHEAD_OLD_PATH_S + 15.0  # the bend is still 15 m ahead now
+  bend = SimpleNamespace(x=[2.0 * i for i in range(100)], y=[-max(0.0, 2.0 * i - start) ** 2 / 600.0 for i in range(100)])
+  assert revealed(bend, (71.5 - 15.0) ** 2 / 600.0)['dRel'] == 70.0
+  assert revealed(bend, (71.5 - start) ** 2 / 600.0) is None

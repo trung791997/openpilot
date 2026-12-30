@@ -259,6 +259,12 @@ XCP_AHEAD_MIN_GAP_M = 6.0      # past leadOne, so its own far reflection (5-7 m,
 XCP_AHEAD_HOLD_S = 4.0         # after the last in-path pick; the truck was hidden for 3 s
 XCP_AHEAD_REFOUND_D_M = 10.0   # the truck came back 6 m and 1.3 m/s off
 XCP_AHEAD_REFOUND_V_MPS = 2.0
+#     The model path bends after a leadOne that turns off, so a car it hid the whole time is straight ahead but off the path (2.4-4.8 m at
+#     60-70 m on that drive). It is also judged on the path from XCP_AHEAD_OLD_PATH_S ago, which still follows a curve; plain "straight ahead"
+#     braked for a next-lane car on a curve. Same drive with the truck hidden until leadOne is 0.4-1.1 m aside (synthetic): contact at 2.0 m/s
+#     without this, stops 0.3-0.6 m short with it, also when revealed 0.5 s later (contact at 1.0 m/s with 2 s instead of 3 s).
+XCP_AHEAD_OLD_PATH_S = 3.0
+XCP_AHEAD_OLD_PATH_FRAMES = 5  # radard cycles, on the old path only; with this on the new path too, 2c t=735 braked for nothing
 #   Lead-stability combo (replay evidence only, all default True; each independent and can be set False for the prior behaviour;
 #   replay --fix combo turns them all on together with the guard).
 #   None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source
@@ -1584,6 +1590,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
     self._alead_xcp_gate: list[dict[str, Any] | None] = [None, None]  # per lead slot: {'key', 'dev', 'ok', 'bad'} (cycle counts)
     self._xcp_snapshot_now: dict[str, Any] | None = None
     self.xcp_ahead: tuple[Any, int, dict[str, Any]] | None = None  # _xcp_lead_ahead: radar key, ns of the last in-path pick, lead
+    self.xcp_ahead_paths: deque = deque()  # _old_path: (ns, model path, m driven up to then)
     self.xcp_range = XcpRangeAuthority()
     # R4: shadow witness/slow-bound that always see the raw camera lead, so an unpaired track can
     # publish exactly the assist-off value (their state kept warm through the paired stretches).
