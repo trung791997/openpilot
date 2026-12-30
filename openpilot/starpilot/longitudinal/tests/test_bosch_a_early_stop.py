@@ -212,3 +212,28 @@ def test_final_stop_uses_the_space_left():
   assert early_stop_need((lead(3.0, -1.5, v_lead=0.0), NONE), 2.0)[0] < 1.5
   assert early_stop_need((lead(0.5, -1.5, v_lead=0.0), NONE), 2.0)[0] == 3.5
   assert early_stop_need((lead(20.0, -1.5, v_lead=0.0), NONE), 8.0)[0] == pytest.approx(2.0)  # still aims for the full gap
+
+
+FAR_CLOSING = lead(43.0, 0.0, V_EGO - 1.4)  # closing slowly: the gentle Stock Brake Feel law applies
+
+
+def after_law(l1, l2, target=-2.0):
+  """The lead candidate and the final target one cycle after a -0.1 brake (no early stop floor)."""
+  enh = make()
+  enh.lead_prev = -0.1
+  out = shape(enh, l1, None, target=target, lead_two=l2)
+  return out, enh.step(lead_one=l1, lead_two=l2, prev=-0.1, target=target, v_ego=V_EGO, stopping=False, standstill=False,
+                       reset_state=False, fcw=False)
+
+
+def test_a_far_second_lead_never_softens_braking_for_a_braking_leadone():
+  braking = lead(25.0, -1.3)  # braking, not closing yet
+  alone, both = after_law(braking, NONE), after_law(braking, FAR_CLOSING)
+  assert both == pytest.approx(alone)
+  assert alone[1] == pytest.approx(-0.1 - FAST_STEP)
+
+
+def test_a_far_second_lead_stays_gentle_when_leadone_is_not_braking():
+  capped, rate = after_law(lead(25.0, 0.0), FAR_CLOSING)
+  assert capped > -2.0
+  assert rate > -0.1 - FAST_STEP

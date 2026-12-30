@@ -223,6 +223,60 @@ class LeadPolicyMixin:
         return -(float(y[i - 1]) * (1.0 - frac) + float(y[i]) * frac)
     return -float(y[-1])
 
+  def _xcp_second_lead(self, output: list[dict[str, Any]], position, now_ns: int) -> dict[str, Any]:
+    """leadTwo, or the XCP car ahead of leadOne if that one needs braking first."""
+    one, two = output
+    ahead = self._xcp_lead_ahead(one, position, now_ns)
+    # radard drops a leadTwo on leadOne's own radar track, so that one counts as empty
+    empty = not two.get('present', False) or two.get('radar', False) and two['radarTrackId'] == one.get('radarTrackId')
+    if ahead is None or not empty and two['dRel'] + two['vLead'] ** 2 / 5.0 <= ahead['dRel'] + ahead['vLead'] ** 2 / 5.0:
+      return two
+    return ahead
+
+  def _xcp_lead_ahead(self, lead_one: dict[str, Any], position, now_ns: int) -> dict[str, Any] | None:
+    """The nearest native XCP car ahead of leadOne that has stayed in the model path, else None. Call every cycle.
+    leadOne hides it as it turns off, so for XCP_AHEAD_HOLD_S after its last pick the same radar target is followed off the path."""
+    found = None
+    for ident, track in self.tracks.items():
+      if ident < XCP_NATIVE_TRACK_ID_BASE:
+        continue
+      if track.xcp_active and track.xcp_slot_key != track.xcp_path_key:
+        track.xcp_path_key, track.xcp_path_frames = track.xcp_slot_key, 0
+      known = track.xcp_path_frames >= R.XCP_AHEAD_MIN_FRAMES
+      path = self._path_left_at(position, track.dRel)
+      in_path = path is not None and abs(track.yRel - path) < (R.XCP_AHEAD_PATH_STAY_M if known else R.XCP_AHEAD_PATH_ENTER_M)
+      if not in_path or not (known or track.vLead >= R.XCP_AHEAD_MIN_SPEED):
+        track.xcp_path_frames = 0
+        continue
+      track.xcp_path_frames += 1
+      if (known and lead_one.get('present', False) and track.dRel > lead_one['dRel'] + R.XCP_AHEAD_MIN_GAP_M and
+          (found is None or track.dRel < found.dRel)):
+        found = track
+    if found is not None:
+      self.xcp_ahead = (found.xcp_path_key, now_ns, found.get_RadarState())
+      return self.xcp_ahead[2]
+    if self.xcp_ahead is None or now_ns - self.xcp_ahead[1] > R.XCP_AHEAD_HOLD_S * 1e9:
+      return None
+    key, picked_ns, held = self.xcp_ahead
+    def slot_key(t):
+      return t.get('slot'), t.get('rtid', t.get('radar_track_id'))
+
+    targets = [t for t in (self._xcp_snapshot_now or {}).get('targets') or () if not t.get('ghost', False)]
+    target = next((t for t in targets if slot_key(t) == key), None)
+    if target is None:  # the radar renumbers a target it lost and found again
+      target = min((t for t in targets if t['stage'] == 'measured' and abs(t['dRel_m'] - held['dRel']) < R.XCP_AHEAD_REFOUND_D_M and
+                    abs(t['vRel_mps'] - held['vRel']) < R.XCP_AHEAD_REFOUND_V_MPS), key=lambda t: abs(t['dRel_m'] - held['dRel']), default=None)
+    if target is None:
+      return None  # not read this cycle; it may come back within the hold
+    if (lead_one.get('present', False) and target['dRel_m'] < lead_one['dRel'] or
+        target['stage'] == 'measured' and abs(target['yRel_m']) > R.XCP_AHEAD_PATH_STAY_M + 0.4):
+      self.xcp_ahead = None
+      return None
+    v_lead = max(0.0, target['vRel_mps'] + self.v_ego)
+    held = {**held, 'dRel': target['dRel_m'], 'vRel': v_lead - self.v_ego, 'vLead': v_lead, 'vLeadK': v_lead, 'aLeadK': 0.0}
+    self.xcp_ahead = (slot_key(target), picked_ns, held)
+    return held
+
   def _apply_lead_hold(self, sm, radar, output: list[dict[str, Any]], now_ns: int, gate_rejected: frozenset[int] = frozenset()) -> None:
     """Bosch leadOne rules (assist switch on), evaluated before the later stages (post-standstill filter,
     held-vRel bound, witness, slow bound) so a kept lead is a list lead to them: first the hold (keep a

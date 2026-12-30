@@ -287,6 +287,13 @@ def stock_feel_depth(leads, ttc: float, v_ego: float) -> float:
   return float(np.interp(ttc, STOCK_FEEL_DEPTH_BP, depth_v))
 
 
+def stock_feel_lead_sets(lead_one, lead_two):
+  """The leads the law is judged on; also leadOne alone while it brakes, so that a far second lead closing slowly never softens
+  the braking for leadOne (replay: drive 35 t=1174, 0.98 -> 0.26 m/s^2 for 0.4 s before a hard stop)."""
+  both = (lead_one, lead_two)
+  return (both, (lead_one,)) if _present(lead_one) and float(lead_one.aLeadK) <= STOCK_FEEL_LEAD_STOP_A else (both,)
+
+
 def stock_feel_cap(leads, prev: float, target: float, dt: float, v_ego: float = 0.0) -> float:
   """The law's depth half: no deeper than the depth table (or the lead-stop need), a brake already deeper than that let
   off at the held-cap rate. Applied to the lead MPC candidate only (lead()), never to e2e or cruise braking."""
@@ -669,7 +676,7 @@ class HondaBoschALongEnhancement:
       law_prev = target if self.lead_prev is None else self.lead_prev
       self.emergency = stock_feel_emergency(leads, v_ego, self.emergency)
       if not self.emergency:
-        out = stock_feel_cap(leads, law_prev, target, self.dt, v_ego)
+        out = min(stock_feel_cap(s, law_prev, target, self.dt, v_ego) for s in stock_feel_lead_sets(lead_one, lead_two))
       self.law_recent = self.law_t > 0.0  # read by step() for the build rate this cycle
       self.law_t = release.STOCK_FEEL_EXIT_HOLD_S if stock_feel_law_active(leads, self.emergency) else max(0.0, self.law_t - self.dt)
     if floor:
@@ -721,7 +728,7 @@ class HondaBoschALongEnhancement:
     if self.emergency:  # the law passes an emergency through; only the onset ramp may bind
       jerk = ONSET_JERK if self.onset_episode and not self.onset_free else None
     else:  # the law's build rate, on every brake (option 2, 2026-11-15); its depth cap is lead()'s
-      jerk = stock_feel_jerk(leads, v_ego, self.law_recent)
+      jerk = max(stock_feel_jerk(s, v_ego, self.law_recent) for s in stock_feel_lead_sets(lead_one, lead_two))
     return brake_onset_limited_target(prev, out, self.dt, jerk)
 
   def _coast_first(self, *, lead_one, lead_two, target: float, v_ego: float, follow_s: float, fcw: bool,

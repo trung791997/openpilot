@@ -1,0 +1,161 @@
+"""XCP_AHEAD_LEAD: the car ahead of leadOne, seen only by XCP, published as leadTwo. Static unit tests only, not road tested.
+From a drive (CR-V): behind a car turning left, XCP tracked the slowing truck beyond it for 7 s before it became leadOne."""
+from types import SimpleNamespace
+
+import pytest
+
+from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.radard import KalmanParams
+import openpilot.starpilot.car.honda.radar as radar_mod
+from openpilot.starpilot.car.honda.radar_lead_policy import XCP_NATIVE_TRACK_ID_BASE
+
+V_EGO = 15.0
+STRAIGHT = SimpleNamespace(x=[0.0, 200.0], y=[0.0, 0.0])
+TURNED = SimpleNamespace(x=[0.0, 200.0], y=[0.0, -12.0])  # the model path follows leadOne left
+KEY = (32, 5311)
+CYCLE_NS = 50_000_000
+
+
+def lead_one(d=50.0):
+  return {'present': True, 'dRel': d, 'vLead': V_EGO}
+
+
+def target(d=80.0, v=8.0, y=0.0, stage='measured', key=KEY):
+  return {'slot': key[0], 'rtid': key[1], 'stage': stage, 'dRel_m': d, 'yRel_m': y, 'vRel_mps': v - V_EGO}
+
+
+class Car:
+  def __init__(self):
+    self.policy = radar_mod.BoschALeadPolicy(xcp_assist=True)
+    self.policy.v_ego = V_EGO
+    self.policy.tracks = {}
+    self.now_ns = 10**12
+
+  def track(self, d=80.0, v=8.0, y=0.0, key=KEY, ident=XCP_NATIVE_TRACK_ID_BASE + KEY[0]):
+    t = radar_mod.Track(ident, v, KalmanParams(DT_MDL))
+    t.update(d, y, v - V_EGO, v, True, True)
+    t.xcp_active, t.xcp_slot_key = True, key
+    self.policy.tracks[ident] = t
+    return t
+
+  def run(self, cycles=1, one=None, path=STRAIGHT, targets=()):
+    self.policy._xcp_snapshot_now = {'targets': list(targets)}
+    for _ in range(cycles):
+      self.now_ns += CYCLE_NS
+      out = self.policy._xcp_lead_ahead(one or lead_one(), path, self.now_ns)
+    return out
+
+  def picked(self):
+    self.track()
+    assert self.run(radar_mod.XCP_AHEAD_MIN_FRAMES + 1) is not None
+    self.policy.tracks.clear()  # leadOne hides it
+    return self
+
+
+def test_needs_a_second_in_the_path():
+  car = Car()
+  car.track()
+  assert car.run(radar_mod.XCP_AHEAD_MIN_FRAMES) is None
+  out = car.run()
+  assert out['dRel'] == 80.0 and out['vLead'] == 8.0 and out['radar']
+
+
+@pytest.mark.parametrize('kw,one', [
+  ({'y': 1.3}, None),                                  # beside the path
+  ({'v': 2.0}, None),                                  # never seen moving: a sign, a bridge
+  ({'d': 55.0}, None),                                 # leadOne's own far reflection
+  ({'ident': 47}, None),                               # camera list
+  ({}, {'present': False}),                            # no car to be ahead of
+])
+def test_not_picked(kw, one):
+  car = Car()
+  car.track(**kw)
+  assert car.run(60, one=one) is None
+
+
+def test_it_may_stop_once_seen_moving():
+  car = Car()
+  t = car.track()
+  car.run(30)
+  t.update(60.0, 0.0, -V_EGO, 0.0, True, True)
+  assert car.run()['vLead'] == 0.0
+
+
+def test_a_new_radar_target_in_the_slot_starts_over():
+  car = Car()
+  t = car.track()
+  car.run(30)
+  t.xcp_slot_key = (KEY[0], 9)
+  car.policy.xcp_ahead = None
+  assert car.run() is None
+
+
+def test_nearest_of_two():
+  car = Car()
+  car.track()
+  car.track(d=95.0, key=(33, 1), ident=XCP_NATIVE_TRACK_ID_BASE + 33)
+  assert car.run(30)['dRel'] == 80.0
+
+
+def test_hidden_target_is_followed_off_the_path():
+  car = Car().picked()
+  out = car.run(20, path=TURNED, targets=[target(d=70.0, v=5.0, y=-3.9, stage='coasting')])
+  assert out['dRel'] == 70.0 and out['vLead'] == 5.0 and out['aLeadK'] == 0.0
+
+
+def test_ghost_is_not_followed_and_the_older_id_name_works():
+  hidden = target(d=70.0, stage='coasting')
+  hidden['radar_track_id'] = hidden.pop('rtid')
+  assert Car().picked().run(targets=[hidden])['dRel'] == 70.0
+  assert Car().picked().run(targets=[{**hidden, 'ghost': True}]) is None
+
+
+def test_hold_ends():
+  car = Car().picked()
+  hidden = [target(d=70.0, stage='coasting')]
+  cycles = int(radar_mod.XCP_AHEAD_HOLD_S * 1e9 / CYCLE_NS)
+  assert car.run(cycles, targets=hidden) is not None
+  assert car.run(1, targets=hidden) is None
+
+
+def test_a_missed_reading_does_not_drop_it():
+  car = Car().picked()
+  assert car.run(1) is None  # nothing is invented
+  assert car.run(1, targets=[target(d=79.0, stage='coasting')])['dRel'] == 79.0
+
+
+def test_measured_beside_the_car_is_released():
+  assert Car().picked().run(targets=[target(y=2.5)]) is None
+
+
+def test_leadone_past_it_is_released():
+  assert Car().picked().run(one=lead_one(85.0), targets=[target(stage='coasting')]) is None
+
+
+@pytest.mark.parametrize('kw,found', [({'d': 86.0}, True), ({'d': 95.0}, False), ({'v': 11.0}, False), ({'stage': 'coasting'}, False)])
+def test_refound_under_a_new_number(kw, found):
+  out = Car().picked().run(targets=[target(**{'d': 80.0, 'v': 8.0, 'key': (2, 5534), **kw})])
+  assert (out is not None) == found
+
+
+def test_leadone_lost_keeps_the_held_truck():
+  out = Car().picked().run(one={'present': False}, targets=[target(d=70.0, stage='coasting')])
+  assert out['dRel'] == 70.0
+
+
+@pytest.mark.parametrize('two,replaced', [
+  ({'present': False}, True),
+  ({'present': True, 'radar': True, 'radarTrackId': 41, 'dRel': 50.0, 'vLead': 0.0}, True),    # leadOne's track: radard drops it
+  ({'present': True, 'radar': False, 'radarTrackId': -1, 'dRel': 52.0, 'vLead': 14.0}, True),  # 91 m to stop, the truck 83
+  ({'present': True, 'radar': False, 'radarTrackId': -1, 'dRel': 52.0, 'vLead': 7.0}, False),  # 62 m: brakes first, stays
+])
+def test_second_lead_keeps_the_one_that_needs_braking_first(two, replaced):
+  car = Car().picked()
+  car.policy._xcp_snapshot_now = {'targets': [target(d=70.0, stage='coasting')]}
+  one = {**lead_one(), 'radar': True, 'radarTrackId': 41}
+  assert (car.policy._xcp_second_lead([one, two], STRAIGHT, car.now_ns + CYCLE_NS) is not two) == replaced
+
+
+def test_nothing_ahead_leaves_leadtwo_alone():
+  two = {'present': True, 'radar': False, 'dRel': 52.0, 'vLead': 14.0}
+  assert Car().policy._xcp_second_lead([lead_one(), two], STRAIGHT, 10**12) is two
