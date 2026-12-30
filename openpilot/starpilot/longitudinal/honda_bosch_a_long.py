@@ -96,6 +96,8 @@ EARLY_STOP_RELEASE_JERK = 2.0  # m/s^3
 # Fast build instead of the stock ramp. -1.9 because BoschALeadPolicy first publishes a harder lead brake as -1.95.
 EARLY_STOP_FAST_A_LEAD = -1.9  # m/s^2
 EARLY_STOP_FAST_NEED = 1.0  # m/s^2
+# Same, while the camera sees that lead but not braking: 000001e3 t=1753 (Civic, 28 m/s), a 0.4 s dip in the radar speed asked for -1.6 m/s^2 (replay).
+EARLY_STOP_CALM_NEED = 2.0  # m/s^2
 # The camera model often sees lead_one brake before aLeadK is that hard; when both agree on the lead, build at least this fast.
 EARLY_STOP_CAMERA_PROB = 0.9
 EARLY_STOP_CAMERA_X_OFFSET = 1.5  # m, camera to front bumper
@@ -212,13 +214,16 @@ def predicted_ttc(d_rel: float, v_ego: float, v_lead: float, a_lead: float) -> f
 
 
 def camera_lead_brake(lead, model_lead) -> float | None:
-  """The camera model's accel for `lead` when both see the same lead braking, else None."""
+  """The camera model's accel for `lead` when both see the same lead braking, 0.0 when it sees that lead but not braking, else None."""
   if model_lead is None or not _present(lead) or not len(model_lead.a) or not float(model_lead.prob) > EARLY_STOP_CAMERA_PROB:
     return None
   d_rel, a_cam = float(lead.dRel), float(model_lead.a[0])
-  same = abs(float(model_lead.x[0]) - EARLY_STOP_CAMERA_X_OFFSET - d_rel) < max(3.0, 0.15 * d_rel) and \
-    abs(float(model_lead.v[0]) - float(lead.vLead)) < 2.5
-  return a_cam if same and a_cam <= STOCK_FEEL_LEAD_STOP_A and float(lead.aLeadK) <= EARLY_STOP_CAMERA_A_LEAD_K else None
+  if not abs(float(model_lead.x[0]) - EARLY_STOP_CAMERA_X_OFFSET - d_rel) < max(3.0, 0.15 * d_rel):
+    return None
+  if a_cam > EARLY_STOP_CAMERA_A_LEAD_K:
+    return 0.0
+  braking = a_cam <= STOCK_FEEL_LEAD_STOP_A and float(lead.aLeadK) <= EARLY_STOP_CAMERA_A_LEAD_K
+  return a_cam if braking and abs(float(model_lead.v[0]) - float(lead.vLead)) < 2.5 else None
 
 
 def early_stop_need(leads, v_ego: float, headway: float = EARLY_STOP_HEADWAY_S, model_lead=None) -> tuple[float, float]:
@@ -229,7 +234,8 @@ def early_stop_need(leads, v_ego: float, headway: float = EARLY_STOP_HEADWAY_S, 
   for i, lead in enumerate(leads):
     if not _present(lead) or float(lead.dRel) > headway * max(float(v_ego), 3.0):
       continue
-    camera = i == 0 and a_cam is not None
+    camera = i == 0 and bool(a_cam)
+    fast_need = EARLY_STOP_CALM_NEED if i == 0 and a_cam == 0.0 else EARLY_STOP_FAST_NEED
     a_lead, v_lead = float(lead.aLeadK), max(float(lead.vLead), 0.0)
     if camera:
       a_lead = min(a_lead, a_cam)
@@ -241,7 +247,7 @@ def early_stop_need(leads, v_ego: float, headway: float = EARLY_STOP_HEADWAY_S, 
     lead_need = float(v_ego) ** 2 / (2.0 * room)
     if lead_need > need:
       need = lead_need
-      jerk = STOCK_FEEL_JERK_OUTSIDE if float(lead.aLeadK) <= EARLY_STOP_FAST_A_LEAD and lead_need >= EARLY_STOP_FAST_NEED else \
+      jerk = STOCK_FEEL_JERK_OUTSIDE if float(lead.aLeadK) <= EARLY_STOP_FAST_A_LEAD and lead_need >= fast_need else \
         float(np.interp(predicted_ttc(d_rel, v_ego, v_lead, a_lead), STOCK_FEEL_JERK_BP, STOCK_FEEL_JERK_V))
       if camera:
         jerk = max(jerk, EARLY_STOP_CAMERA_JERK)
@@ -631,7 +637,7 @@ class HondaBoschALongEnhancement:
       a_cam = camera_lead_brake(lead, model_lead)
       if near or v_lead >= v_ego:
         self.far_room = None
-      elif (a_cam is not None and a_lead <= EARLY_STOP_FAST_A_LEAD and v_ego >= EARLY_STOP_FAR_MIN_SPEED
+      elif (a_cam and a_lead <= EARLY_STOP_FAST_A_LEAD and v_ego >= EARLY_STOP_FAR_MIN_SPEED
             and d_rel <= EARLY_STOP_FAR_HEADWAY_S * v_ego):
         self.far_room = d_rel + v_lead**2 / -(a_lead + a_cam) - STOCK_FEEL_LEAD_STOP_GAP
         self.far_t = EARLY_STOP_FAR_HOLD_S

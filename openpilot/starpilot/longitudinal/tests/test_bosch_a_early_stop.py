@@ -117,6 +117,25 @@ def test_camera_never_slows_the_fast_build():
   assert shape(make(), lead(12.0, -2.5), 0.0, model_lead=camera()) == pytest.approx(-FAST_STEP)
 
 
+@pytest.mark.parametrize("d, cam, fast", (
+  (12.0, camera(a=0.0), False),                 # the camera sees that lead keep its speed: a radar speed dip
+  (12.0, camera(v=V_EGO + 4.0, a=0.0), False),  # also when the dip makes the two speeds disagree
+  (8.0, camera(x=9.5, a=0.0), True),            # too little room to wait for the camera
+  (12.0, camera(a=-0.8), True),                 # the camera sees some braking
+  (12.0, camera(v=V_EGO - 4.0), True),          # hard braking, another speed
+  (12.0, camera(x=25.0, a=0.0), True),          # another car
+  (12.0, camera(prob=0.8, a=0.0), True),
+  (12.0, None, True),
+))
+def test_fast_build_waits_only_while_the_camera_sees_the_lead_not_braking(d, cam, fast):
+  out = shape(make(), lead(d, -2.5), 0.0, model_lead=cam)
+  assert out == pytest.approx(-FAST_STEP) if fast else -CAMERA_STEP < out < 0.0
+
+
+def test_a_calm_camera_lead_never_slows_the_build_for_the_second_lead():
+  assert early_stop_need((lead(12.0, 0.0), lead(12.0, -2.5)), V_EGO, model_lead=camera(a=0.0))[1] == hbl.STOCK_FEEL_JERK_OUTSIDE
+
+
 FAR_V = 19.0
 FAR_LEAD = SimpleNamespace(present=True, dRel=90.0, vRel=-5.0, aLeadK=-2.2, vLead=14.0)
 FAR_CAM = camera(x=91.5, v=14.0, a=-1.1)
@@ -153,6 +172,7 @@ def test_far_memory_lasts_three_seconds():
   ({"aLeadK": -1.5}, FAR_CAM, FAR_V),
   ({}, None, FAR_V),
   ({}, camera(x=91.5, v=14.0, a=-0.6), FAR_V),
+  ({}, camera(x=91.5, v=14.0, a=0.0), FAR_V),
   ({"dRel": 110.0}, camera(x=111.5, v=14.0, a=-1.1), FAR_V),
   ({"dRel": 40.0, "vLead": 6.0}, camera(x=41.5, v=6.0, a=-1.1), 9.0),
 ))
