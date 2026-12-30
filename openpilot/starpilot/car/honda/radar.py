@@ -236,7 +236,8 @@ XCP_LOWSPEED_PROB_MIN = 0.5
 #     it), publish min(XCP, max(vision, camera list)). Only dRel is bounded, and only nearer (D-041/D-042); vRel stays XCP Doppler. Side
 #     effect: the nearer dRel can move a radar/camera handoff by a few frames, and the lead's speed, accel and yRel switch with it.
 #     Requiring the camera list to disagree with XCP too was tried and dropped: many bad stretches are native XCP tracks with no list
-#     point. Replay, 6 routes, share of radar-lead frames > 3 m and > 20 % past the camera: 7.0 % before, 4.8 % with that, 0.5 % without.
+#     point. Replay, 8 routes, share of radar-lead frames > 3 m and > 20 % past the camera: 4.2 % without this, 1.4 % with only the half below
+#     XCP_FAR_BOUND_MAX_D, 0.3 % with both (redone 2026-12-30 with a replay that keeps coasting XCP targets, as the car does).
 XCP_FAR_BOUND: bool = True
 XCP_FAR_BOUND_STEP_M = 1.5   # the bound itself stepping nearer by more than this (list point lost, track change) restarts the blend
 XCP_FAR_BOUND_PROB = 0.9

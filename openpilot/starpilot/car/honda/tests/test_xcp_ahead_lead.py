@@ -159,3 +159,9 @@ def test_second_lead_keeps_the_one_that_needs_braking_first(two, replaced):
 def test_nothing_ahead_leaves_leadtwo_alone():
   two = {'present': True, 'radar': False, 'dRel': 52.0, 'vLead': 14.0}
   assert Car().policy._xcp_second_lead([lead_one(), two], STRAIGHT, 10**12) is two
+
+
+def test_refound_skips_a_nearer_match_in_the_next_lane():
+  car = Car().picked()
+  out = car.run(targets=[target(d=81.0, y=3.5, key=(7, 1)), target(d=84.0, key=(9, 2))])
+  assert out is not None and out['dRel'] == 84.0

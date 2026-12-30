@@ -291,7 +291,7 @@ def stock_feel_lead_sets(lead_one, lead_two):
   """The leads the law is judged on; also leadOne alone while it brakes, so that a far second lead closing slowly never softens
   the braking for leadOne (replay: drive 35 t=1174, 0.98 -> 0.26 m/s^2 for 0.4 s before a hard stop)."""
   both = (lead_one, lead_two)
-  return (both, (lead_one,)) if _present(lead_one) and float(lead_one.aLeadK) <= STOCK_FEEL_LEAD_STOP_A else (both,)
+  return (both, (lead_one,)) if _present(lead_one) and float(lead_one.aLeadK) <= STOCK_FEEL_LEAD_STOP_A / 2.0 else (both,)
 
 
 def stock_feel_cap(leads, prev: float, target: float, dt: float, v_ego: float = 0.0) -> float:
@@ -678,7 +678,8 @@ class HondaBoschALongEnhancement:
       if not self.emergency:
         out = min(stock_feel_cap(s, law_prev, target, self.dt, v_ego) for s in stock_feel_lead_sets(lead_one, lead_two))
       self.law_recent = self.law_t > 0.0  # read by step() for the build rate this cycle
-      self.law_t = release.STOCK_FEEL_EXIT_HOLD_S if stock_feel_law_active(leads, self.emergency) else max(0.0, self.law_t - self.dt)
+      law_leads = (lead_one,) if _present(lead_one) else leads  # a second lead must not start leadOne's soft exit
+      self.law_t = release.STOCK_FEEL_EXIT_HOLD_S if stock_feel_law_active(law_leads, self.emergency) else max(0.0, self.law_t - self.dt)
     if floor:
       out = self.need_floor(lead_one=lead_one, lead_two=lead_two, target=out, v_ego=v_ego, reset_state=reset_state)
     self.lead_prev = float(out)  # the law's own state stays pre-TTC-floor, so the floor never feeds back into the cap

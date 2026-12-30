@@ -261,15 +261,18 @@ class LeadPolicyMixin:
     def slot_key(t):
       return t.get('slot'), t.get('rtid', t.get('radar_track_id'))
 
+    def gone(t):  # measured beside our lane, or leadOne is already past it
+      return (lead_one.get('present', False) and t['dRel_m'] < lead_one['dRel'] or
+              t['stage'] == 'measured' and abs(t['yRel_m']) > R.XCP_AHEAD_PATH_STAY_M + 0.4)
+
     targets = [t for t in (self._xcp_snapshot_now or {}).get('targets') or () if not t.get('ghost', False)]
     target = next((t for t in targets if slot_key(t) == key), None)
     if target is None:  # the radar renumbers a target it lost and found again
-      target = min((t for t in targets if t['stage'] == 'measured' and abs(t['dRel_m'] - held['dRel']) < R.XCP_AHEAD_REFOUND_D_M and
+      target = min((t for t in targets if t['stage'] == 'measured' and not gone(t) and abs(t['dRel_m'] - held['dRel']) < R.XCP_AHEAD_REFOUND_D_M and
                     abs(t['vRel_mps'] - held['vRel']) < R.XCP_AHEAD_REFOUND_V_MPS), key=lambda t: abs(t['dRel_m'] - held['dRel']), default=None)
     if target is None:
       return None  # not read this cycle; it may come back within the hold
-    if (lead_one.get('present', False) and target['dRel_m'] < lead_one['dRel'] or
-        target['stage'] == 'measured' and abs(target['yRel_m']) > R.XCP_AHEAD_PATH_STAY_M + 0.4):
+    if gone(target):
       self.xcp_ahead = None
       return None
     v_lead = max(0.0, target['vRel_mps'] + self.v_ego)

@@ -237,3 +237,20 @@ def test_a_far_second_lead_stays_gentle_when_leadone_is_not_braking():
   capped, rate = after_law(lead(25.0, 0.0), FAR_CLOSING)
   assert capped > -2.0
   assert rate > -0.1 - FAST_STEP
+
+
+def test_a_far_second_lead_does_not_start_the_soft_exit_for_leadone():
+  enh = make()
+  for _ in range(3):
+    shape(enh, lead(25.0, 0.0), None, target=-0.1, lead_two=FAR_CLOSING)
+  assert not enh.law_recent
+  out = enh.step(lead_one=lead(25.0, -0.6), lead_two=FAR_CLOSING, prev=-0.1, target=-2.0, v_ego=V_EGO, stopping=False,
+                 standstill=False, reset_state=False, fcw=False)
+  assert out == pytest.approx(-0.1 - FAST_STEP)
+
+
+def test_a_second_lead_alone_still_gets_the_soft_exit():
+  enh = make()
+  for _ in range(3):
+    shape(enh, NONE, None, target=-0.1, lead_two=FAR_CLOSING)
+  assert enh.law_recent
