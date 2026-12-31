@@ -236,7 +236,8 @@ XCP_LOWSPEED_PROB_MIN = 0.5
 #     it), publish min(XCP, max(vision, camera list)). Only dRel is bounded, and only nearer (D-041/D-042); vRel stays XCP Doppler. Side
 #     effect: the nearer dRel can move a radar/camera handoff by a few frames, and the lead's speed, accel and yRel switch with it.
 #     Requiring the camera list to disagree with XCP too was tried and dropped: many bad stretches are native XCP tracks with no list
-#     point. Replay, 6 routes, share of radar-lead frames > 3 m and > 20 % past the camera: 7.0 % before, 4.8 % with that, 0.5 % without.
+#     point. Replay, 8 routes, share of radar-lead frames > 3 m and > 20 % past the camera: 4.2 % without this, 1.4 % with only the half below
+#     XCP_FAR_BOUND_MAX_D, 0.3 % with both (redone 2026-12-30 with a replay that keeps coasting XCP targets, as the car does).
 XCP_FAR_BOUND: bool = True
 XCP_FAR_BOUND_STEP_M = 1.5   # the bound itself stepping nearer by more than this (list point lost, track change) restarts the blend
 XCP_FAR_BOUND_PROB = 0.9
@@ -244,6 +245,36 @@ XCP_FAR_BOUND_MAX_D = 30.0   # m
 XCP_FAR_BOUND_ABS_M = 3.0
 XCP_FAR_BOUND_FRAC = 0.15
 XCP_FAR_BOUND_DY_M = 1.0
+#   XCP_AHEAD_LEAD (replay only): the car ahead of leadOne, as leadTwo, from native XCP tracks only (never the camera list). Route
+#     0000002c--e09198157b t=1421-1431 (CR-V): leadOne turned left while XCP already tracked a truck stopping beyond it (118 m, 12.8 m/s); vision
+#     and the camera list first separated the truck at 1431 (45 m, 5 m/s). XCP only coasted it from 1426.7, hidden by leadOne, and renumbered it at
+#     1430, so a picked target is followed by its radar slot off the path. Closed loop: contact at 2.0 m/s before, stops with 2.0 m left with
+#     this. leadOne is never touched, and a leadTwo that needs braking first stays.
+XCP_AHEAD_LEAD: bool = True
+XCP_AHEAD_MIN_FRAMES = 20      # radard cycles in the path
+XCP_AHEAD_MIN_SPEED = 3.0      # m/s, to enter only: it was seen moving, so it is not a sign or bridge
+XCP_AHEAD_PATH_ENTER_M = 1.0
+XCP_AHEAD_PATH_STAY_M = 1.6    # the truck read up to 1.4 m off the path at 100 m
+XCP_AHEAD_MIN_GAP_M = 6.0      # past leadOne, so its own far reflection (5-7 m, see XCP_FAR_BOUND) is not a second car
+XCP_AHEAD_HOLD_S = 4.0         # after the last in-path pick; the truck was hidden for 3 s
+XCP_AHEAD_REFOUND_D_M = 10.0   # the truck came back 6 m and 1.3 m/s off
+XCP_AHEAD_REFOUND_V_MPS = 2.0
+#     The radar also gives a slot, id unchanged, to another object: 000001f9 t=511.5 and 000001f5 t=703.6 (Civic) went from a car at 16 and 21 m/s to
+#     a parked one in one cycle and braked to -2.2 and -1.9 m/s^2 for nothing (replay). A car hidden for 1.5 s while braking may come back 5 m/s off.
+XCP_AHEAD_SAME_SLOT_V_MPS = 5.0
+#     A leadOne that stays in the lane, does not brake and would reach a car standing off the path within XCP_AHEAD_PASSING_S is driving past it:
+#     000001d8 t=1071 (Civic), a car moving out to the left was braked for at -2.0 m/s^2 until leadOne was level with it (replay). A car still on
+#     the path is kept, leadOne may just not have seen it. On 2c t=1430 leadOne was 0.6 m aside 4.7 s before the truck. At 4.5 s this drops a
+#     stopped car on 35 t=979.
+XCP_AHEAD_PASSING_S = 3.5
+XCP_AHEAD_PASSING_OFF_M = 0.5  # leadOne nearer than this to straight ahead, the other car farther than this from the path
+XCP_AHEAD_PASSING_A = -0.5     # m/s^2
+#     The model path bends after a leadOne that turns off, so a car it hid the whole time is straight ahead but off the path (2.4-4.8 m at
+#     60-70 m on that drive). It is also judged on the path from XCP_AHEAD_OLD_PATH_S ago, which still follows a curve; plain "straight ahead"
+#     braked for a next-lane car on a curve. Same drive with the truck hidden until leadOne is 0.4-1.1 m aside (synthetic): contact at 2.0 m/s
+#     without this, stops 0.3-0.6 m short with it, also when revealed 0.5 s later (contact at 1.0 m/s with 2 s instead of 3 s).
+XCP_AHEAD_OLD_PATH_S = 3.0
+XCP_AHEAD_OLD_PATH_FRAMES = 5  # radard cycles, on the old path only; with this on the new path too, 2c t=735 braked for nothing
 #   Lead-stability combo (replay evidence only, all default True; each independent and can be set False for the prior behaviour;
 #   replay --fix combo turns them all on together with the guard).
 #   None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source
@@ -753,6 +784,9 @@ class Track:
     self.xcp_dv_onset_ns = 0   # when the bank first read > XCP_ASSIST_MAX_DV_MPS more closing than the locked XCP (0 = not now)
     self.xcp_coast_since_ns = 0  # Anchor-only: mono_ns when an active locked slot entered coasting (0 = not coasting)
     self.xcp_kin_sig: Any = None
+    self.xcp_path_key: Any = None  # XCP slot key that xcp_path_frames counts for
+    self.xcp_path_frames = 0
+    self.xcp_path_v = 0.0  # vLead at the last cycle
     self.xcp_v_lead: float = float(v_lead)
     self.xcp_hold_vlead: float = float(v_lead)   # R3: the radar ground speed held after pairing loss
     self.xcp_hold_d: float = 0.0                 # Anchor-only: kinematic dRel held after pairing loss
@@ -1566,6 +1600,8 @@ class BoschALeadPolicy(LeadPolicyMixin):
     self._alead_xcp_state: list[tuple[int, Any, float] | None] = [None, None]  # per lead slot: (track id, xcp slot key, last value)
     self._alead_xcp_gate: list[dict[str, Any] | None] = [None, None]  # per lead slot: {'key', 'dev', 'ok', 'bad'} (cycle counts)
     self._xcp_snapshot_now: dict[str, Any] | None = None
+    self.xcp_ahead: tuple[Any, int, dict[str, Any]] | None = None  # _xcp_lead_ahead: radar key, ns of the last in-path pick, lead
+    self.xcp_ahead_paths: deque = deque()  # _old_path: (ns, model path, m driven up to then)
     self.xcp_range = XcpRangeAuthority()
     # R4: shadow witness/slow-bound that always see the raw camera lead, so an unpaired track can
     # publish exactly the assist-off value (their state kept warm through the paired stretches).
@@ -2219,6 +2255,8 @@ class BoschALeadPolicy(LeadPolicyMixin):
       # the Bosch hold may only remember the PUBLISHED leadOne (after every stage), from the last cycle
       self._last_published_lead_one = output[0]
       self._last_published_lead_one_ns = now_ns
+    if self.xcp_assist and XCP_LEAD_POLICY and XCP_ANCHOR_ONLY and XCP_AHEAD_LEAD:
+      output[1] = self._xcp_second_lead(output, sm['modelV2'].position, now_ns)
     return output
 
 

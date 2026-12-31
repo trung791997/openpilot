@@ -39,6 +39,8 @@ brakes harder than the planner would without this module. Replay and limited roa
 HumanFollowing and HumanAcceleration are separate modules (human_following.py, human_acceleration.py) because they
 also run with the radar off (vision-only).
 """
+import math
+
 import numpy as np
 
 from openpilot.common.realtime import DT_MDL
@@ -86,6 +88,25 @@ STOCK_FEEL_EMERGENCY_NEED = 2.0  # m/s^2
 # The aLeadK path only latches when the worst TTC is at most this (openpilot-radar STATUS 258, 6db22115e8): 3a3
 # 17:28.35 aLeadK -2.09 at TTC 21.7 s latched and stayed on through a separate build 15 s later that ran to -3.03.
 STOCK_FEEL_EMERGENCY_A_LEAD_MAX_TTC = 10.0  # s
+# Early stop floor: brake for a close lead's own braking before the gap starts to close.
+EARLY_STOP_HEADWAY_S = 3.0
+EARLY_STOP_HOLD_HEADWAY_S = 4.0  # once braking, so the gap it opens doesn't end it
+EARLY_STOP_MIN_NEED = 0.5  # m/s^2
+EARLY_STOP_RELEASE_JERK = 2.0  # m/s^3
+# Fast build instead of the stock ramp. -1.9 because BoschALeadPolicy first publishes a harder lead brake as -1.95.
+EARLY_STOP_FAST_A_LEAD = -1.9  # m/s^2
+EARLY_STOP_FAST_NEED = 1.0  # m/s^2
+# Same, while the camera sees that lead but not braking: 000001e3 t=1753 (Civic, 28 m/s), a 0.4 s dip in the radar speed asked for -1.6 m/s^2 (replay).
+EARLY_STOP_CALM_NEED = 2.0  # m/s^2
+# The camera model often sees lead_one brake before aLeadK is that hard; when both agree on the lead, build at least this fast.
+EARLY_STOP_CAMERA_PROB = 0.9
+EARLY_STOP_CAMERA_X_OFFSET = 1.5  # m, camera to front bumper
+EARLY_STOP_CAMERA_A_LEAD_K = -0.5  # m/s^2
+EARLY_STOP_CAMERA_JERK = 3.0  # m/s^3
+EARLY_STOP_FAR_HEADWAY_S = 5.5  # radar and camera both see hard braking: remember where that lead will stop
+EARLY_STOP_FAR_MIN_SPEED = 10.0
+EARLY_STOP_FAR_HOLD_S = 3.0
+EARLY_STOP_FAR_JERK = 1.0
 
 
 # ---- Switch: newborn lead aLeadK bound (D-080) -------------------------------------------------------------------------
@@ -182,6 +203,57 @@ def lead_stop_need(leads, v_ego: float, max_t: float = 0.0) -> float:
   return need
 
 
+def predicted_ttc(d_rel: float, v_ego: float, v_lead: float, a_lead: float) -> float:
+  """Time to contact (s) at constant ego speed if the lead keeps braking at a_lead (< 0) until it stops."""
+  decel = -a_lead
+  stop_d = d_rel + v_lead * v_lead / (2.0 * decel)
+  if v_ego * v_lead / decel > stop_d:
+    closing = v_ego - v_lead
+    return (math.sqrt(closing * closing + 2.0 * decel * d_rel) - closing) / decel
+  return stop_d / max(v_ego, 0.1)
+
+
+def camera_lead_brake(lead, model_lead) -> float | None:
+  """The camera model's accel for `lead` when both see the same lead braking, 0.0 when it sees that lead but not braking, else None."""
+  if model_lead is None or not _present(lead) or not len(model_lead.a) or not float(model_lead.prob) > EARLY_STOP_CAMERA_PROB:
+    return None
+  d_rel, a_cam = float(lead.dRel), float(model_lead.a[0])
+  if not abs(float(model_lead.x[0]) - EARLY_STOP_CAMERA_X_OFFSET - d_rel) < max(3.0, 0.15 * d_rel):
+    return None
+  if a_cam > EARLY_STOP_CAMERA_A_LEAD_K:
+    return 0.0
+  braking = a_cam <= STOCK_FEEL_LEAD_STOP_A and float(lead.aLeadK) <= EARLY_STOP_CAMERA_A_LEAD_K
+  return a_cam if braking and abs(float(model_lead.v[0]) - float(lead.vLead)) < 2.5 else None
+
+
+def early_stop_need(leads, v_ego: float, headway: float = EARLY_STOP_HEADWAY_S, model_lead=None) -> tuple[float, float]:
+  """Decel (m/s^2, >= 0) to stop behind the worst braking lead within `headway` (s), closing or not, and its build rate
+  (m/s^3)."""
+  need, jerk = 0.0, 0.0
+  a_cam = camera_lead_brake(leads[0], model_lead)
+  for i, lead in enumerate(leads):
+    if not _present(lead) or float(lead.dRel) > headway * max(float(v_ego), 3.0):
+      continue
+    camera = i == 0 and bool(a_cam)
+    fast_need = EARLY_STOP_CALM_NEED if i == 0 and a_cam == 0.0 else EARLY_STOP_FAST_NEED
+    a_lead, v_lead = float(lead.aLeadK), max(float(lead.vLead), 0.0)
+    if camera:
+      a_lead = min(a_lead, a_cam)
+    if not a_lead <= STOCK_FEEL_LEAD_STOP_A or v_lead > STOCK_FEEL_LEAD_STOP_MAX_T * -a_lead:
+      continue
+    d_rel = max(float(lead.dRel), 0.0)
+    stop_d = d_rel + v_lead * v_lead / (2.0 * -a_lead)
+    room = max(stop_d - STOCK_FEEL_LEAD_STOP_GAP, stop_d / 2.0, 0.5)  # half: inside the gap, ease to a stop in the space left
+    lead_need = float(v_ego) ** 2 / (2.0 * room)
+    if lead_need > need:
+      need = lead_need
+      jerk = STOCK_FEEL_JERK_OUTSIDE if float(lead.aLeadK) <= EARLY_STOP_FAST_A_LEAD and lead_need >= fast_need else \
+        float(np.interp(predicted_ttc(d_rel, v_ego, v_lead, a_lead), STOCK_FEEL_JERK_BP, STOCK_FEEL_JERK_V))
+      if camera:
+        jerk = max(jerk, EARLY_STOP_CAMERA_JERK)
+  return min(need, 3.5), jerk
+
+
 def stock_feel_emergency(leads, v_ego: float, active: bool) -> bool:
   """Latch: True while a lead is closing once a closing lead brakes at STOCK_FEEL_EMERGENCY_A_LEAD or harder, or stopping
   behind a braking lead needs at least STOCK_FEEL_EMERGENCY_NEED and more than the table's depth."""
@@ -219,6 +291,13 @@ def stock_feel_depth(leads, ttc: float, v_ego: float) -> float:
   if d_near <= STOCK_FEEL_FAR_GAP_S * max(float(v_ego), 0.0):
     depth_v = STOCK_FEEL_DEPTH_V[:-1] + [STOCK_FEEL_FAR_DEPTH]
   return float(np.interp(ttc, STOCK_FEEL_DEPTH_BP, depth_v))
+
+
+def stock_feel_lead_sets(lead_one, lead_two):
+  """The leads the law is judged on; also leadOne alone while it brakes, so that a far second lead closing slowly never softens
+  the braking for leadOne (replay: drive 35 t=1174, 0.98 -> 0.26 m/s^2 for 0.4 s before a hard stop)."""
+  both = (lead_one, lead_two)
+  return (both, (lead_one,)) if _present(lead_one) and float(lead_one.aLeadK) <= STOCK_FEEL_LEAD_STOP_A / 2.0 else (both,)
 
 
 def stock_feel_cap(leads, prev: float, target: float, dt: float, v_ego: float = 0.0) -> float:
@@ -520,6 +599,9 @@ class HondaBoschALongEnhancement:
     """Lead-candidate path state: the law and its own previous output (NeedFloor resets in need_floor)."""
     self._reset_law()
     self.lead_prev = None
+    self.early_floor = math.inf  # inf: off
+    self.far_room = None
+    self.far_t = 0.0
 
   def _reset_law(self):
     self.emergency = False
@@ -545,14 +627,47 @@ class HondaBoschALongEnhancement:
       return float(target)
     return self._need_floor.step((lead_one, lead_two), v_ego, self.emergency, target)
 
+  def _far_stop_need(self, lead, v_ego: float, model_lead) -> float:
+    if self.far_room is not None:
+      self.far_room -= v_ego * self.dt
+      self.far_t -= self.dt
+    if _present(lead):
+      d_rel, a_lead, v_lead = float(lead.dRel), float(lead.aLeadK), max(float(lead.vLead), 0.0)
+      near = d_rel <= EARLY_STOP_HEADWAY_S * max(v_ego, 3.0)
+      a_cam = camera_lead_brake(lead, model_lead)
+      if near or v_lead >= v_ego:
+        self.far_room = None
+      elif (a_cam and a_lead <= EARLY_STOP_FAST_A_LEAD and v_ego >= EARLY_STOP_FAR_MIN_SPEED
+            and d_rel <= EARLY_STOP_FAR_HEADWAY_S * v_ego):
+        self.far_room = d_rel + v_lead**2 / -(a_lead + a_cam) - STOCK_FEEL_LEAD_STOP_GAP
+        self.far_t = EARLY_STOP_FAR_HOLD_S
+    if self.far_t <= 0.0:
+      self.far_room = None
+    return 0.0 if self.far_room is None else min(v_ego**2 / (2.0 * max(self.far_room, 0.5)), 3.5)
+
+  def _early_stop(self, leads, v_ego: float, prev: float, model_lead=None) -> float:
+    headway = EARLY_STOP_HOLD_HEADWAY_S if self.early_floor < 0.0 else EARLY_STOP_HEADWAY_S
+    need, jerk = early_stop_need(leads, v_ego, headway, model_lead)
+    far = self._far_stop_need(leads[0], v_ego, model_lead)
+    if far > need:
+      need, jerk = far, max(jerk, EARLY_STOP_FAR_JERK)
+    if need < EARLY_STOP_MIN_NEED:
+      self.early_floor += EARLY_STOP_RELEASE_JERK * self.dt
+    else:
+      # Last term: with the gas still on, ease it off; it was cut to 0 in one step (0000002c 27:19, +0.38 -> -0.04, replay).
+      # 5 m/s^3 because 3 added a contact in 700 synthetic stops.
+      self.early_floor = max(-need, min(prev, 0.0) - jerk * self.dt, prev - STOCK_FEEL_JERK_OUTSIDE * self.dt)
+    return self.early_floor
+
   def lead(self, *, lead_one, lead_two, target: float, v_ego: float, stopping: bool, standstill: bool,
            reset_state: bool, fcw: bool, floor: bool = True, ttc_floor: bool = True,
-           driver_override: bool = False) -> float:
+           driver_override: bool = False, prev: float | None = None, model_lead=None) -> float:
     """Shape the lead MPC candidate only (before min(candidates)): the Stock Brake Feel law from this method's own previous
     output (`lead_prev`, not the published target), then the need floor when `floor`. e2e and cruise braking never pass
     through it (d2 t1297.6 red-light let-off, 2026-11-15). `stopping` covers should-stop and force stop;
     upstream/planner.py passes floor=False (it never ran the need floor). `ttc_floor` gates the TTC brake floor on its own,
-    so the upstream planner gets it too; it is off while `driver_override` (gas or brake pressed), `fcw`, stopping or emergency."""
+    so the upstream planner gets it too; it is off while `driver_override` (gas or brake pressed), `fcw`, stopping or emergency.
+    `prev` (last published target) enables the early stop floor; `model_lead` is modelV2.leadsV3[0]."""
     target = float(target)
     if reset_state or standstill:
       self.reset_lead()
@@ -569,16 +684,22 @@ class HondaBoschALongEnhancement:
       law_prev = target if self.lead_prev is None else self.lead_prev
       self.emergency = stock_feel_emergency(leads, v_ego, self.emergency)
       if not self.emergency:
-        out = stock_feel_cap(leads, law_prev, target, self.dt, v_ego)
+        out = min(stock_feel_cap(s, law_prev, target, self.dt, v_ego) for s in stock_feel_lead_sets(lead_one, lead_two))
       self.law_recent = self.law_t > 0.0  # read by step() for the build rate this cycle
-      self.law_t = release.STOCK_FEEL_EXIT_HOLD_S if stock_feel_law_active(leads, self.emergency) else max(0.0, self.law_t - self.dt)
+      law_leads = (lead_one,) if _present(lead_one) else leads  # a second lead must not start leadOne's soft exit
+      self.law_t = release.STOCK_FEEL_EXIT_HOLD_S if stock_feel_law_active(law_leads, self.emergency) else max(0.0, self.law_t - self.dt)
     if floor:
       out = self.need_floor(lead_one=lead_one, lead_two=lead_two, target=out, v_ego=v_ego, reset_state=reset_state)
     self.lead_prev = float(out)  # the law's own state stays pre-TTC-floor, so the floor never feeds back into the cap
     if (ttc_floor and TTC_FLOOR_ENABLED and self.stock_feel and not self.emergency and not stopping and not driver_override
         and not fcw):
-      return ttc_floor_target(leads, out)
-    return self.lead_prev
+      out = ttc_floor_target(leads, out)
+    if prev is None or not self.stock_feel or stopping or driver_override:
+      self.early_floor = math.inf
+      self.far_room = None
+      return float(out)
+    early = self._early_stop(leads, v_ego, float(prev), model_lead)
+    return float(min(out, early))
 
   def step(self, *, lead_one, lead_two, prev: float, target: float, v_ego: float,
            stopping: bool, standstill: bool, reset_state: bool, fcw: bool, follow_s: float | None = None) -> float:
@@ -616,7 +737,7 @@ class HondaBoschALongEnhancement:
     if self.emergency:  # the law passes an emergency through; only the onset ramp may bind
       jerk = ONSET_JERK if self.onset_episode and not self.onset_free else None
     else:  # the law's build rate, on every brake (option 2, 2026-11-15); its depth cap is lead()'s
-      jerk = stock_feel_jerk(leads, v_ego, self.law_recent)
+      jerk = max(stock_feel_jerk(s, v_ego, self.law_recent) for s in stock_feel_lead_sets(lead_one, lead_two))
     return brake_onset_limited_target(prev, out, self.dt, jerk)
 
   def _coast_first(self, *, lead_one, lead_two, target: float, v_ego: float, follow_s: float, fcw: bool,

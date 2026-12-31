@@ -7,6 +7,7 @@ constant is read through R (radar.py binds it at the end of its import), so test
 from __future__ import annotations
 
 from collections import deque
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -222,6 +223,101 @@ class LeadPolicyMixin:
         frac = (target - x0) / (x1 - x0) if x1 > x0 else 0.0
         return -(float(y[i - 1]) * (1.0 - frac) + float(y[i]) * frac)
     return -float(y[-1])
+
+  def _old_path(self, position, now_ns: int):
+    """The model path from XCP_AHEAD_OLD_PATH_S ago seen from here, as a function like _path_left_at of dRel, else None. Call every cycle."""
+    paths = self.xcp_ahead_paths
+    if paths and not 0 < now_ns - paths[-1][0] < 0.5e9:
+      paths.clear()
+    driven = paths[-1][2] + self.v_ego * (now_ns - paths[-1][0]) * 1e-9 if paths else 0.0
+    paths.append((now_ns, SimpleNamespace(x=list(position.x), y=list(position.y)), driven))
+    while len(paths) > 1 and now_ns - paths[1][0] >= R.XCP_AHEAD_OLD_PATH_S * 1e9:
+      paths.popleft()
+    then_ns, old, driven_then = paths[0]
+    here = driven - driven_then - R.RADAR_TO_CAMERA  # our own place on the old path, as a dRel
+    if now_ns - then_ns < R.XCP_AHEAD_OLD_PATH_S * 1e9 or driven - driven_then < 5.0:
+      return None
+    left, behind, front = (self._path_left_at(old, here + d) for d in (0.0, -5.0, 5.0))
+    if left is None or behind is None or front is None:
+      return None
+
+    def left_at(d_rel: float) -> float | None:
+      ahead = d_rel + R.RADAR_TO_CAMERA
+      y = self._path_left_at(old, here + ahead)
+      return None if y is None else y - left - (front - behind) / 10.0 * ahead
+    return left_at
+
+  def _xcp_second_lead(self, output: list[dict[str, Any]], position, now_ns: int) -> dict[str, Any]:
+    """leadTwo, or the XCP car ahead of leadOne if that one needs braking first."""
+    one, two = output
+    ahead = self._xcp_lead_ahead(one, position, now_ns)
+    # radard drops a leadTwo on leadOne's own radar track, so that one counts as empty
+    empty = not two.get('present', False) or two.get('radar', False) and two['radarTrackId'] == one.get('radarTrackId')
+    if ahead is None or self._passing(one, ahead, position):
+      return two
+    if not empty and two['dRel'] + two['vLead'] ** 2 / 5.0 <= ahead['dRel'] + ahead['vLead'] ** 2 / 5.0:
+      return two
+    return ahead
+
+  def _passing(self, one: dict[str, Any], ahead: dict[str, Any], position) -> bool:
+    """leadOne is driving past a car that is moving out of our lane."""
+    path = self._path_left_at(position, ahead['dRel'])
+    return (path is not None and abs(ahead['yRel'] - path) > R.XCP_AHEAD_PASSING_OFF_M and
+            one.get('present', False) and one.get('radar', False) and abs(one['yRel']) < R.XCP_AHEAD_PASSING_OFF_M and
+            one['aLeadK'] > R.XCP_AHEAD_PASSING_A and ahead['dRel'] - one['dRel'] < R.XCP_AHEAD_PASSING_S * (one['vLead'] - ahead['vLead']))
+
+  def _xcp_lead_ahead(self, lead_one: dict[str, Any], position, now_ns: int) -> dict[str, Any] | None:
+    """The nearest native XCP car ahead of leadOne that has stayed in the model path, now or a moment ago, else None. Call every cycle.
+    leadOne hides it as it turns off, so for XCP_AHEAD_HOLD_S after its last pick the same radar target is followed off the path."""
+    found = None
+    old_path = self._old_path(position, now_ns)
+    for ident, track in self.tracks.items():
+      if ident < XCP_NATIVE_TRACK_ID_BASE:
+        continue
+      if track.xcp_active and (track.xcp_slot_key != track.xcp_path_key or abs(track.vLead - track.xcp_path_v) >= R.XCP_AHEAD_SAME_SLOT_V_MPS):
+        track.xcp_path_key, track.xcp_path_frames = track.xcp_slot_key, 0
+      track.xcp_path_v = track.vLead
+      known = track.xcp_path_frames >= R.XCP_AHEAD_MIN_FRAMES
+      limit = R.XCP_AHEAD_PATH_STAY_M if known else R.XCP_AHEAD_PATH_ENTER_M
+      path = self._path_left_at(position, track.dRel)
+      in_path = path is not None and abs(track.yRel - path) < limit
+      path = old_path(track.dRel) if old_path is not None and not in_path else None
+      in_old_path = path is not None and abs(track.yRel - path) < limit
+      if not (in_path or in_old_path) or not (known or track.vLead >= R.XCP_AHEAD_MIN_SPEED):
+        track.xcp_path_frames = 0
+        continue
+      track.xcp_path_frames += 1
+      ready = known or in_old_path and track.xcp_path_frames > R.XCP_AHEAD_OLD_PATH_FRAMES
+      if (ready and lead_one.get('present', False) and track.dRel > lead_one['dRel'] + R.XCP_AHEAD_MIN_GAP_M and
+          (found is None or track.dRel < found.dRel)):
+        found = track
+    if found is not None:
+      self.xcp_ahead = (found.xcp_path_key, now_ns, found.get_RadarState())
+      return self.xcp_ahead[2]
+    if self.xcp_ahead is None or now_ns - self.xcp_ahead[1] > R.XCP_AHEAD_HOLD_S * 1e9:
+      return None
+    key, picked_ns, held = self.xcp_ahead
+    def slot_key(t):
+      return t.get('slot'), t.get('rtid', t.get('radar_track_id'))
+
+    def gone(t):  # measured beside our lane, or leadOne is already past it
+      return (lead_one.get('present', False) and t['dRel_m'] < lead_one['dRel'] or
+              t['stage'] == 'measured' and abs(t['yRel_m']) > R.XCP_AHEAD_PATH_STAY_M + 0.4)
+
+    targets = [t for t in (self._xcp_snapshot_now or {}).get('targets') or () if not t.get('ghost', False)]
+    target = next((t for t in targets if slot_key(t) == key and abs(t['vRel_mps'] - held['vRel']) < R.XCP_AHEAD_SAME_SLOT_V_MPS), None)
+    if target is None:  # the radar renumbers a target it lost and found again
+      target = min((t for t in targets if t['stage'] == 'measured' and not gone(t) and abs(t['dRel_m'] - held['dRel']) < R.XCP_AHEAD_REFOUND_D_M and
+                    abs(t['vRel_mps'] - held['vRel']) < R.XCP_AHEAD_REFOUND_V_MPS), key=lambda t: abs(t['dRel_m'] - held['dRel']), default=None)
+    if target is None:
+      return None  # not read this cycle; it may come back within the hold
+    if gone(target):
+      self.xcp_ahead = None
+      return None
+    v_lead = max(0.0, target['vRel_mps'] + self.v_ego)
+    held = {**held, 'dRel': target['dRel_m'], 'vRel': v_lead - self.v_ego, 'vLead': v_lead, 'vLeadK': v_lead, 'aLeadK': 0.0}
+    self.xcp_ahead = (slot_key(target), picked_ns, held)
+    return held
 
   def _apply_lead_hold(self, sm, radar, output: list[dict[str, Any]], now_ns: int, gate_rejected: frozenset[int] = frozenset()) -> None:
     """Bosch leadOne rules (assist switch on), evaluated before the later stages (post-standstill filter,

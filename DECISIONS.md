@@ -194,3 +194,9 @@ Evidence: static, from this car's own A150 flash dump. Startup sets r13 to 0x400
 Effect on old logs: every aeb_probe value logged before this change came from unrelated memory (always F801FC, 0, 0) and says nothing about AEB. aeb_raw is now 10 bytes instead of 9.
 Unknown: what state values 1, 2 and 3 mean, and whether the radar runs its AEB logic while it is silenced.
 Revisit if: a drive shows the same constant values, or a real AEB event is logged.
+
+## C-033: Bosch-A brakes earlier; the car ahead of the lead is published as leadTwo (2026-12-31)
+Decision: take the 12 late-braking commits tuned on a CR-V 5G: brake build starts sooner for a hard-braking lead, 0.25 s actuator delay, softer final stop, gas eased off before the brake, second XCP lead with guards for reused slots and for cars leaving the lane, relaxed follow gap 1.75 s.
+Evidence: closed-loop replay only, not driven. This Civic, 11 drives, 303 engaged minutes, 142 planned brakings: -1 m/s2 reached 0.34 s sooner, smallest gap +0.68 m on average, contacts 0 before and after, peaks past -3 went from 5 to 4.
+Cost: brake steps over 3.2 m/s3 went from 78 to 108, median build jerk from -0.84 to -1.01 m/s3.
+Revisit if: the brake onset feels abrupt on the road, or the car brakes for a car that is not in the lane.
