@@ -200,3 +200,8 @@ Decision: take the 12 late-braking commits tuned on a CR-V 5G: brake build start
 Evidence: closed-loop replay only, not driven. This Civic, 11 drives, 303 engaged minutes, 142 planned brakings: -1 m/s2 reached 0.34 s sooner, smallest gap +0.68 m on average, contacts 0 before and after, peaks past -3 went from 5 to 4.
 Cost: brake steps over 3.2 m/s3 went from 78 to 108, median build jerk from -0.84 to -1.01 m/s3.
 Revisit if: the brake onset feels abrupt on the road, or the car brakes for a car that is not in the lane.
+
+## C-034: A cut-in keeps the second lead slot (2026-12-31)
+Decision: a leadTwo more than 3 m nearer than leadOne stays leadTwo; the car ahead of leadOne no longer replaces it. The hidden car ahead is not published while the cut-in is there.
+Evidence: synthetic cases at 35 and 60 mph lost the cut-in before and keep it now. 3 m: about 99% of vision leadTwos nearer than leadOne in 17 replayed drives are within 2 m of it, which is leadOne read twice. Radar replay of the same drives changes leadTwo in 2 cycles and leadOne in none, so no recorded drive exercises a real cut-in. Not driven.
+Revisit if: a cut-in is still missed; the reported misses at very slow speed are not explained by this.

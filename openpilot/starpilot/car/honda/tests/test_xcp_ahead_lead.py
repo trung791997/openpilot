@@ -167,6 +167,31 @@ def test_second_lead_keeps_the_one_that_needs_braking_first(two, replaced):
   assert (car.policy._xcp_second_lead([one, two], STRAIGHT, car.now_ns + CYCLE_NS) is not two) == replaced
 
 
+@pytest.mark.parametrize('one,two,replaced', [
+  ({**lead_one(), 'radar': True, 'radarTrackId': 41}, {'present': True, 'radar': False, 'radarTrackId': -1, 'dRel': 20.0, 'vLead': 26.0}, False),
+  ({**lead_one(), 'radar': True, 'radarTrackId': 41}, {'present': True, 'radar': True, 'radarTrackId': 7, 'dRel': 20.0, 'vLead': 26.0}, False),
+  ({**lead_one(), 'radar': True, 'radarTrackId': 41}, {'present': True, 'radar': False, 'radarTrackId': -1, 'dRel': 49.0, 'vLead': 14.0}, True),
+  ({**lead_one(), 'radar': True, 'radarTrackId': 41}, {'present': True, 'radar': True, 'radarTrackId': 41, 'dRel': 20.0, 'vLead': 26.0}, True),
+  ({'present': False}, {'present': True, 'radar': False, 'radarTrackId': -1, 'dRel': 20.0, 'vLead': 26.0}, True),
+])
+def test_second_lead_keeps_a_cut_in(one, two, replaced):
+  car = Car().picked()
+  car.policy._xcp_snapshot_now = {'targets': [target(d=70.0, stage='coasting')]}
+  assert (car.policy._xcp_second_lead([one, two], STRAIGHT, car.now_ns + CYCLE_NS) is not two) == replaced
+
+
+def test_second_lead_still_calls_lead_ahead_for_a_cut_in(monkeypatch):
+  car = Car().picked()
+  calls = []
+  ahead = {'present': True, 'radar': True, 'radarTrackId': 10025, 'dRel': 70.0, 'yRel': 0.0, 'vLead': 8.0}
+  monkeypatch.setattr(car.policy, '_xcp_lead_ahead', lambda *args: calls.append(args) or ahead)
+  one = {**lead_one(), 'radar': True, 'radarTrackId': 41}
+  two = {'present': True, 'radar': False, 'radarTrackId': -1, 'dRel': 20.0, 'vLead': 26.0}
+  now_ns = car.now_ns + CYCLE_NS
+  assert car.policy._xcp_second_lead([one, two], STRAIGHT, now_ns) is two
+  assert calls == [(one, STRAIGHT, now_ns)]
+
+
 def test_nothing_ahead_leaves_leadtwo_alone():
   two = {'present': True, 'radar': False, 'dRel': 52.0, 'vLead': 14.0}
   assert Car().policy._xcp_second_lead([lead_one(), two], STRAIGHT, 10**12) is two

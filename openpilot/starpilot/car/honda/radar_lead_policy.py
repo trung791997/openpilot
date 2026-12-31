@@ -248,11 +248,13 @@ class LeadPolicyMixin:
     return left_at
 
   def _xcp_second_lead(self, output: list[dict[str, Any]], position, now_ns: int) -> dict[str, Any]:
-    """leadTwo, or the XCP car ahead of leadOne if that one needs braking first."""
+    """leadTwo, or the XCP car ahead of leadOne unless leadTwo cuts in or needs braking first."""
     one, two = output
     ahead = self._xcp_lead_ahead(one, position, now_ns)
     # radard drops a leadTwo on leadOne's own radar track, so that one counts as empty
     empty = not two.get('present', False) or two.get('radar', False) and two['radarTrackId'] == one.get('radarTrackId')
+    if one.get('present', False) and not empty and two['dRel'] < one['dRel'] - R.XCP_AHEAD_CUT_IN_M:
+      return two
     if ahead is None or self._passing(one, ahead, position):
       return two
     if not empty and two['dRel'] + two['vLead'] ** 2 / 5.0 <= ahead['dRel'] + ahead['vLead'] ** 2 / 5.0:

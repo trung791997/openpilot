@@ -249,13 +249,14 @@ XCP_FAR_BOUND_DY_M = 1.0
 #     0000002c--e09198157b t=1421-1431 (CR-V): leadOne turned left while XCP already tracked a truck stopping beyond it (118 m, 12.8 m/s); vision
 #     and the camera list first separated the truck at 1431 (45 m, 5 m/s). XCP only coasted it from 1426.7, hidden by leadOne, and renumbered it at
 #     1430, so a picked target is followed by its radar slot off the path. Closed loop: contact at 2.0 m/s before, stops with 2.0 m left with
-#     this. leadOne is never touched, and a leadTwo that needs braking first stays.
+#     this. leadOne is never touched, and a leadTwo that cuts in or needs braking first stays.
 XCP_AHEAD_LEAD: bool = True
 XCP_AHEAD_MIN_FRAMES = 20      # radard cycles in the path
 XCP_AHEAD_MIN_SPEED = 3.0      # m/s, to enter only: it was seen moving, so it is not a sign or bridge
 XCP_AHEAD_PATH_ENTER_M = 1.0
 XCP_AHEAD_PATH_STAY_M = 1.6    # the truck read up to 1.4 m off the path at 100 m
 XCP_AHEAD_MIN_GAP_M = 6.0      # past leadOne, so its own far reflection (5-7 m, see XCP_FAR_BOUND) is not a second car
+XCP_AHEAD_CUT_IN_M = 3.0       # a leadTwo this much nearer than leadOne is a cut-in and stays; less is mostly leadOne read twice
 XCP_AHEAD_HOLD_S = 4.0         # after the last in-path pick; the truck was hidden for 3 s
 XCP_AHEAD_REFOUND_D_M = 10.0   # the truck came back 6 m and 1.3 m/s off
 XCP_AHEAD_REFOUND_V_MPS = 2.0
