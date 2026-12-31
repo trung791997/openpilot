@@ -187,3 +187,10 @@ Decision: port the StarPilot fix (924303748, via Honda-ATM-Testing) for Biscuit-
 Evidence: static safety tests only, not driven. RESUME without a set speed left controls_allowed on while its lateral grant expired; a later SET got no new grant, so CANCEL removed lateral and gave Controls Mismatch. The new test fails 14 configurations without the fix and passes with it.
 Build: scons from the repo root, not from panda/ (file paths are embedded). The unmodified tree reproduced the committed images byte for byte first. The panda_paired images were still the StarPilot 7.1.3 build; they are now current too.
 Revisit if: Controls Mismatch still appears after CANCEL.
+
+## C-032: The AEB probe reads the A150 addresses (2026-12-31)
+Decision: read demand and state at 0x4001871C (4 bytes: demand in bytes 0-1, state in byte 3), decel at 0x400396FC and flags at 0x40039700. The old addresses were 0x40019040, 0x4003971C and 0x40039720. Read-only, still 5 Hz.
+Evidence: static, from this car's own A150 flash dump. Startup sets r13 to 0x4001F6EC, not 0x40020000. The code that stores demand and state matches the A160 code at one place only and uses r13-28624 and r13-28621. The 0x1DF struct base is 0x20 lower than on A160.
+Effect on old logs: every aeb_probe value logged before this change came from unrelated memory (always F801FC, 0, 0) and says nothing about AEB. aeb_raw is now 10 bytes instead of 9.
+Unknown: what state values 1, 2 and 3 mean, and whether the radar runs its AEB logic while it is silenced.
+Revisit if: a drive shows the same constant values, or a real AEB event is logged.

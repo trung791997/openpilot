@@ -185,16 +185,16 @@ WAYB_T1_NUM_SLOTS = 32
 WAYB_OUT18_SCAN_PER_ROUND = 4
 
 # 5 Hz read-only AEB probe (Bosch-A 36802-TBA-A150 only; other firmwares would read unrelated RAM at these addresses).
-# One round = three SHORT_UPLOADs. Parked baseline: raw F8 01 FC (demand -2047, state 0xFC), decel 0, flags 0.
+# One round = three SHORT_UPLOADs. Addresses come from the A150 flash with its own r13 (see DECISIONS.md C-032).
 # It rides the Way B read path (cmd type "WAYB", tags "aeb:*") but sits BELOW every lead task: it is only issued when no
 # primary/secondary lead read and no cut-in yield read is due, so it never delays the reads that feed radar assist.
 AEB_PROBE_ENABLED = True
 AEB_PROBE_INTERVAL_NS = 200_000_000
 AEB_RADAR_FW = b"36802-TBA-A150"
-AEB_DEMAND_ADDR = 0x40019040  # 3 bytes: int16 BE demand, u8 state
-AEB_DECEL_ADDR = 0x4003971C   # 2 bytes: int16 BE decel
-AEB_FLAGS_ADDR = 0x40039720   # 4 bytes: u32 BE flags
-AEB_ROUND = (("aeb:demand", AEB_DEMAND_ADDR, 3), ("aeb:decel", AEB_DECEL_ADDR, 2), ("aeb:flags", AEB_FLAGS_ADDR, 4))
+AEB_DEMAND_ADDR = 0x4001871C  # 4 bytes: int16 BE demand, unknown byte, u8 state
+AEB_DECEL_ADDR = 0x400396FC   # 2 bytes: int16 BE decel
+AEB_FLAGS_ADDR = 0x40039700   # 4 bytes: u32 BE flags
+AEB_ROUND = (("aeb:demand", AEB_DEMAND_ADDR, 4), ("aeb:decel", AEB_DECEL_ADDR, 2), ("aeb:flags", AEB_FLAGS_ADDR, 4))
 
 # Receive re-enable (listen_rx). The radar keeps a bitmask of the Com groups that run; UDS 28 03 clears the transmit
 # groups and the receive group. Poll that mask; when it reads exactly the silenced value, run one strictly
@@ -1347,7 +1347,7 @@ class XcpRadarLogger:
     st = self._aeb_state
     st["aeb_t_ns"] = int(now_ns)
     st["aeb_demand"] = int.from_bytes(d[0:2], "big", signed=True)
-    st["aeb_state"] = d[2]
+    st["aeb_state"] = d[3]
     st["aeb_decel"] = int.from_bytes(x, "big", signed=True)
     st["aeb_flags"] = int.from_bytes(f, "big")
     st["aeb_raw"] = (d + x + f).hex()

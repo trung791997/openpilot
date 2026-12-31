@@ -1790,7 +1790,7 @@ def _aeb_run_round(logger, t: int, raws: dict[int, bytes]) -> int:
   return t
 
 
-_AEB_BASELINE = {0x40019040: bytes.fromhex("F801FC"), 0x4003971C: bytes(2), 0x40039720: bytes(4)}
+_AEB_BASELINE = {0x4001871C: bytes.fromhex("F801FC02"), 0x400396FC: bytes(2), 0x40039700: bytes(4)}
 
 
 def test_aeb_probe_decodes_parked_baseline_and_logs_fields(monkeypatch):
@@ -1800,21 +1800,21 @@ def test_aeb_probe_decodes_parked_baseline_and_logs_fields(monkeypatch):
   assert logger._aeb_state["aeb_t_ns"] is None and logger._aeb_state["aeb_raw"] is None
   _aeb_run_round(logger, t0, _AEB_BASELINE)
   st = logger._aeb_state
-  assert st["aeb_demand"] == -2047 and st["aeb_state"] == 0xFC
+  assert st["aeb_demand"] == -2047 and st["aeb_state"] == 0x02
   assert st["aeb_decel"] == 0 and st["aeb_flags"] == 0
-  assert st["aeb_raw"] == "f801fc" + "0000" + "00000000"
+  assert st["aeb_raw"] == "f801fc02" + "0000" + "00000000"
   assert st["aeb_t_ns"] is not None and st["aeb_t_ns"] >= t0
   # non-trivial values: signed demand/decel, big-endian flags
-  raws = {0x40019040: bytes.fromhex("0102AB"), 0x4003971C: (-300).to_bytes(2, "big", signed=True),
-          0x40039720: bytes.fromhex("80000001")}
+  raws = {0x4001871C: bytes.fromhex("0102AB03"), 0x400396FC: (-300).to_bytes(2, "big", signed=True),
+          0x40039700: bytes.fromhex("80000001")}
   _aeb_run_round(logger, t0 + 400_000_000, raws)
-  assert (st["aeb_demand"], st["aeb_state"], st["aeb_decel"], st["aeb_flags"]) == (0x0102, 0xAB, -300, 0x80000001)
+  assert (st["aeb_demand"], st["aeb_state"], st["aeb_decel"], st["aeb_flags"]) == (0x0102, 0x03, -300, 0x80000001)
   # the values reach the 20 Hz event as aeb_probe
   logger.state = "READY"
   logger._next_log_ns = 0
   logger._maybe_log_20hz(t0 + 500_000_000)
   ev = [r for r in rows if "aeb_probe" in r]
-  assert ev and ev[-1]["aeb_probe"]["aeb_demand"] == 0x0102 and ev[-1]["aeb_probe"]["aeb_raw"] == "0102ab" + "fed4" + "80000001"
+  assert ev and ev[-1]["aeb_probe"]["aeb_demand"] == 0x0102 and ev[-1]["aeb_probe"]["aeb_raw"] == "0102ab03" + "fed4" + "80000001"
   logger.close()
 
 
@@ -1906,14 +1906,14 @@ def test_aeb_probe_failed_read_is_handled_like_way_b(monkeypatch):
   # 0xFE error on the second read: round dropped, error recorded, no session reset, Way B state untouched
   logger._build_next_cto_locked(t0)
   assert logger.in_flight[1] == "aeb:demand"
-  _aeb_reply(logger, t0, bytes.fromhex("F801FC"))
+  _aeb_reply(logger, t0, bytes.fromhex("F801FC02"))
   _aeb_freshen(logger, t0 + 20_000_000)
   logger._build_next_cto_locked(t0 + 20_000_000)
   assert logger.in_flight[1] == "aeb:decel"
   logger.observe_can([(t0, [(XCP_DTO, b"\xFE\x25", XCP_BUS)])], t0 + 30_000_000, v_ego=15.0)
   assert logger.state == "READY" and logger.in_flight is None
   assert not logger._aeb_queue and logger._aeb_round == {}
-  assert logger._aeb_state["last_err"] == "fe25" and logger._aeb_state["last_err_addr"] == hex(0x4003971C)
+  assert logger._aeb_state["last_err"] == "fe25" and logger._aeb_state["last_err_addr"] == hex(0x400396FC)
   assert logger._aeb_state["aeb_t_ns"] is None
   assert logger._wayb_state["last_err"] is None
   # timeout on a later round: counted like a Way B timeout, partial round dropped
