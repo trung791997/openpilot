@@ -69,9 +69,15 @@ STOCK_FEEL_JERK_BP = [2.0, 2.5, 6.0, 10.0]  # s
 STOCK_FEEL_JERK_V = [3.0, 2.0, 1.0, 0.6]  # m/s^3
 STOCK_FEEL_TTC_FLOOR_S = 2.0
 STOCK_FEEL_MIN_CLOSING = 0.5  # m/s
-# Outside the law (TTC at or under the floor, or no lead closing) the depth is kept but deepens no faster than this
-# (STATUS 220: without it the target stepped -0.6..-1.65 in one frame; stock's own p98 is 2-3.4 m/s^3).
+# Fastest build outside the law (TTC at or under the floor, or a hard brake needed).
 STOCK_FEEL_JERK_OUTSIDE = 5.0  # m/s^3
+# Outside the law with time left, the build rate follows the decel needed, or the target with no lead closing, and is
+# full for a hard-braking lead (C-036).
+STOCK_FEEL_JERK_NEED_BP = [1.5, 3.0]  # m/s^2
+STOCK_FEEL_JERK_TARGET_BP = [1.0, 2.5]  # m/s^2
+STOCK_FEEL_JERK_LEAD_BP = [1.89, 1.94]  # m/s^2, full just under the -1.95 BoschALeadPolicy first publishes
+STOCK_FEEL_JERK_NEED_V = [2.0, STOCK_FEEL_JERK_OUTSIDE]  # m/s^3
+STOCK_FEEL_GAS_EASE_JERK = 2.0  # m/s^3, letting off the gas while no lead closes
 # Soft exit (D-125: STOCK_FEEL_EXIT_JERK, STOCK_FEEL_EXIT_HOLD_S) and takeover hold (STOCK_FEEL_CAP_RELEASE_JERK) live
 # in the let-off rate table in bosch_a_release.py, with their evidence. Read through the module so a replay harness can
 # patch them there.
@@ -93,7 +99,7 @@ EARLY_STOP_HEADWAY_S = 3.0
 EARLY_STOP_HOLD_HEADWAY_S = 4.0  # once braking, so the gap it opens doesn't end it
 EARLY_STOP_MIN_NEED = 0.5  # m/s^2
 EARLY_STOP_RELEASE_JERK = 2.0  # m/s^3
-# Fast build instead of the stock ramp. -1.9 because BoschALeadPolicy first publishes a harder lead brake as -1.95.
+# Build by the decel needed instead of the stock ramp. -1.9 because BoschALeadPolicy first publishes a harder lead brake as -1.95.
 EARLY_STOP_FAST_A_LEAD = -1.9  # m/s^2
 EARLY_STOP_FAST_NEED = 1.0  # m/s^2
 # Same, while the camera sees that lead but not braking: 000001e3 t=1753 (Civic, 28 m/s), a 0.4 s dip in the radar speed asked for -1.6 m/s^2 (replay).
@@ -102,7 +108,7 @@ EARLY_STOP_CALM_NEED = 2.0  # m/s^2
 EARLY_STOP_CAMERA_PROB = 0.9
 EARLY_STOP_CAMERA_X_OFFSET = 1.5  # m, camera to front bumper
 EARLY_STOP_CAMERA_A_LEAD_K = -0.5  # m/s^2
-EARLY_STOP_CAMERA_JERK = 3.0  # m/s^3
+EARLY_STOP_CAMERA_JERK = 2.0  # m/s^3
 EARLY_STOP_FAR_HEADWAY_S = 5.5  # radar and camera both see hard braking: remember where that lead will stop
 EARLY_STOP_FAR_MIN_SPEED = 10.0
 EARLY_STOP_FAR_HOLD_S = 3.0
@@ -247,8 +253,10 @@ def early_stop_need(leads, v_ego: float, headway: float = EARLY_STOP_HEADWAY_S, 
     lead_need = float(v_ego) ** 2 / (2.0 * room)
     if lead_need > need:
       need = lead_need
-      jerk = STOCK_FEEL_JERK_OUTSIDE if float(lead.aLeadK) <= EARLY_STOP_FAST_A_LEAD and lead_need >= fast_need else \
-        float(np.interp(predicted_ttc(d_rel, v_ego, v_lead, a_lead), STOCK_FEEL_JERK_BP, STOCK_FEEL_JERK_V))
+      if float(lead.aLeadK) <= EARLY_STOP_FAST_A_LEAD and lead_need >= fast_need:
+        jerk = outside_law_jerk((lead,), lead_need, STOCK_FEEL_JERK_NEED_BP)
+      else:
+        jerk = float(np.interp(predicted_ttc(d_rel, v_ego, v_lead, a_lead), STOCK_FEEL_JERK_BP, STOCK_FEEL_JERK_V))
       if camera:
         jerk = max(jerk, EARLY_STOP_CAMERA_JERK)
   return min(need, 3.5), jerk
@@ -312,17 +320,27 @@ def stock_feel_cap(leads, prev: float, target: float, dt: float, v_ego: float = 
   return float(max(target, stock_feel_held_cap(prev, cap, dt)))
 
 
-def stock_feel_jerk(leads, v_ego: float = 0.0, law_recent: bool = False) -> float:
-  """The law's build-rate half (m/s^3): how fast a brake may deepen, from the jerk table while a lead closes over the
-  TTC floor, else STOCK_FEEL_JERK_OUTSIDE (or EXIT_JERK just after the law). Applied to the final target (step())."""
+def outside_law_jerk(leads, decel: float, decel_bp) -> float:
+  lead_brake = max((-float(lead.aLeadK) for lead in leads if _present(lead)), default=0.0)
+  return float(max(np.interp(decel, decel_bp, STOCK_FEEL_JERK_NEED_V),
+                   np.interp(lead_brake, STOCK_FEEL_JERK_LEAD_BP, STOCK_FEEL_JERK_NEED_V)))
+
+
+def stock_feel_jerk(leads, v_ego: float = 0.0, law_recent: bool = False, target: float = -3.5) -> float:
+  """How fast the final target (step()) may deepen (m/s^3): the jerk table while a lead closes over the TTC floor,
+  outside_law_jerk() by the decel needed when that is more than the law's depth or by `target` with no lead closing
+  (EXIT_JERK just after the law), STOCK_FEEL_JERK_OUTSIDE under the floor."""
   ttc = brake_onset_ttc(leads, STOCK_FEEL_MIN_CLOSING)
   if ttc == float('inf') and law_recent and not any(
       _present(lead) and float(lead.aLeadK) <= STOCK_FEEL_LEAD_STOP_A for lead in leads):
     return release.STOCK_FEEL_EXIT_JERK
-  if not ttc > STOCK_FEEL_TTC_FLOOR_S or ttc == float('inf'):
+  if ttc == float('inf'):
+    return outside_law_jerk(leads, -target, STOCK_FEEL_JERK_TARGET_BP)
+  if not ttc > STOCK_FEEL_TTC_FLOOR_S:
     return STOCK_FEEL_JERK_OUTSIDE
-  if lead_stop_need(leads, v_ego, STOCK_FEEL_LEAD_STOP_MAX_T) > -stock_feel_depth(leads, ttc, v_ego):
-    return STOCK_FEEL_JERK_OUTSIDE
+  need = lead_stop_need(leads, v_ego, STOCK_FEEL_LEAD_STOP_MAX_T)
+  if need > -stock_feel_depth(leads, ttc, v_ego):
+    return outside_law_jerk(leads, need, STOCK_FEEL_JERK_NEED_BP)
   return float(np.interp(ttc, STOCK_FEEL_JERK_BP, STOCK_FEEL_JERK_V))
 
 
@@ -333,7 +351,7 @@ def stock_feel_target(leads, prev: float, target: float, dt: float, v_ego: float
   if emergency:
     return float(target)
   return brake_onset_limited_target(prev, stock_feel_cap(leads, prev, target, dt, v_ego), dt,
-                                    stock_feel_jerk(leads, v_ego, law_recent))
+                                    stock_feel_jerk(leads, v_ego, law_recent, target))
 
 
 # ---- Brake onset ramp --------------------------------------------------------------------------------------------
@@ -718,7 +736,7 @@ class HondaBoschALongEnhancement:
   def _onset(self, *, lead_one, lead_two, prev: float, target: float, v_ego: float, stopping: bool, standstill: bool,
              reset_state: bool, fcw: bool) -> float:
     """Build rate on the final target (prev = last published target): the law's stock jerk, or the onset ramp in an
-    emergency. Never lets off and never limits a rise."""
+    emergency. Gas eases off while no lead closes. Never lets off a brake and never limits a rise."""
     out = float(target)
     if not self.stock_feel or reset_state or standstill:
       self.reset_onset()
@@ -737,8 +755,12 @@ class HondaBoschALongEnhancement:
     if self.emergency:  # the law passes an emergency through; only the onset ramp may bind
       jerk = ONSET_JERK if self.onset_episode and not self.onset_free else None
     else:  # the law's build rate, on every brake (option 2, 2026-11-15); its depth cap is lead()'s
-      jerk = max(stock_feel_jerk(s, v_ego, self.law_recent) for s in stock_feel_lead_sets(lead_one, lead_two))
-    return brake_onset_limited_target(prev, out, self.dt, jerk)
+      jerk = max(stock_feel_jerk(s, v_ego, self.law_recent, out) for s in stock_feel_lead_sets(lead_one, lead_two))
+    limited = brake_onset_limited_target(prev, out, self.dt, jerk)
+    closing = any(_present(lead) and v_ego - float(lead.vLead) > STOCK_FEEL_MIN_CLOSING for lead in leads)
+    if prev > 0.0 and not closing and jerk is not None and jerk < STOCK_FEEL_JERK_OUTSIDE:
+      limited = max(limited, prev - STOCK_FEEL_GAS_EASE_JERK * self.dt)
+    return limited
 
   def _coast_first(self, *, lead_one, lead_two, target: float, v_ego: float, follow_s: float, fcw: bool,
                    reset_state: bool) -> float:

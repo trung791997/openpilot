@@ -276,6 +276,19 @@ XCP_AHEAD_PASSING_A = -0.5     # m/s^2
 #     without this, stops 0.3-0.6 m short with it, also when revealed 0.5 s later (contact at 1.0 m/s with 2 s instead of 3 s).
 XCP_AHEAD_OLD_PATH_S = 3.0
 XCP_AHEAD_OLD_PATH_FRAMES = 5  # radard cycles, on the old path only; with this on the new path too, 2c t=735 braked for nothing
+#   XCP_MERGE: a side-lane XCP car moving into our path becomes leadTwo before vision picks it as leadOne, see C-035.
+XCP_MERGE_WINDOW = 10          # radard cycles the sideways speed is measured over
+XCP_MERGE_FRAMES = 12          # cycles in a row before it is published
+XCP_MERGE_RATE_MIN = 0.4       # m/s toward the path
+XCP_MERGE_RATE_MAX = 3.0       # faster is a track jump, not a car
+XCP_MERGE_LOOK_S = 2.5         # it must reach XCP_MERGE_PATH_M within this
+XCP_MERGE_PATH_M = 1.0
+XCP_MERGE_OFF_MAX_M = 2.8
+XCP_MERGE_MIN_D_M = 5.0
+XCP_MERGE_MAX_HEADWAY_S = 2.5
+XCP_MERGE_VREL_MAX = 2.0
+XCP_MERGE_LINE_PROB = 0.5
+XCP_MERGE_SEEN_S = 1.0         # the XCP match drops out for single cycles
 #   Lead-stability combo (replay evidence only, all default True; each independent and can be set False for the prior behaviour;
 #   replay --fix combo turns them all on together with the guard).
 #   None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source
@@ -788,6 +801,12 @@ class Track:
     self.xcp_path_key: Any = None  # XCP slot key that xcp_path_frames counts for
     self.xcp_path_frames = 0
     self.xcp_path_v = 0.0  # vLead at the last cycle
+    self.xcp_merge_hist: deque = deque(maxlen=XCP_MERGE_WINDOW + 1)  # (mono_ns, |yRel - path|) of the last cycles
+    self.xcp_merge_key: Any = None
+    self.xcp_merge_v = 0.0
+    self.xcp_merge_frames = 0
+    self.xcp_merge_ns = 0       # last cycle it was still moving into the path
+    self.xcp_merge_seen_ns = 0  # last cycle with an XCP match
     self.xcp_v_lead: float = float(v_lead)
     self.xcp_hold_vlead: float = float(v_lead)   # R3: the radar ground speed held after pairing loss
     self.xcp_hold_d: float = 0.0                 # Anchor-only: kinematic dRel held after pairing loss
@@ -2258,6 +2277,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
       self._last_published_lead_one_ns = now_ns
     if self.xcp_assist and XCP_LEAD_POLICY and XCP_ANCHOR_ONLY and XCP_AHEAD_LEAD:
       output[1] = self._xcp_second_lead(output, sm['modelV2'].position, now_ns)
+      output[1] = self._merging_second_lead(output, sm['modelV2'], now_ns)
     return output
 
 

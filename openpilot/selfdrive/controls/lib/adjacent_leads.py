@@ -4,7 +4,7 @@ ADJACENT_RAIL_CONFIRM latch and the short range fit it reads).
 
 Scope on this tree: the only consumer of leadLeft/leadRight is the V-ASM radar pass hold
 (starpilot/spot_monitor/radar_pass_hold.py, toggle VASMRadarAssist). Nothing in longitudinal or lateral control reads
-them; qualifiedAdjacent (conditional mode) and leadOne/leadTwo are produced elsewhere and are not touched here. This is
+them (the Honda XCP lead policy only borrows potential_adjacent_lead); qualifiedAdjacent (conditional mode) and leadOne/leadTwo are produced elsewhere and are not touched here. This is
 a labelling layer only: it never removes a track from self.tracks or from lead selection (D-041/D-042).
 
 Differences from the source, all forced by 7.0's radard:

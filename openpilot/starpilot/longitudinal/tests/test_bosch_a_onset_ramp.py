@@ -92,12 +92,11 @@ class TestOnsetRamp(unittest.TestCase):
     out = run(make(), lead(80.0, -9.0), [-3.5], l2=lead(20.0, 0.0, a=0.0))
     self.assertEqual(out, [-3.5])
 
-  def test_no_lead_brake_builds_at_the_law_outside_rate(self):
-    # option 2 (2026-11-15): step() applies the law's build rate to every brake; with no lead closing it is JERK_OUTSIDE
+  def test_no_lead_brake_builds_by_the_target(self):
     enh = make()
     out = run(enh, NONE, [-2.0, -2.0, -2.0])
-    self.assertAlmostEqual(out[0], -hbl.STOCK_FEEL_JERK_OUTSIDE * DT)
-    self.assertAlmostEqual(out[1], -2 * hbl.STOCK_FEEL_JERK_OUTSIDE * DT)
+    self.assertAlmostEqual(out[0], -4.0 * DT)
+    self.assertAlmostEqual(out[1], -2 * 4.0 * DT)
     self.assertTrue(enh.onset_episode)
 
   def test_model_brake_under_a_calm_far_lead_builds_at_stock_rate_and_is_never_let_off(self):
@@ -111,9 +110,9 @@ class TestOnsetRamp(unittest.TestCase):
     self.assertEqual(run(enh, far, [-2.6] * 20, prev=-2.6), [-2.6] * 20)  # built: held, not let off to the table's ~-0.85
 
   def test_gentle_target_and_rises_pass_through(self):
-    # no lead: a -0.25 target is above ONSET_START_ACCEL, so no episode starts.
+    # no lead: a -0.1 target is above ONSET_START_ACCEL, so no episode starts.
     enh = make()
-    self.assertEqual(run(enh, NONE, [-0.25, 0.5, 1.0]), [-0.25, 0.5, 1.0])
+    self.assertEqual(run(enh, NONE, [-0.1, 0.5, 1.0]), [-0.1, 0.5, 1.0])
     self.assertFalse(enh.onset_episode)
     # the ramp starts from min(prev, 0): a throttle cut to zero is immediate
     self.assertAlmostEqual(run(make(), lead(70.0, -10.0), [-1.0], prev=1.2)[0], -STEP)

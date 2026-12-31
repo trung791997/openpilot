@@ -2,6 +2,7 @@
 import math
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from openpilot.starpilot.longitudinal import honda_bosch_a_long as hbl
@@ -14,6 +15,12 @@ BOSCH_A = SimpleNamespace(brand="honda", carFingerprint="HONDA_CIVIC_BOSCH", ope
 NONE = SimpleNamespace(present=False, dRel=0.0, vRel=0.0, aLeadK=0.0, vLead=0.0)
 DT = 0.05
 V_EGO = 10.0
+
+
+def target_step(target):
+  return float(np.interp(-target, hbl.STOCK_FEEL_JERK_TARGET_BP, hbl.STOCK_FEEL_JERK_NEED_V)) * DT
+
+
 FAST_STEP = hbl.STOCK_FEEL_JERK_OUTSIDE * DT
 
 
@@ -43,6 +50,36 @@ def test_gas_eases_off_at_the_same_rate_as_the_brake_builds():
   for i in range(4):
     prev = shape(enh, lead(12.0, -2.5), prev)
     assert prev == pytest.approx(0.4 - FAST_STEP * (i + 1))
+
+
+@pytest.mark.parametrize("lead_one, target, expected", (
+  (NONE, -0.5, 0.4 - hbl.STOCK_FEEL_GAS_EASE_JERK * DT),
+  (lead(25.0, -0.6), -0.5, 0.4 - hbl.STOCK_FEEL_GAS_EASE_JERK * DT),
+  (lead(25.0, -0.6), 0.6, 0.6),
+  (lead(25.0, 0.0, v_lead=V_EGO - 1.0), -0.5, None),   # closing: the gas cuts at once
+  (lead(25.0, -2.0), -0.5, None),                      # lead braking hard: the same
+  (NONE, -2.5, None),                                  # hard brake wanted: the same
+))
+def test_gas_eases_off_only_while_nothing_calls_for_a_brake(lead_one, target, expected):
+  out = make().step(lead_one=lead_one, lead_two=NONE, prev=0.4, target=target, v_ego=V_EGO, stopping=False,
+                    standstill=False, reset_state=False, fcw=False)
+  assert out < 0.0 if expected is None else out == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("leads, target, expected", (
+  ((NONE,), -0.5, 2.0),
+  ((NONE,), -3.0, 5.0),
+  ((lead(60.0, -2.0, v_lead=5.0),), -0.5, None),   # closing with time left, little braking needed: the table
+  ((lead(15.0, -1.8, v_lead=6.0),), -0.5, 2.0 + 3.0 * (50 / 21 - 1.5) / 1.5),  # by the decel needed, whatever the target
+  ((lead(60.0, -1.95),), -0.5, 5.0),               # lead braking hard, not closing yet
+  ((lead(3.0, 0.0, v_lead=8.0),), -0.5, 5.0),      # TTC under the floor
+))
+def test_build_rate_outside_the_law(leads, target, expected):
+  jerk = hbl.stock_feel_jerk(leads, V_EGO, target=target)
+  if expected is None:
+    assert jerk < 2.0
+  else:
+    assert jerk == pytest.approx(expected)
 
 
 def test_milder_lead_brake_builds_at_the_stock_ramp():
@@ -257,7 +294,7 @@ def test_a_far_second_lead_never_softens_braking_for_a_braking_leadone():
   braking = lead(25.0, -1.3)  # braking, not closing yet
   alone, both = after_law(braking, NONE), after_law(braking, FAR_CLOSING)
   assert both == pytest.approx(alone)
-  assert alone[1] == pytest.approx(-0.1 - FAST_STEP)
+  assert alone[1] == pytest.approx(-0.1 - target_step(-2.0))
 
 
 def test_a_far_second_lead_stays_gentle_when_leadone_is_not_braking():
@@ -273,7 +310,7 @@ def test_a_far_second_lead_does_not_start_the_soft_exit_for_leadone():
   assert not enh.law_recent
   out = enh.step(lead_one=lead(25.0, -0.6), lead_two=FAR_CLOSING, prev=-0.1, target=-2.0, v_ego=V_EGO, stopping=False,
                  standstill=False, reset_state=False, fcw=False)
-  assert out == pytest.approx(-0.1 - FAST_STEP)
+  assert out == pytest.approx(-0.1 - target_step(-2.0))
 
 
 def test_a_second_lead_alone_still_gets_the_soft_exit():

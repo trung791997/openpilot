@@ -205,3 +205,23 @@ Revisit if: the brake onset feels abrupt on the road, or the car brakes for a ca
 Decision: a leadTwo more than 3 m nearer than leadOne stays leadTwo; the car ahead of leadOne no longer replaces it. The hidden car ahead is not published while the cut-in is there.
 Evidence: synthetic cases at 35 and 60 mph lost the cut-in before and keep it now. 3 m: about 99% of vision leadTwos nearer than leadOne in 17 replayed drives are within 2 m of it, which is leadOne read twice. Radar replay of the same drives changes leadTwo in 2 cycles and leadOne in none, so no recorded drive exercises a real cut-in. Not driven.
 Revisit if: a cut-in is still missed; the reported misses at very slow speed are not explained by this.
+
+## C-035: A car moving into our path from the side lane becomes leadTwo (2026-12-31)
+Decision: a side-lane XCP car (the existing adjacent-lead test) that moves toward our path at 0.4-3 m/s for 12 cycles and will be within 1 m of it in 2.5 s is published as leadTwo, unless leadTwo needs braking first or the car is less than 3 m nearer than leadOne. It keeps the slot through 1 s dropouts. leadOne is never changed. The track's measured distance is published unblended.
+Evidence: radar replay of 17 drives: leadOne unchanged in every cycle, leadTwo changed in 455 cycles, about 20 events, none on 9 drives. The offline prototype fired 20 times: 17 real cut-ins, 14 of which became leadOne, median 0.85 s later. 3 fires were false. The thresholds were tuned on these same drives, so expect worse on new ones. Not driven.
+Limits: on the Civic drives the planner gains little (one cut-in brakes 0.1 s sooner), and one late cut-in is still missed.
+Revisit if: the car brakes for a car that stays in its lane, or a cut-in is still picked up late.
+
+## C-036: The brake build follows the need; gas eases off while no lead closes (2026-12-31)
+Decision: outside the stock-feel law with time left, the build limit runs from 2 to 5 m/s3 with the decel needed (1.5-3 m/s2), or with the target (1-2.5 m/s2) when no lead closes. It is 5 at once for a lead braking at 1.94 or harder, and under the 2 s TTC floor. The early-stop build while the camera sees the lead not braking is 2 instead of 3. With no lead closing faster than 0.5 m/s, throttle comes off at 2 m/s3.
+Why 1.94: BoschALeadPolicy holds a hard-braking lead at -1.95 for about 0.3 s, and hard stops are decided in that time. Terms that reached 5 only at harder lead braking added up to 11 contacts in 700 simulated hard stops.
+Why a limit at all: without one the target stepped -0.6 to -1.65 in one frame; stock's own p98 is 2-3.4 m/s3 (STATUS 220).
+Evidence: planner replay of 11 Civic drives, 303 engaged minutes, contacts 0 before and after. 50 ms cycles steeper than the limit:
+| code | >2.5 | >2.8 | >3.2 | >4 |
+|---|---|---|---|---|
+| C-033 | 321 | 289 | 108 | 88 |
+| this | 109 | 95 | 75 | 67 |
+18 of the >3.2 cycles are at standstill in both. Moving only: 90 to 57. 700 simulated hard stops: 166 contacts before and after, impact speeds identical. CR-V, 6 drives: >3.2 from 82 to 79, contacts unchanged, smallest gap of one stop 2.0 to 1.9 m.
+Cost: -1 m/s2 is reached 0.04 s later on average, smallest gap -0.07 m. In 1667 simulated variations of real events, contacts go from 98 to 99 (a 0.13 m near miss becomes a 0.2 m/s touch), and 3 impacts are more than 0.3 m/s faster, at most 0.73. The two of these that were traced lose it in the slower build at 1.6-2.3 s, not in the gas ease. Not driven.
+Rejected: a gas ease that also holds while a lead closes (1 more contact in the hard stops), and slower builds for a hard-braking lead.
+Revisit if: a stop feels late in its first half second, or the brake onset still feels abrupt.
