@@ -289,6 +289,8 @@ XCP_MERGE_MAX_HEADWAY_S = 2.5
 XCP_MERGE_VREL_MAX = 2.0
 XCP_MERGE_LINE_PROB = 0.5
 XCP_MERGE_SEEN_S = 1.0         # the XCP match drops out for single cycles
+#   XCP_CUT_IN: a car the camera is moving to, between us and leadOne, becomes leadTwo (xcp_cut_in.py). Also turns on _merging_second_lead. See C-035.
+XCP_CUT_IN: bool = True
 #   Lead-stability combo (replay evidence only, all default True; each independent and can be set False for the prior behaviour;
 #   replay --fix combo turns them all on together with the guard).
 #   None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source
@@ -1498,6 +1500,7 @@ def _parse_ns_int(val: Any) -> int:
 
 from openpilot.starpilot.car.honda import radar_lead_policy as _lead_policy
 from openpilot.starpilot.car.honda.radar_lead_policy import LeadPolicyMixin, _xcp_velocity_fresh  # noqa: F401
+from openpilot.starpilot.car.honda.xcp_cut_in import CutInDetector
 
 
 class BoschALeadPolicy(LeadPolicyMixin):
@@ -1620,6 +1623,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
     self._alead_xcp_state: list[tuple[int, Any, float] | None] = [None, None]  # per lead slot: (track id, xcp slot key, last value)
     self._alead_xcp_gate: list[dict[str, Any] | None] = [None, None]  # per lead slot: {'key', 'dev', 'ok', 'bad'} (cycle counts)
     self._xcp_snapshot_now: dict[str, Any] | None = None
+    self.xcp_cut_in = CutInDetector()
     self.xcp_ahead: tuple[Any, int, dict[str, Any]] | None = None  # _xcp_lead_ahead: radar key, ns of the last in-path pick, lead
     self.xcp_ahead_paths: deque = deque()  # _old_path: (ns, model path, m driven up to then)
     self.xcp_range = XcpRangeAuthority()
@@ -2277,6 +2281,8 @@ class BoschALeadPolicy(LeadPolicyMixin):
       self._last_published_lead_one_ns = now_ns
     if self.xcp_assist and XCP_LEAD_POLICY and XCP_ANCHOR_ONLY and XCP_AHEAD_LEAD:
       output[1] = self._xcp_second_lead(output, sm['modelV2'].position, now_ns)
+    if self.xcp_assist and XCP_LEAD_POLICY and XCP_ANCHOR_ONLY and XCP_CUT_IN:
+      output[1] = self._xcp_cut_in_lead(output, sm['modelV2'], now_ns)
       output[1] = self._merging_second_lead(output, sm['modelV2'], now_ns)
     return output
 

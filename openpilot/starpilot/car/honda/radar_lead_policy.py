@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from openpilot.selfdrive.controls.lib.adjacent_leads import potential_adjacent_lead
+from openpilot.starpilot.car.honda.xcp_cut_in import CAMERA_PROB, Lead, snapshot_targets
 
 if TYPE_CHECKING:
   from openpilot.starpilot.car.honda.radar import Track
@@ -262,6 +263,24 @@ class LeadPolicyMixin:
     if not empty and two['dRel'] + two['vLead'] ** 2 / 5.0 <= ahead['dRel'] + ahead['vLead'] ** 2 / 5.0:
       return two
     return ahead
+
+  def _xcp_cut_in_lead(self, output: list[dict[str, Any]], model, now_ns: int) -> dict[str, Any]:
+    """leadTwo, or a car merging in ahead of leadOne if that one is nearer. Call every cycle."""
+    one, two = output
+    camera = model.leadsV3[0] if len(model.leadsV3) else None
+    camera_d = float(camera.x[0]) - R.RADAR_TO_CAMERA if camera is not None and float(camera.prob) > CAMERA_PROB else None
+    lead = Lead(float(one['dRel']), float(one['vLead']), float(one['yRel'])) if one.get('present', False) else None
+    car = self.xcp_cut_in.step(now_ns * 1e-9, self.v_ego, lead, snapshot_targets(self._xcp_snapshot_now, now_ns), camera_d,
+                               model.position.x, model.position.y)
+    if car is None:
+      return two
+    ident = XCP_NATIVE_TRACK_ID_BASE + car.slot
+    # radard drops a leadTwo on leadOne's own radar track, so that one counts as empty
+    empty = not two.get('present', False) or two.get('radar', False) and two['radarTrackId'] == one.get('radarTrackId')
+    if one.get('radarTrackId') == ident or not empty and two['dRel'] + two['vLead'] ** 2 / 5.0 <= car.distance + car.speed ** 2 / 5.0:
+      return two
+    return {'dRel': car.distance, 'yRel': car.y, 'vRel': car.speed - self.v_ego, 'vLead': car.speed, 'vLeadK': car.speed, 'aLeadK': 0.0, 'aLeadTau': 0.3,
+            'deprecated': {'fcw': False}, 'modelProb': 0.0, 'present': True, 'radar': True, 'radarTrackId': ident}
 
   def _merging_second_lead(self, output: list[dict[str, Any]], model, now_ns: int) -> dict[str, Any]:
     """leadTwo, or the nearest side-lane XCP car moving into our path unless leadTwo needs braking first. Call every cycle."""
