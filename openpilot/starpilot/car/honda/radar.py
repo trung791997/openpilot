@@ -288,8 +288,9 @@ XCP_MERGE_MIN_D_M = 5.0
 XCP_MERGE_MAX_HEADWAY_S = 2.5
 XCP_MERGE_VREL_MAX = 2.0
 XCP_MERGE_LINE_PROB = 0.5
+XCP_MERGE_OUTSIDE_M = 0.5      # published once its centre is this close to our lane line, see C-037
 XCP_MERGE_SEEN_S = 1.0         # the XCP match drops out for single cycles
-#   XCP_CUT_IN: a car the camera is moving to, between us and leadOne, becomes leadTwo (xcp_cut_in.py). Also turns on _merging_second_lead. See C-035.
+#   XCP_CUT_IN: a car the camera is moving to, between us and leadOne, becomes leadTwo (xcp_cut_in.py). Also turns on _merging_second_lead. See C-035 and C-038.
 XCP_CUT_IN: bool = True
 #   Lead-stability combo (replay evidence only, all default True; each independent and can be set False for the prior behaviour;
 #   replay --fix combo turns them all on together with the guard).

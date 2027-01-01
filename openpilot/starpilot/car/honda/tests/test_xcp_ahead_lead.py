@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.radard import KalmanParams
 import openpilot.starpilot.car.honda.radar as radar_mod
@@ -274,14 +275,14 @@ def lane_model(prob=0.9, lines=4):
 
 
 def drift(car, ident=47, d=20.0, v=V_EGO - 1.0, start=3.2, rate=0.8, cycles=50, side=1.0, model=None, one=None, two=None,
-          active=lambda i: True, key=lambda i: KEY, speed=None):
+          active=lambda i: True, key=lambda i: KEY, speed=None, closest=0.0):
   """Cycles until a car drifting in from the side lane is leadTwo, else None."""
   car.policy.v_ego = V_EGO
   t = car.track(d=d, v=v, y=side * start, ident=ident)
   for i in range(cycles):
     car.now_ns += CYCLE_NS
     vi = speed(i) if speed else v
-    t.update(d, side * (start - rate * i * DT_MDL), vi - V_EGO, vi, True, True)
+    t.update(d, side * max(start - rate * i * DT_MDL, closest), vi - V_EGO, vi, True, True)
     t.xcp_active, t.xcp_slot_key = active(i), key(i)
     out = car.policy._merging_second_lead([one or lead_one(), two or {'present': False}], model or lane_model(), car.now_ns)
     if out.get('radarTrackId') == ident:
@@ -312,6 +313,20 @@ def test_a_car_moving_into_our_lane_is_lead_two(side, ident):
 ])
 def test_not_merging(kw):
   assert drift(Car(), **kw) is None
+
+
+@pytest.mark.parametrize('side', [1.0, -1.0])
+def test_a_car_that_stops_beside_our_lane_line_is_not_lead_two(side):
+  assert drift(Car(), side=side, closest=2.35) is None
+  assert drift(Car(), side=side, closest=2.25) is not None
+
+
+def test_the_lane_line_is_read_at_the_cars_distance():
+  model = log.ModelDataV2.new_message()
+  for line, y in zip(model.init('laneLines', 4), (-5.4, -1.8, 1.8, 5.4), strict=True):
+    line.x, line.y = [0.0, 200.0], [y, y - 30.0]
+  assert Car().policy._outside_our_lane(SimpleNamespace(dRel=20.0, yRel=5.3), model) == pytest.approx(0.5)
+  assert Car().policy._outside_our_lane(SimpleNamespace(dRel=20.0, yRel=0.7), model) == pytest.approx(0.5)
 
 
 def test_a_dropped_xcp_match_does_not_restart_the_merge():

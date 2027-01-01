@@ -10,6 +10,8 @@ from collections import deque
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from openpilot.selfdrive.controls.lib.adjacent_leads import potential_adjacent_lead
 from openpilot.starpilot.car.honda.xcp_cut_in import CAMERA_PROB, Lead, snapshot_targets
 
@@ -322,7 +324,8 @@ class LeadPolicyMixin:
         track.xcp_merge_frames = 0
     elif (moving_in and rate >= R.XCP_MERGE_RATE_MIN and off <= R.XCP_MERGE_OFF_MAX_M and track.vRel <= R.XCP_MERGE_VREL_MAX and
           self.v_ego > 3.0 and track.dRel <= max(R.XCP_MERGE_MAX_HEADWAY_S * self.v_ego, 25.0) and self._beside_our_lane(track, model)):
-      track.xcp_merge_frames += 1
+      over_line = self._outside_our_lane(track, model) <= R.XCP_MERGE_OUTSIDE_M
+      track.xcp_merge_frames = min(track.xcp_merge_frames + 1, R.XCP_MERGE_FRAMES - (not over_line))
       track.xcp_merge_ns = now_ns
     else:
       track.xcp_merge_frames = 0
@@ -333,6 +336,11 @@ class LeadPolicyMixin:
     if len(model.laneLines) < 3 or min(model.laneLineProbs[1], model.laneLineProbs[2]) < R.XCP_MERGE_LINE_PROB:
       return False
     return any(potential_adjacent_lead(track, left, False, model, -1) for left in (True, False))
+
+  @staticmethod
+  def _outside_our_lane(track: Track, model) -> float:
+    left, right = (float(np.interp(track.dRel, line.x, line.y)) for line in (model.laneLines[1], model.laneLines[2]))
+    return max(track.yRel + left, -track.yRel - right)
 
   def _passing(self, one: dict[str, Any], ahead: dict[str, Any], position) -> bool:
     """leadOne is driving past a car that is moving out of our lane."""
